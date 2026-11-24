@@ -859,7 +859,8 @@ invariantRun opts ctx (nth, numTests) sig@(Sig testName types) = do
       let check = Invariant.Check (Target opts.testParams.address "" sig) opts.testParams.caller
             Nothing opts.testParams.gasCall (cdBuf, cdProps) (testPostcondition opts.checkFailBit False) True
           fetcher = Fetch.oracle opts.solvers opts.sess opts.rpcInfo
-      result <- Progress.withPhase "test" ["test" JSON..= cs] (const []) $ do
+          summary r = [k JSON..= n | (k, n) <- [("cex", length (maybeToList r.counterexample)), ("unknown", length r.issues)], n > 0]
+      result <- Progress.withPhase "test" ["test" JSON..= cs] summary $ do
         Progress.phaseTotal numTests
         Progress.phaseAt nth
         Invariant.searchInvariant opts.solvers fetcher (makeVeriOpts opts) ctx.exploration

@@ -287,6 +287,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.
+- In the progress log, an invariant test's `phase-end` event counts its
+  counterexample and inconclusive checks, as other tests' do.
 - `ECADD`, `ECMUL` and `ECPAIRING` set up libff on every call, which now and then
   corrupted the heap and crashed hevm; it is set up once.
 - Under a non-UTF-8 locale, e.g. `LANG` unset in Docker, printing a non-ASCII
