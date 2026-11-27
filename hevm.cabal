@@ -137,6 +137,7 @@ library
     EVM.SMT.ArithEncoding,
   other-modules:
     EVM.CheatsTH,
+    EVM.Keccak.Digest,
     EVM.SMT.Types,
     EVM.SMT.SMTLIB,
     Paths_hevm
