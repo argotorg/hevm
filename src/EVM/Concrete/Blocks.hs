@@ -41,6 +41,10 @@ newScratch = Scratch <$> MV.new (scratchInputs + maxBlockLength)
 
 -- The suffix that the block never reads remains a persistent list. Temporary
 -- addresses are relative to a disjoint area of the same transaction-local vector.
+-- The planner admits at most maxBlockLength instructions. Each pops at most
+-- one net word, and SWAP16 reads at most seventeen inputs. All input indices
+-- therefore fit in scratchInputs. Each instruction defines at most one
+-- temporary in the remaining maxBlockLength slots.
 applyBlock :: Scratch -> StackBlock -> [Expr EWord] -> IO [Expr EWord]
 applyBlock (Scratch scratch) block stack = do
   tailStack <- loadInputs 0 stack
@@ -48,11 +52,11 @@ applyBlock (Scratch scratch) block stack = do
   buildOutput block.outputs tailStack
   where
     loadInputs !i xs | i == block.required = pure xs
-    loadInputs i (x:xs) = MV.write scratch i x >> loadInputs (i+1) xs
+    loadInputs i (x:xs) = MV.unsafeWrite scratch i x >> loadInputs (i+1) xs
     loadInputs _ [] = EVM.internalError "validated stack is shorter than the block inputs"
 
-    readSource (Input i) = MV.read scratch i
-    readSource (Temporary i) = MV.read scratch (scratchInputs + i)
+    readSource (Input i) = MV.unsafeRead scratch i
+    readSource (Temporary i) = MV.unsafeRead scratch (scratchInputs + i)
     readSource (Constant word) = pure word
 
     runActions _ [] = pure ()
@@ -63,7 +67,7 @@ applyBlock (Scratch scratch) block stack = do
           x <- readSource a
           y <- readSource b
           pure (hashConsExpr (f x y))
-      MV.write scratch (scratchInputs + i) value
+      MV.unsafeWrite scratch (scratchInputs + i) value
       runActions (i+1) ops
 
     buildOutput [] xs = pure xs
