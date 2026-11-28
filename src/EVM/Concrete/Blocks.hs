@@ -89,14 +89,14 @@ applyBlock (Scratch scratch) block stack = do
 runConcreteBlocks
   :: Scratch -> Maybe Program -> (Int -> a -> IO a) -> (U.Vector Int -> a -> IO a)
   -> VM Concrete -> a -> IO (VM Concrete, a)
-runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm initialContext
+runConcreteBlocks scratch (Just program@(Program bytes entries _)) visit visitBlock vm initialContext
   | Nothing <- vm.result
   , RuntimeCode (ConcreteRuntimeCode current) <- frame.code
   , current == bytes
   , LitAddr address <- frame.contract
   , not (isPrecompileAddr' address)
   , frame.pc >= 0 && frame.pc < V.length entries =
-      case V.unsafeIndex entries frame.pc of
+      case entryAt program frame.pc of
         Standard -> pure (vm, initialContext)
         _ -> loop False frame.pc frame.gas frame.memorySize (length frame.stack) frame.stack initialContext
   where
@@ -149,7 +149,7 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
             _ -> finish
 
       in if pc < 0 || pc >= V.length entries then finish else
-        case V.unsafeIndex entries pc of
+        case entryAt program pc of
           StackRun block
             | height >= block.required
             , height + block.peakGrowth <= 1024
