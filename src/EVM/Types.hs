@@ -98,12 +98,18 @@ instance From Word8 Word256 where from = fromIntegral
 instance From Word32 W256 where from = fromIntegral
 instance From Word32 Word256 where from = fromIntegral
 instance From Word32 ByteString where from = toStrict . Binary.encode
-instance From Word64 W256 where from = fromIntegral
+instance From Word64 W256 where
+  from lowWord = W256 (Word256 (Word128 0 0) (Word128 0 lowWord))
 instance From W64 W256 where from = fromIntegral
 instance From Word256 Integer where from = fromIntegral
 instance From Word256 W256 where from = fromIntegral
 
-instance TryFrom Int W256 where tryFrom = maybeTryFrom toIntegralSized
+instance TryFrom Int W256 where
+  tryFrom = maybeTryFrom checked
+    where
+      checked n
+        | n < 0 = Nothing
+        | otherwise = Just (from (fromIntegral n :: Word64))
 instance TryFrom Int Word256 where tryFrom = maybeTryFrom toIntegralSized
 instance TryFrom Int256 W256 where tryFrom = maybeTryFrom toIntegralSized
 instance TryFrom Integer W256 where tryFrom = maybeTryFrom toIntegralSized
