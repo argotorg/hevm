@@ -1,4 +1,7 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- | Batched execution for concrete runtime bytecode. Clients observe the
 -- original instruction offsets while the evaluator keeps stack, gas and PC
@@ -23,10 +26,18 @@ import Data.Vector.Storable.ByteString (vectorToByteString)
 import Data.Vector.Storable.Mutable qualified as SM
 import Data.Vector.Unboxed qualified as U
 import Data.Word (Word8, Word64)
+import Foreign.Ptr (castPtr, plusPtr)
+#if __GLASGOW_HASKELL__ >= 912
+import GHC.Exts (Int(I#), readWord8OffAddrAsWord64#, writeWord8OffAddrAsWord64#)
+import GHC.IO (IO(..))
+import GHC.Ptr (Ptr(..))
+import GHC.Word (Word64(W64#))
+#else
 import Foreign.Marshal.Alloc (allocaBytesAligned)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr, plusPtr, ptrToIntPtr)
+import Foreign.Ptr (Ptr, ptrToIntPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
+#endif
 import Witch (into, unsafeInto)
 
 import EVM (accessConcreteStorage, currentContract, isOpStart, isPrecompileAddr', memoryCost)
@@ -251,6 +262,35 @@ finishBlockRun vm pc gas memorySize stack =
   in vm { state = next, burned = vm.burned + (frame.gas - gas) }
 {-# NOINLINE finishBlockRun #-}
 
+#if __GLASGOW_HASKELL__ >= 912
+-- EVM words may start at any byte offset in memory or calldata.
+readLimb :: Ptr Word8 -> Int -> IO Word64
+readLimb (Ptr address) (I# offset) = IO $ \state ->
+  case readWord8OffAddrAsWord64# address offset state of
+    (# next, limb #) -> (# next, EVM.hton64 (W64# limb) #)
+{-# INLINE readLimb #-}
+
+writeLimb :: Ptr Word8 -> Int -> Word64 -> IO ()
+writeLimb (Ptr address) (I# offset) limb = case EVM.hton64 limb of
+  W64# bigEndian -> IO $ \state ->
+    (# writeWord8OffAddrAsWord64# address offset bigEndian state, () #)
+{-# INLINE writeLimb #-}
+
+readWordAt :: Ptr Word8 -> IO EVM.W256
+readWordAt ptr = do
+  a <- readLimb ptr 0
+  b <- readLimb ptr 8
+  c <- readLimb ptr 16
+  d <- readLimb ptr 24
+  pure (EVM.W256 (Word256 (Word128 a b) (Word128 c d)))
+
+writeWordAt :: Ptr Word8 -> EVM.W256 -> IO ()
+writeWordAt ptr (EVM.W256 (Word256 (Word128 a b) (Word128 c d))) = do
+  writeLimb ptr 0 a
+  writeLimb ptr 8 b
+  writeLimb ptr 16 c
+  writeLimb ptr 24 d
+#else
 -- hevm's words use four big-endian limbs. Typed loads require an aligned
 -- address. The byte-copy path also handles unaligned slices on strict targets.
 readWordAt :: Ptr Word8 -> IO EVM.W256
@@ -282,3 +322,4 @@ writeAligned ptr (EVM.W256 (Word256 (Word128 a b) (Word128 c d))) = do
   pokeByteOff ptr 8 (EVM.hton64 b)
   pokeByteOff ptr 16 (EVM.hton64 c)
   pokeByteOff ptr 24 (EVM.hton64 d)
+#endif
