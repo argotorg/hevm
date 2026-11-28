@@ -13,7 +13,9 @@ import Data.Bits ((.&.), complement)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe qualified as BSUnsafe
 import Data.DoubleWord (Word128(..), Word256(..))
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
+import Data.Set qualified as Set
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Storable.Mutable qualified as SM
@@ -25,7 +27,7 @@ import Foreign.Ptr (Ptr, castPtr, plusPtr, ptrToIntPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import Witch (into, unsafeInto)
 
-import EVM (currentContract, isOpStart, isPrecompileAddr', memoryCost)
+import EVM (accessConcreteStorage, currentContract, isOpStart, isPrecompileAddr', memoryCost)
 import EVM.Concrete.Blocks.Plan
 import EVM.Expr qualified as Expr
 import EVM.FeeSchedule (FeeSchedule(..))
@@ -100,6 +102,9 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
     fees = vm.block.schedule
     -- Contract lookup is invariant across the instructions in this run.
     jumpMap = (\contract -> contract.opIxMap) <$> currentContract vm
+    -- DELEGATECALL executes another account's code with the caller's storage.
+    storageAccount = Map.lookup frame.contract vm.env.contracts
+
     maxWordEnd = fromMaybe maxBound (EVM.toIntOffset Expr.maxBytes)
     jumpTarget w
       | Just pc <- EVM.toIntOffset w
@@ -182,6 +187,17 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
                     _ -> pure (Lit 0)
                   context' <- visit pc context
                   loop True (pc+1) (gas-fees.g_verylow) memorySize height (value:rest) context'
+            _ -> finish
+          LoadStorage -> case stack of
+            Lit slot:xs
+              | gas >= fees.g_warm_storage_read
+              , Set.member (frame.contract, slot) vm.tx.subState.accessedStorageKeys
+              , Just account <- storageAccount
+              , not account.external
+              , store@(ConcreteStore _) <- account.storage -> do
+                  context' <- visit pc context
+                  let value = Lit (accessConcreteStorage store slot)
+                  loop True (pc+1) (gas-fees.g_warm_storage_read) memorySize height (value:xs) context'
             _ -> finish
           LoadWord -> case stack of
             Lit offset:xs -> wordAccess offset $ \mem off size remaining -> do

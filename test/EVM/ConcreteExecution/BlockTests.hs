@@ -7,6 +7,7 @@ import Control.Monad.ST (stToIO)
 import Control.Monad.State.Strict (evalStateT, execStateT, runStateT)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as U
@@ -159,6 +160,37 @@ tests = testGroup "Concrete stack blocks"
       assertEqual "logical size" (unsafeInto size) result.state.memorySize
       actual <- stToIO (evalStateT (readMemory (EVM.Lit 0) (EVM.Lit (unsafeInto size))) result)
       assertEqual "contents including unwritten gaps" (EVM.ConcreteBuf (foldl expected (BS.replicate size 0) writes)) actual
+  , testCase "warm SLOAD reads the storage owner and preserves the access list" $ do
+      let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack [0x54,0]))
+          owner = EVM.LitAddr 0xbeef
+          account = (initialContract code) { EVM.storage = EVM.ConcreteStore (Map.singleton 7 42) } :: EVM.Contract
+      base <- stToIO (makeVm defaultVMOpts { EVM.contract = initialContract code })
+              :: IO (EVM.VM EVM.Concrete)
+      cache <- newProgramCache
+      scratch <- newScratch
+      plan <- prepareProgram cache code
+      forM_ [False,True] $ \warm ->
+        forM_ [False,True] $ \external ->
+          forM_ [7,8] $ \slot ->
+            forM_ [99,100,101] $ \gas -> do
+              let keys = if warm then Set.singleton (owner,slot) else Set.empty
+                  state = base.state { EVM.contract = owner, EVM.stack = [EVM.Lit slot], EVM.gas = gas }
+                  sub = base.tx.subState { EVM.accessedStorageKeys = keys }
+                  contracts = Map.insert owner (account { EVM.external = external }) base.env.contracts
+                  start = base { EVM.state = state, EVM.env = base.env { EVM.contracts = contracts },
+                                 EVM.tx = base.tx { EVM.subState = sub } } :: EVM.VM EVM.Concrete
+                  snapshot (v :: EVM.VM EVM.Concrete) = (v.state.pc,v.state.stack,v.state.gas,v.burned,v.tx.subState.accessedStorageKeys)
+              (after, pcs) <- runConcreteBlocks scratch plan (\pc seen -> pure (pc:seen))
+                                  (\positions seen -> pure (U.toList positions ++ seen)) start []
+              if warm && not external && gas >= 100
+                then do
+                  reference <- stToIO (execStateT (exec1 defaultConfig) start)
+                  assertEqual "one covered SLOAD" [0] pcs
+                  assertEqual "ordinary state" (snapshot reference) (snapshot after)
+                  assertEqual "owner's value or zero" [EVM.Lit (if slot == 7 then 42 else 0)] after.state.stack
+                else do
+                  assertEqual "ordinary fallback covers its own PC" [] pcs
+                  assertEqual "state before ordinary dispatch" (snapshot start) (snapshot after)
   , testCase "a plan for other runtime bytecode falls back" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       scratch <- newScratch
