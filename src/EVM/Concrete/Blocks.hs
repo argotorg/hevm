@@ -22,7 +22,7 @@ import Data.Vector.Storable qualified as SV
 import Data.Vector.Storable.ByteString (vectorToByteString)
 import Data.Vector.Storable.Mutable qualified as SM
 import Data.Vector.Unboxed qualified as U
-import Data.Word (Word8)
+import Data.Word (Word8, Word64)
 import Foreign.Marshal.Alloc (allocaBytesAligned)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr, ptrToIntPtr)
@@ -121,9 +121,7 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
 
     loop !changed !pc !gas !memorySize !height stack !context =
       let finish
-            | changed =
-                let next = frame { pc = pc, gas = gas, memorySize = memorySize, stack = stack }
-                in pure (vm { state = next, burned = vm.burned + (frame.gas - gas) }, context)
+            | changed = pure (finishBlockRun vm pc gas memorySize stack, context)
             | otherwise = pure (vm, context)
 
           jump cost target consumed rest = do
@@ -243,6 +241,14 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
           _ -> finish
 runConcreteBlocks _ _ _ _ vm context = pure (vm, context)
 {-# INLINE runConcreteBlocks #-}
+
+-- Keep the full parent VM out of the decoded loop's closure fields.
+finishBlockRun :: VM Concrete -> Int -> Word64 -> Word64 -> [Expr EWord] -> VM Concrete
+finishBlockRun vm pc gas memorySize stack =
+  let frame = vm.state
+      next = frame { pc = pc, gas = gas, memorySize = memorySize, stack = stack }
+  in vm { state = next, burned = vm.burned + (frame.gas - gas) }
+{-# NOINLINE finishBlockRun #-}
 
 -- hevm's words use four big-endian limbs. Typed loads require an aligned
 -- address. The byte-copy path also handles unaligned slices on strict targets.
