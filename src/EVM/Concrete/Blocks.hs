@@ -109,7 +109,7 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
       | otherwise = Nothing
 
     -- A custom schedule could overflow Word64 when fees are added together.
-    affordableSchedule = maximum [fees.g_base, fees.g_verylow, fees.g_jumpdest]
+    affordableSchedule = maximum [fees.g_base, fees.g_verylow, fees.g_low, fees.g_jumpdest]
                          <= maxBound `div` unsafeInto maxBlockLength
 
     loop !changed !pc !gas !memorySize !height stack !context =
@@ -150,7 +150,7 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
             , height + block.peakGrowth <= 1024
             , affordableSchedule
             , let cost = block.baseCount * fees.g_base + block.veryLowCount * fees.g_verylow
-                         + block.destCount * fees.g_jumpdest
+                         + block.lowCount * fees.g_low + block.destCount * fees.g_jumpdest
             , cost <= gas -> do
                 stack' <- applyBlock scratch block stack
                 context' <- visitBlock block.pcs context

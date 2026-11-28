@@ -30,7 +30,7 @@ data Action
   = ApplyOne (Operand -> Operand) !Source
   | ApplyTwo (Operand -> Operand -> Operand) !Source !Source
 
-data Fee = Base | VeryLow | Destination deriving Eq
+data Fee = Base | VeryLow | Low | Destination deriving Eq
 data Instruction
   = Push !Operand | Duplicate !Int | Exchange !Int | Pop | DestinationMarker
   | Unary (Operand -> Operand) | Binary (Operand -> Operand -> Operand)
@@ -43,6 +43,7 @@ data StackBlock = StackBlock
   , pcs          :: !(U.Vector Int)
   , baseCount    :: !Word64
   , veryLowCount :: !Word64
+  , lowCount     :: !Word64
   , destCount    :: !Word64
   , actions      :: ![Action]
   , outputs      :: ![Source] -- deepest first, for rebuilding a shared list tail
@@ -95,6 +96,7 @@ decode bytes pc = case getOp (BS.index bytes pc) of
   OpJumpdest -> Just (Destination, DestinationMarker, pc + 1)
   OpAdd -> binary Expr.add
   OpSub -> binary Expr.sub
+  OpDiv -> Just (Low, Binary Expr.div, pc + 1)
   OpLt -> binary Expr.lt
   OpGt -> binary Expr.gt
   OpSlt -> binary Expr.slt
@@ -122,13 +124,14 @@ data Analysis = Analysis
   , peak        :: !Int
   , baseFees    :: !Word64
   , veryLowFees :: !Word64
+  , lowFees     :: !Word64
   , destFees    :: !Word64
   }
 
 -- Start with symbolic slot numbers. Taking a prefix at the end reveals just
 -- the outputs that differ from the untouched tail of the entry stack.
 initial :: Analysis
-initial = Analysis (map Input [0..]) [] 0 0 0 0 0 0 0
+initial = Analysis (map Input [0..]) [] 0 0 0 0 0 0 0 0
 
 apply :: Analysis -> (Fee, Instruction) -> Analysis
 apply state (fee, ins) =
@@ -139,6 +142,7 @@ apply state (fee, ins) =
         , peak = max state.peak change
         , baseFees = if fee == Base then state.baseFees + 1 else state.baseFees
         , veryLowFees = if fee == VeryLow then state.veryLowFees + 1 else state.veryLowFees
+        , lowFees = if fee == Low then state.lowFees + 1 else state.lowFees
         , destFees = if fee == Destination then state.destFees + 1 else state.destFees
         }
   in case op of
@@ -184,7 +188,7 @@ analyse bytes = Program bytes $ V.create $ do
               let a = List.foldl' apply initial (reverse operations)
                   exposed = a.need + a.change
                   block = StackBlock end a.need a.peak a.change (U.fromList (reverse positions))
-                            a.baseFees a.veryLowFees a.destFees (reverse a.reverseOps)
+                            a.baseFees a.veryLowFees a.lowFees a.destFees (reverse a.reverseOps)
                             (reverse (take exposed a.stack))
               MV.write table pc (StackRun block)
               scan end
