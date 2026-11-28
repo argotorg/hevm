@@ -43,7 +43,7 @@ import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Lazy (fromStrict)
 import Data.ByteString.Lazy qualified as LS
 import Data.ByteString.Char8 qualified as Char8
-import Data.DoubleWord (Int256, Word256)
+import Data.DoubleWord (Int256, Word128(..), Word160(..), Word256)
 import Data.Either (partitionEithers)
 import Data.Either.Extra (maybeToEither)
 import Data.Foldable (Foldable(..))
@@ -3945,8 +3945,9 @@ freshSymAddr = do
   pure $ SymAddr ("freshSymAddr" <> (pack $ show n))
 
 isPrecompileAddr' :: Addr -> Bool
-isPrecompileAddr' 0x100 = True
-isPrecompileAddr' x = 0x0 < x && x <= 0x11
+isPrecompileAddr' (Addr (Word160 0 (Word128 0 low))) =
+  low == 0x100 || (low > 0 && low <= 0x11)
+isPrecompileAddr' _ = False
 
 isPrecompileAddr :: Expr EAddr -> Bool
 isPrecompileAddr = \case
