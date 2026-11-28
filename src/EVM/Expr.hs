@@ -2338,6 +2338,7 @@ exprToAddr _ = Nothing
 
 -- TODO: make this smarter, probably we will need to use the solver here?
 wordToAddr :: Expr EWord -> Maybe (Expr EAddr)
+wordToAddr e@(Lit a) | Prelude.not (HC.hashConsEnabled e) = Just (LitAddr (truncateToAddr a))
 wordToAddr e = case (concKeccakSimpExpr e) of
   WAddr a -> Just a
   Lit a -> Just $ LitAddr (truncateToAddr a)
