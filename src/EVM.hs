@@ -4224,7 +4224,7 @@ instance VMOps Concrete where
   costOfCall (FeeSchedule {..}) recipientExists (forceLit -> xValue) availableGas xGas target continue = do
     acc <- accessAccountForGas target
     let call_base_gas = if acc then g_warm_storage_read else g_cold_account_access
-        c_new = if not recipientExists && xValue /= 0
+        c_new = if xValue /= 0 && not recipientExists
               then g_newaccount
               else 0
         c_xfer = if xValue /= 0  then g_callvalue else 0
