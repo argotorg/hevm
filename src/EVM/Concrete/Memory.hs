@@ -1,0 +1,49 @@
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
+
+module EVM.Concrete.Memory (wordSlice, readWord, writeWord) where
+
+import Control.Monad.ST (RealWorld, ST)
+import Data.DoubleWord (Word128(..), Word256(..))
+import Data.Vector.Storable.Mutable qualified as SM
+import Data.Word (Word8)
+import EVM.Types (MutableMemory, W256(..), hton64, toWord64)
+import GHC.Exts (Int(I#), Ptr(..), readWord8OffAddrAsWord64#, writeWord8OffAddrAsWord64#)
+import GHC.IO (IO(..), ioToST)
+import GHC.Word (Word64(W64#))
+import Witch (tryFrom)
+
+-- Check the full EVM offset before narrowing it to a native index.
+wordSlice :: MutableMemory -> W256 -> Maybe MutableMemory
+wordSlice mem offset
+  | Just off64 <- toWord64 offset
+  , Right off <- tryFrom off64
+  , off <= SM.length mem - 32 = Just (SM.unsafeSlice off 32 mem)
+  | otherwise = Nothing
+
+-- Both operations take a complete word slice. EVM memory is byte-addressed,
+-- so even a full word can start at an unaligned address.
+readWord :: MutableMemory -> ST RealWorld W256
+readWord bytes = ioToST $ SM.unsafeWith bytes $ \ptr -> do
+  a <- readLimb ptr 0
+  b <- readLimb ptr 8
+  c <- readLimb ptr 16
+  d <- readLimb ptr 24
+  pure (W256 (Word256 (Word128 a b) (Word128 c d)))
+
+writeWord :: MutableMemory -> W256 -> ST RealWorld ()
+writeWord bytes (W256 (Word256 (Word128 a b) (Word128 c d))) =
+  ioToST $ SM.unsafeWith bytes $ \ptr -> do
+    writeLimb ptr 0 a
+    writeLimb ptr 8 b
+    writeLimb ptr 16 c
+    writeLimb ptr 24 d
+
+readLimb :: Ptr Word8 -> Int -> IO Word64
+readLimb (Ptr addr) (I# offset) = IO $ \s ->
+  case readWord8OffAddrAsWord64# addr offset s of
+    (# s', w #) -> (# s', hton64 (W64# w) #)
+
+writeLimb :: Ptr Word8 -> Int -> Word64 -> IO ()
+writeLimb (Ptr addr) (I# offset) w = case hton64 w of
+  W64# be -> IO $ \s -> (# writeWord8OffAddrAsWord64# addr offset be s, () #)

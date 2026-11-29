@@ -27,6 +27,7 @@ import EVM.Types
 import EVM.Types qualified as Expr (Expr(Gas))
 import EVM.Sign qualified
 import EVM.Concrete qualified as Concrete
+import EVM.Concrete.Memory qualified as Memory
 import EVM.CheatsTH
 import EVM.Effects (Config (..))
 
@@ -819,8 +820,12 @@ exec1 conf = do
               burn g_verylow $
                 accessMemoryWord x $ do
                   next
-                  buf <- readMemory x (Lit 32)
-                  let w = Expr.readWord (Lit 0) buf
+                  memory <- gets (.state.memory)
+                  w <- case (memory, x) of
+                    (ConcreteMemory mem, Lit offset)
+                      | Just bytes <- Memory.wordSlice mem offset ->
+                          Lit <$> lift (Memory.readWord bytes)
+                    _ -> Expr.readWord (Lit 0) <$> readMemory x (Lit 32)
                   assign' (#state % #stack) (w : xs)
             _ -> underrun
 
@@ -863,6 +868,8 @@ exec1 conf = do
                   gets (.state.memory) >>= \case
                     ConcreteMemory mem -> do
                       case y of
+                        Lit w | Lit offset <- x, Just bytes <- Memory.wordSlice mem offset ->
+                          lift (Memory.writeWord bytes w)
                         Lit w ->
                           copyBytesToMemory (ConcreteBuf (word256Bytes w)) (Lit 32) (Lit 0) x
                         _ -> do
