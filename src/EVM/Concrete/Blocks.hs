@@ -1,4 +1,7 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- | Batched execution for concrete runtime bytecode. Clients observe the
 -- original instruction offsets while the evaluator keeps stack, gas and PC
@@ -13,19 +16,31 @@ import Data.Bits ((.&.), complement)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe qualified as BSUnsafe
 import Data.DoubleWord (Word128(..), Word256(..))
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
+import Data.Set qualified as Set
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
+import Data.Vector.Storable qualified as SV
+import Data.Vector.Storable.ByteString (vectorToByteString)
 import Data.Vector.Storable.Mutable qualified as SM
 import Data.Vector.Unboxed qualified as U
-import Data.Word (Word8)
+import Data.Word (Word8, Word64)
+import Foreign.Ptr (castPtr, plusPtr)
+#if __GLASGOW_HASKELL__ >= 912
+import GHC.Exts (Int(I#), readWord8OffAddrAsWord64#, writeWord8OffAddrAsWord64#)
+import GHC.IO (IO(..))
+import GHC.Ptr (Ptr(..))
+import GHC.Word (Word64(W64#))
+#else
 import Foreign.Marshal.Alloc (allocaBytesAligned)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr, plusPtr, ptrToIntPtr)
+import Foreign.Ptr (Ptr, ptrToIntPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
+#endif
 import Witch (into, unsafeInto)
 
-import EVM (currentContract, isOpStart, isPrecompileAddr', memoryCost)
+import EVM (accessConcreteStorage, currentContract, isOpStart, isPrecompileAddr', memoryCost)
 import EVM.Concrete.Blocks.Plan
 import EVM.Expr qualified as Expr
 import EVM.FeeSchedule (FeeSchedule(..))
@@ -41,18 +56,23 @@ newScratch = Scratch <$> MV.new (scratchInputs + maxBlockLength)
 
 -- The suffix that the block never reads remains a persistent list. Temporary
 -- addresses are relative to a disjoint area of the same transaction-local vector.
+-- The planner admits at most maxBlockLength instructions. Each pops at most
+-- one net word, and SWAP16 reads at most seventeen inputs. All input indices
+-- therefore fit in scratchInputs. Each instruction defines at most one
+-- temporary in the remaining maxBlockLength slots.
 applyBlock :: Scratch -> StackBlock -> [Expr EWord] -> IO [Expr EWord]
 applyBlock (Scratch scratch) block stack = do
-  tailStack <- loadInputs 0 stack
+  tailStack <- loadInputs block.tailDrop 0 stack
+  _ <- loadInputs block.required block.tailDrop tailStack
   runActions 0 block.actions
   buildOutput block.outputs tailStack
   where
-    loadInputs !i xs | i == block.required = pure xs
-    loadInputs i (x:xs) = MV.write scratch i x >> loadInputs (i+1) xs
-    loadInputs _ [] = EVM.internalError "validated stack is shorter than the block inputs"
+    loadInputs end !i xs | i == end = pure xs
+    loadInputs end i (x:xs) = MV.unsafeWrite scratch i x >> loadInputs end (i+1) xs
+    loadInputs _ _ [] = EVM.internalError "validated stack is shorter than the block inputs"
 
-    readSource (Input i) = MV.read scratch i
-    readSource (Temporary i) = MV.read scratch (scratchInputs + i)
+    readSource (Input i) = MV.unsafeRead scratch i
+    readSource (Temporary i) = MV.unsafeRead scratch (scratchInputs + i)
     readSource (Constant word) = pure word
 
     runActions _ [] = pure ()
@@ -63,7 +83,7 @@ applyBlock (Scratch scratch) block stack = do
           x <- readSource a
           y <- readSource b
           pure (hashConsExpr (f x y))
-      MV.write scratch (scratchInputs + i) value
+      MV.unsafeWrite scratch (scratchInputs + i) value
       runActions (i+1) ops
 
     buildOutput [] xs = pure xs
@@ -81,14 +101,14 @@ applyBlock (Scratch scratch) block stack = do
 runConcreteBlocks
   :: Scratch -> Maybe Program -> (Int -> a -> IO a) -> (U.Vector Int -> a -> IO a)
   -> VM Concrete -> a -> IO (VM Concrete, a)
-runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm initialContext
+runConcreteBlocks scratch (Just program@(Program bytes entries _)) visit visitBlock vm initialContext
   | Nothing <- vm.result
   , RuntimeCode (ConcreteRuntimeCode current) <- frame.code
   , current == bytes
   , LitAddr address <- frame.contract
   , not (isPrecompileAddr' address)
   , frame.pc >= 0 && frame.pc < V.length entries =
-      case V.unsafeIndex entries frame.pc of
+      case entryAt program frame.pc of
         Standard -> pure (vm, initialContext)
         _ -> loop False frame.pc frame.gas frame.memorySize (length frame.stack) frame.stack initialContext
   where
@@ -96,6 +116,9 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
     fees = vm.block.schedule
     -- Contract lookup is invariant across the instructions in this run.
     jumpMap = (\contract -> contract.opIxMap) <$> currentContract vm
+    -- DELEGATECALL executes another account's code with the caller's storage.
+    storageAccount = Map.lookup frame.contract vm.env.contracts
+
     maxWordEnd = fromMaybe maxBound (EVM.toIntOffset Expr.maxBytes)
     jumpTarget w
       | Just pc <- EVM.toIntOffset w
@@ -105,14 +128,12 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
       | otherwise = Nothing
 
     -- A custom schedule could overflow Word64 when fees are added together.
-    affordableSchedule = maximum [fees.g_base, fees.g_verylow, fees.g_jumpdest]
+    affordableSchedule = maximum [fees.g_base, fees.g_verylow, fees.g_low, fees.g_jumpdest]
                          <= maxBound `div` unsafeInto maxBlockLength
 
     loop !changed !pc !gas !memorySize !height stack !context =
       let finish
-            | changed =
-                let next = frame { pc = pc, gas = gas, memorySize = memorySize, stack = stack }
-                in pure (vm { state = next, burned = vm.burned + (frame.gas - gas) }, context)
+            | changed = pure (finishBlockRun vm pc gas memorySize stack, context)
             | otherwise = pure (vm, context)
 
           jump cost target consumed rest = do
@@ -140,13 +161,13 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
             _ -> finish
 
       in if pc < 0 || pc >= V.length entries then finish else
-        case V.unsafeIndex entries pc of
+        case entryAt program pc of
           StackRun block
             | height >= block.required
             , height + block.peakGrowth <= 1024
             , affordableSchedule
             , let cost = block.baseCount * fees.g_base + block.veryLowCount * fees.g_verylow
-                         + block.destCount * fees.g_jumpdest
+                         + block.lowCount * fees.g_low + block.destCount * fees.g_jumpdest
             , cost <= gas -> do
                 stack' <- applyBlock scratch block stack
                 context' <- visitBlock block.pcs context
@@ -179,6 +200,17 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
                   context' <- visit pc context
                   loop True (pc+1) (gas-fees.g_verylow) memorySize height (value:rest) context'
             _ -> finish
+          LoadStorage -> case stack of
+            Lit slot:xs
+              | gas >= fees.g_warm_storage_read
+              , Set.member (frame.contract, slot) vm.tx.subState.accessedStorageKeys
+              , Just account <- storageAccount
+              , not account.external
+              , store@(ConcreteStore _) <- account.storage -> do
+                  context' <- visit pc context
+                  let value = Lit (accessConcreteStorage store slot)
+                  loop True (pc+1) (gas-fees.g_warm_storage_read) memorySize height (value:xs) context'
+            _ -> finish
           LoadWord -> case stack of
             Lit offset:xs -> wordAccess offset $ \mem off size remaining -> do
               value <- SM.unsafeWith mem $ \p -> readWordAt (p `plusPtr` off)
@@ -190,6 +222,24 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
               SM.unsafeWith mem $ \p -> writeWordAt (p `plusPtr` off) value
               context' <- visit pc context
               loop True (pc+1) remaining size (height-2) xs context'
+            _ -> finish
+          HashMemory -> case (stack, frame.memory) of
+            (Lit offset:Lit size:xs, EVM.ConcreteMemory mem)
+              | not vm.config.recordKeccakPreImgs
+              , isNothing frame.symMemorySize
+              , memorySize .&. 31 == 0
+              , Just off <- EVM.toIntOffset offset
+              , Just n <- EVM.toIntOffset size
+              , n > 0, n < 136
+              , off < unsafeInto EVM.memoryAccessLimit
+              , off <= SM.length mem - n
+              , unsafeInto (off + n) <= memorySize
+              , let cost = fees.g_sha3 + fees.g_sha3word * unsafeInto ((n + 31) `quot` 32)
+              , cost <= gas -> do
+                  -- The stack can retain the digest after this frame overwrites its input.
+                  bytes' <- vectorToByteString <$> SV.freeze (SM.slice off n mem)
+                  context' <- visit pc context
+                  loop True (pc+1) (gas-cost) memorySize (height-1) (Lit (EVM.keccak' bytes'):xs) context'
             _ -> finish
           Jump -> case stack of
             Lit w:xs | gas >= fees.g_mid, Just target <- jumpTarget w ->
@@ -204,6 +254,43 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
 runConcreteBlocks _ _ _ _ vm context = pure (vm, context)
 {-# INLINE runConcreteBlocks #-}
 
+-- Keep the full parent VM out of the decoded loop's closure fields.
+finishBlockRun :: VM Concrete -> Int -> Word64 -> Word64 -> [Expr EWord] -> VM Concrete
+finishBlockRun vm pc gas memorySize stack =
+  let frame = vm.state
+      next = frame { pc = pc, gas = gas, memorySize = memorySize, stack = stack }
+  in vm { state = next, burned = vm.burned + (frame.gas - gas) }
+{-# NOINLINE finishBlockRun #-}
+
+#if __GLASGOW_HASKELL__ >= 912
+-- EVM words may start at any byte offset in memory or calldata.
+readLimb :: Ptr Word8 -> Int -> IO Word64
+readLimb (Ptr address) (I# offset) = IO $ \state ->
+  case readWord8OffAddrAsWord64# address offset state of
+    (# next, limb #) -> (# next, EVM.hton64 (W64# limb) #)
+{-# INLINE readLimb #-}
+
+writeLimb :: Ptr Word8 -> Int -> Word64 -> IO ()
+writeLimb (Ptr address) (I# offset) limb = case EVM.hton64 limb of
+  W64# bigEndian -> IO $ \state ->
+    (# writeWord8OffAddrAsWord64# address offset bigEndian state, () #)
+{-# INLINE writeLimb #-}
+
+readWordAt :: Ptr Word8 -> IO EVM.W256
+readWordAt ptr = do
+  a <- readLimb ptr 0
+  b <- readLimb ptr 8
+  c <- readLimb ptr 16
+  d <- readLimb ptr 24
+  pure (EVM.W256 (Word256 (Word128 a b) (Word128 c d)))
+
+writeWordAt :: Ptr Word8 -> EVM.W256 -> IO ()
+writeWordAt ptr (EVM.W256 (Word256 (Word128 a b) (Word128 c d))) = do
+  writeLimb ptr 0 a
+  writeLimb ptr 8 b
+  writeLimb ptr 16 c
+  writeLimb ptr 24 d
+#else
 -- hevm's words use four big-endian limbs. Typed loads require an aligned
 -- address. The byte-copy path also handles unaligned slices on strict targets.
 readWordAt :: Ptr Word8 -> IO EVM.W256
@@ -235,3 +322,4 @@ writeAligned ptr (EVM.W256 (Word256 (Word128 a b) (Word128 c d))) = do
   pokeByteOff ptr 8 (EVM.hton64 b)
   pokeByteOff ptr 16 (EVM.hton64 c)
   pokeByteOff ptr 24 (EVM.hton64 d)
+#endif

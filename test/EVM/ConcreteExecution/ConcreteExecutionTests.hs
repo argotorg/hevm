@@ -71,6 +71,18 @@ executeSingleCallVM src name func args = setupAndRunCall src name func args EVM.
 tests :: TestTree
 tests = testGroup "Concrete execution tests"
   [ testCase "return-updated-input-argument" $ expectValue (AbiUInt 8 3) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 1]
+  , testCase "copy-returned-prefix-preserves-surrounding-memory" $ do
+      let initial = BS.pack [8,9,10,11,12]
+          returned = BS.pack [1,2]
+      forM_ [(0, initial), (1, BS.pack [8,1,10,11,12]), (2, BS.pack [8,1,2,11,12]),
+             (32, BS.pack [8,1,2,11,12])] $ \(capacity, expected) -> do
+        vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (VM Concrete)
+        result <- stToIO $ execStateT (do
+          EVM.copyBytesToMemory (ConcreteBuf initial) (Lit 5) (Lit 0) (Lit 0)
+          EVM.copyCallBytesToMemory (ConcreteBuf returned) (Lit capacity) (Lit 1)) vm
+        case result.state.memory of
+          ConcreteMemory mem -> assertEqual "caller memory" expected =<< stToIO (EVM.memoryBytes mem)
+          SymbolicMemory _ -> assertFailure "literal return data made memory symbolic"
   , testCase "silent-overflow-in-unchecked-arithmetic" $ expectValue (AbiUInt 8 245) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 250]
   , testCase "revert-on-arithmetic-overflow" $ expectRevert =<< executeSingleCall simpleCheckedArithmeticExample "C" "a" [AbiUInt 8 250]
   , testCase "cheat-assume-satisfied" $ expectValue (AbiUInt 8 42) =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 42]

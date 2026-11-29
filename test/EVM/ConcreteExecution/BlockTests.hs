@@ -7,6 +7,7 @@ import Control.Monad.ST (stToIO)
 import Control.Monad.State.Strict (evalStateT, execStateT, runStateT)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as U
@@ -27,8 +28,11 @@ tests = testGroup "Concrete stack blocks"
       scratch <- newScratch
       cache <- newProgramCache
       let straightLine = [0x60,0xa5,0x80,0x90,0x01,0x50,0x5b,0x00] -- PUSH, DUP, SWAP, ADD, POP
+          division = [0x60,2,0x60,7,0x04,0]
           programs =
             [ straightLine
+            , division
+            , [0x60,0,0x60,7,0x04,0]
             , [0x5b,0x60,0,0x56]                        -- backward jump until out of gas
             , [0x60,0x5b,0x60,1,0x56]                    -- jump into PUSH data
             , [0x60,0,0x60,0xff,0x57,0x5b,0]             -- false condition, invalid destination
@@ -39,7 +43,7 @@ tests = testGroup "Concrete stack blocks"
           single op = [op,0]
           oneStep = stToIO . execStateT (exec1 defaultConfig)
           observe v = (v.state.pc, v.state.gas, v.burned, v.state.stack)
-      forM_ (programs ++ map single ([1,3,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
+      forM_ (programs ++ map single ([1,3,4,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
         let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack ops))
         plan <- prepareProgram cache code
         forM_ [0,1,2,17,1023,1024] $ \depth -> forM_ [0,2,3,7,141] $ \gas -> do
@@ -57,6 +61,8 @@ tests = testGroup "Concrete stack blocks"
           expected <- foldM (\vm pc -> assertEqual "covered PC" vm.state.pc pc >> oneStep vm)
                             start (reverse reversePCs)
           assertEqual (show (ops,depth,gas)) (observe expected) (observe got)
+          when (ops == division && depth == 0 && gas == 141) $
+            assertEqual "division stays in the decoded loop" [0,2,4] (reverse reversePCs)
           when (ops == straightLine && depth == 0 && gas == 141) $
             assertEqual "full affordable block" [0,2,3,4,5,6] (reverse reversePCs)
   , testCase "literal calldata offsets include partially padded and very large reads" $ do
@@ -128,6 +134,32 @@ tests = testGroup "Concrete stack blocks"
       assertEqual "original bytes" (EVM.ConcreteBuf (BS.pack [20,30])) snapshot
       assertEqual "extends past backing" (EVM.ConcreteBuf (BS.pack [99,0])) =<< readAt 1 2
       assertEqual "wide offset" (EVM.ConcreteBuf (BS.singleton 0)) =<< readAt (2^(64::Int)) 1
+  , testCase "short Keccak keeps its input snapshot and honors preimage recording" $ do
+      vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
+      scratch <- newScratch
+      cache <- newProgramCache
+      let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack [0x20,0]))
+          bytes = BS.pack [0..159]
+      plan <- prepareProgram cache code
+      forM_ [(1,135,60,False,True), (1,135,59,False,False), (0,136,60,False,False)
+            ,(127,33,42,False,True), (128,33,42,False,False), (0,64,42,True,False)] $
+        \(off,len,gas,record,expectedVisit) -> do
+          mem <- VS.thaw (VS.fromList (BS.unpack bytes))
+          let frame = vm.state { EVM.code = code, EVM.pc = 0, EVM.gas = gas
+                               , EVM.stack = [EVM.Lit (unsafeInto off), EVM.Lit (unsafeInto len)]
+                               , EVM.memory = EVM.ConcreteMemory mem, EVM.memorySize = 160 }
+              start = vm { EVM.state = frame, EVM.config = vm.config { EVM.recordKeccakPreImgs = record } }
+                      :: EVM.VM EVM.Concrete
+          (got, visited) <- runConcreteBlocks scratch plan (\pc _ -> pure [pc]) (\_ xs -> pure xs) start []
+          assertEqual "only complete short reads use the block" [0 | expectedVisit] visited
+          reference <- if expectedVisit then stToIO (execStateT (exec1 defaultConfig) start) else pure start
+          VSM.set mem 255
+          assertEqual "PC, gas, stack and preimages"
+            (reference.state.pc, reference.state.gas, reference.state.stack, reference.keccakPreImgs)
+            (got.state.pc, got.state.gas, got.state.stack, got.keccakPreImgs)
+          when expectedVisit $
+            assertEqual "hash of bytes before mutation"
+              [EVM.Lit (EVM.word (EVM.keccakBytes (BS.take len (BS.drop off bytes))))] got.state.stack
   , testCase "fresh frame backing is zeroed and isolated before memory expansion" $ do
       let fresh = stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       left <- fresh
@@ -154,6 +186,37 @@ tests = testGroup "Concrete stack blocks"
       assertEqual "logical size" (unsafeInto size) result.state.memorySize
       actual <- stToIO (evalStateT (readMemory (EVM.Lit 0) (EVM.Lit (unsafeInto size))) result)
       assertEqual "contents including unwritten gaps" (EVM.ConcreteBuf (foldl expected (BS.replicate size 0) writes)) actual
+  , testCase "warm SLOAD reads the storage owner and preserves the access list" $ do
+      let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack [0x54,0]))
+          owner = EVM.LitAddr 0xbeef
+          account = (initialContract code) { EVM.storage = EVM.ConcreteStore (Map.singleton 7 42) } :: EVM.Contract
+      base <- stToIO (makeVm defaultVMOpts { EVM.contract = initialContract code })
+              :: IO (EVM.VM EVM.Concrete)
+      cache <- newProgramCache
+      scratch <- newScratch
+      plan <- prepareProgram cache code
+      forM_ [False,True] $ \warm ->
+        forM_ [False,True] $ \external ->
+          forM_ [7,8] $ \slot ->
+            forM_ [99,100,101] $ \gas -> do
+              let keys = if warm then Set.singleton (owner,slot) else Set.empty
+                  state = base.state { EVM.contract = owner, EVM.stack = [EVM.Lit slot], EVM.gas = gas }
+                  sub = base.tx.subState { EVM.accessedStorageKeys = keys }
+                  contracts = Map.insert owner (account { EVM.external = external }) base.env.contracts
+                  start = base { EVM.state = state, EVM.env = base.env { EVM.contracts = contracts },
+                                 EVM.tx = base.tx { EVM.subState = sub } } :: EVM.VM EVM.Concrete
+                  snapshot (v :: EVM.VM EVM.Concrete) = (v.state.pc,v.state.stack,v.state.gas,v.burned,v.tx.subState.accessedStorageKeys)
+              (after, pcs) <- runConcreteBlocks scratch plan (\pc seen -> pure (pc:seen))
+                                  (\positions seen -> pure (U.toList positions ++ seen)) start []
+              if warm && not external && gas >= 100
+                then do
+                  reference <- stToIO (execStateT (exec1 defaultConfig) start)
+                  assertEqual "one covered SLOAD" [0] pcs
+                  assertEqual "ordinary state" (snapshot reference) (snapshot after)
+                  assertEqual "owner's value or zero" [EVM.Lit (if slot == 7 then 42 else 0)] after.state.stack
+                else do
+                  assertEqual "ordinary fallback covers its own PC" [] pcs
+                  assertEqual "state before ordinary dispatch" (snapshot start) (snapshot after)
   , testCase "a plan for other runtime bytecode falls back" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       scratch <- newScratch

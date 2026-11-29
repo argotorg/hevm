@@ -86,7 +86,9 @@ mkUnpackedDoubleWord "Word512" ''Word256 "Int512" ''Int256 ''Word256
 #ifndef __HLINT__
 
 instance From Addr Integer where from = fromIntegral
-instance From Addr W256 where from = fromIntegral
+instance From Addr W256 where
+  from (Addr (Word160 upper32 lower128)) =
+    W256 (Word256 (Word128 0 (fromIntegral upper32)) lower128)
 instance From Int256 Integer where from = fromIntegral
 instance From Nibble Int where from = fromIntegral
 instance From W256 Integer where from = fromIntegral
@@ -96,18 +98,24 @@ instance From Word8 Word256 where from = fromIntegral
 instance From Word32 W256 where from = fromIntegral
 instance From Word32 Word256 where from = fromIntegral
 instance From Word32 ByteString where from = toStrict . Binary.encode
-instance From Word64 W256 where from = fromIntegral
+instance From Word64 W256 where
+  from lowWord = W256 (Word256 (Word128 0 0) (Word128 0 lowWord))
 instance From W64 W256 where from = fromIntegral
 instance From Word256 Integer where from = fromIntegral
 instance From Word256 W256 where from = fromIntegral
 
-instance TryFrom Int W256 where tryFrom = maybeTryFrom toIntegralSized
+instance TryFrom Int W256 where
+  tryFrom = maybeTryFrom checked
+    where
+      checked n
+        | n < 0 = Nothing
+        | otherwise = Just (from (fromIntegral n :: Word64))
 instance TryFrom Int Word256 where tryFrom = maybeTryFrom toIntegralSized
 instance TryFrom Int256 W256 where tryFrom = maybeTryFrom toIntegralSized
 instance TryFrom Integer W256 where tryFrom = maybeTryFrom toIntegralSized
 instance TryFrom Integer Addr where tryFrom = maybeTryFrom toIntegralSized
 -- TODO: hevm relies on this behavior
-instance TryFrom W256 Addr where tryFrom = Right . fromIntegral
+instance TryFrom W256 Addr where tryFrom = Right . truncateToAddr
 instance TryFrom W256 FunctionSelector where tryFrom = maybeTryFrom toIntegralSized
 instance TryFrom W256 Int where tryFrom = maybeTryFrom toIntegralSized
 instance TryFrom W256 Int64 where tryFrom = maybeTryFrom toIntegralSized
@@ -125,7 +133,8 @@ instance TryFrom Word256 Word32 where tryFrom = maybeTryFrom toIntegralSized
 instance TryFrom Word512 W256 where tryFrom = maybeTryFrom toIntegralSized
 
 truncateToAddr :: W256 -> Addr
-truncateToAddr = fromIntegral
+truncateToAddr (W256 (Word256 (Word128 _ middle64) lower128)) =
+  Addr (Word160 (fromIntegral middle64) lower128)
 
 #endif
 

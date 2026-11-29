@@ -3559,8 +3559,19 @@ copyBytesToMemory bs size srcOffset memOffset
 
 copyCallBytesToMemory
   :: Expr Buf -> Expr EWord -> Expr EWord -> EVM t ()
-copyCallBytesToMemory bs size yOffset =
-  copyBytesToMemory bs (Expr.min size (bufLength bs)) (Lit 0) yOffset
+copyCallBytesToMemory bs size yOffset = case (bs, size, yOffset) of
+  (ConcreteBuf bytes, Lit capacity, Lit offset)
+    | Just limit <- toIntOffset capacity
+    , Just dst <- toIntOffset offset -> do
+        -- A caller receives only the returned prefix. Bytes past it stay unchanged.
+        let output = BS.take limit bytes
+        unless (BS.null output) $
+          gets (.state.memory) >>= \case
+            ConcreteMemory mem -> writeMemory mem dst output
+            SymbolicMemory _ -> copyOutput
+  _ -> copyOutput
+  where
+    copyOutput = copyBytesToMemory bs (Expr.min size (bufLength bs)) (Lit 0) yOffset
 
 -- A selector read spans four physical memory bytes, including bytes outside
 -- short calldata. Only reuse the frozen input when the full slice is present
@@ -4213,7 +4224,7 @@ instance VMOps Concrete where
   costOfCall (FeeSchedule {..}) recipientExists (forceLit -> xValue) availableGas xGas target continue = do
     acc <- accessAccountForGas target
     let call_base_gas = if acc then g_warm_storage_read else g_cold_account_access
-        c_new = if not recipientExists && xValue /= 0
+        c_new = if xValue /= 0 && not recipientExists
               then g_newaccount
               else 0
         c_xfer = if xValue /= 0  then g_callvalue else 0
