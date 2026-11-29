@@ -71,7 +71,7 @@ jobs:
           nix-shell \
             -I nixpkgs=channel:nixpkgs-unstable \
             -p secp256k1 gmp ncurses zlib pkg-config stack \
-               'haskell.compiler.ghc984' \
+               'haskell.compiler.ghc9124' \
                "libff.overrideAttrs (o: { postPatch = o.postPatch + ''substituteInPlace libff/CMakeLists.txt --replace-warn 'DIRECTORY \"\"' 'DIRECTORY \"./\"' ''; })" \
             --run 'stack build --fast \
               --test --no-run-tests \
