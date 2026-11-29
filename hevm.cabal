@@ -87,6 +87,19 @@ common shared
     ViewPatterns
     DataKinds
 
+-- Template Haskell loads EVM.Types while compiling the cheatcode handlers.
+-- Build the Keccak binding with its C implementation so GHC can load both.
+library tinykeccak
+  import: shared
+  hs-source-dirs: ethjet
+  exposed-modules: EVM.Keccak.Digest
+  c-sources: ethjet/tinykeccak.c
+  install-includes: ethjet/tinykeccak.h
+  build-depends:
+    base                              >= 4.9 && < 5,
+    bytestring                        >= 0.11.3.1 && < 0.13,
+    data-dword                        >= 0.3.1 && < 0.4,
+
 library
   import: shared
   default-language: GHC2021
@@ -137,7 +150,6 @@ library
     EVM.SMT.ArithEncoding,
   other-modules:
     EVM.CheatsTH,
-    EVM.Keccak.Digest,
     EVM.SMT.Types,
     EVM.SMT.SMTLIB,
     Paths_hevm
@@ -153,14 +165,15 @@ library
   extra-libraries:
     secp256k1, ff, gmp
   c-sources:
-    ethjet/tinykeccak.c, ethjet/blake2.c, ethjet/ethjet.c
+    ethjet/blake2.c, ethjet/ethjet.c
   cxx-sources:
     ethjet/ethjet-ff.cc
   cxx-options:
     -std=c++0x
   install-includes:
-    ethjet/tinykeccak.h, ethjet/ethjet.h, ethjet/ethjet-ff.h, ethjet/blake2.h
+    ethjet/ethjet.h, ethjet/ethjet-ff.h, ethjet/blake2.h
   build-depends:
+    tinykeccak,
     directory                         >= 1.3.6 && < 1.4,
     system-cxx-std-lib                >= 1.0 && < 2.0,
     QuickCheck                        >= 2.13.2 && < 2.16,
