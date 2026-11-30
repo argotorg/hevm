@@ -37,7 +37,7 @@ envReadSingleCheat sigString = [|
               frameReturn $ wrap v
           in do
             vm <- get
-            case Map.lookup varStr vm.osEnv of
+            case Map.lookup varStr vm.cheats.osEnv of
               Just v -> cont v
               Nothing -> query (PleaseReadEnv varStr cont)
         _ -> vmError (BadCheatCode (sigString <> " parameter decoding failed") sig)
@@ -61,7 +61,7 @@ envReadMultipleCheat sigString arrType = [|
               (e:_) -> frameRevert e
           in do
             vm <- get
-            case Map.lookup varStr vm.osEnv of
+            case Map.lookup varStr vm.cheats.osEnv of
               Just v -> cont v
               Nothing -> query (PleaseReadEnv varStr cont)
         _ -> vmError (BadCheatCode (sigString <> " parameter decoding failed") sig)
