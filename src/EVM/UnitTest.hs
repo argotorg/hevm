@@ -676,9 +676,9 @@ makeTxCall params (cd, cdProps) = do
   assign (#exploration % #exploreDepth) 0
   assign (#tx % #isCreate) False
   execState (loadContract params.address) <$> get >>= put
-  assign (#state % #calldata) cd
+  assign (#state % #callEnv % #calldata) cd
   #constraints %= (<> cdProps)
-  assign (#state % #caller) params.caller
+  assign (#state % #callEnv % #caller) params.caller
   assign (#state % #gas) (toGas params.gasCall)
   origin <- fromMaybe (initialContract (RuntimeCode (ConcreteRuntimeCode ""))) <$> use (#env % #contracts % at params.origin)
   let insufficientBal = maybe False (\b -> b < params.gasprice * (into params.gasCall)) (maybeLitWordSimp origin.balance)

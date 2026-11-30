@@ -68,7 +68,7 @@ loadVM x = do
   vm1 <- Stepper.interpret Fetch.noRpcConcreteFetcher vm Stepper.runFully
   case vm1.result of
     Just (VMSuccess (ConcreteBuf targetCode)) -> do
-      let target = vm1.state.contract
+      let target = vm1.state.callEnv.contract
       vm2 <- Stepper.interpret Fetch.noRpcConcreteFetcher vm1 (prepVm target targetCode)
       writeTrace vm2
       pure $ Just vm2

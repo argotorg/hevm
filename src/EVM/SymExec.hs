@@ -421,13 +421,13 @@ interpretInternal t@InterpTask{..} = eval (Operational.view stepper)
   eval :: Operational.ProgramView (Stepper.Action Symbolic) (Expr End) -> m (Expr End, VM Symbolic)
   eval (Operational.Return x) = pure (x, vm)
   eval (action Operational.:>>= k) = liftIO (readTVarIO shouldAbort) >>= \case
-    True -> pure (Partial vm.constraints (TraceContext (Zipper.toForest vm.traces) vm.env.contracts vm.labels) (Aborted vm.state.pc vm.state.contract), vm)
+    True -> pure (Partial vm.constraints (TraceContext (Zipper.toForest vm.traces) vm.env.contracts vm.labels) (Aborted vm.state.pc vm.state.callEnv.contract), vm)
     False -> step action k
   step :: Stepper.Action Symbolic r -> (r -> Stepper Symbolic (Expr End)) -> m (Expr End, VM Symbolic)
   step action k = do
     Progress.setWorker
       [ "pc" .= vm.state.pc
-      , "addr" .= T.pack (show vm.state.contract)
+      , "addr" .= T.pack (show vm.state.callEnv.contract)
       , "frames" .= length vm.frames
       , "exploreDepth" .= vm.exploration.exploreDepth
       , "step" .= stepName action
@@ -442,7 +442,7 @@ interpretInternal t@InterpTask{..} = eval (Operational.view stepper)
         interpretInternal t { vm = vm', stepper = (k r) }
       Stepper.Fork (PleaseRunAll vals continue) -> do
         when (length vals < 2) $ internalError "PleaseRunAll requires at least 2 branches"
-        Progress.fork (T.pack (show vm.state.contract)) vm.state.pc (srcOf vm)
+        Progress.fork (T.pack (show vm.state.callEnv.contract)) vm.state.pc (srcOf vm)
           ["branches" .= length vals, "values" .= map (T.pack . show) (take 20 vals)]
         frozen <- enterBranch <$> (liftIO $ stToIO $ freezeVM vm)
         let newDepth = frozen.exploration.exploreDepth
@@ -466,7 +466,7 @@ interpretInternal t@InterpTask{..} = eval (Operational.view stepper)
             runOne frozen newDepth rest
           runOne _ _ [] = internalError "unreachable"
       Stepper.Fork (PleaseRunBoth continue) -> do
-        Progress.fork (T.pack (show vm.state.contract)) vm.state.pc (srcOf vm) ["branches" .= (2 :: Int)]
+        Progress.fork (T.pack (show vm.state.callEnv.contract)) vm.state.pc (srcOf vm) ["branches" .= (2 :: Int)]
         conf <- readConfig
         frozen <- enterBranch <$> (liftIO $ stToIO $ freezeVM vm)
         let newDepth = frozen.exploration.exploreDepth
@@ -483,7 +483,7 @@ interpretInternal t@InterpTask{..} = eval (Operational.view stepper)
         interpretInternal t { vm = vmb, stepper = (k rb) }
       Stepper.Wait q -> do
         let performQuery = do
-              Progress.noteSrc (T.pack (show vm.state.contract)) vm.state.pc (srcOf vm)
+              Progress.noteSrc (T.pack (show vm.state.callEnv.contract)) vm.state.pc (srcOf vm)
               logQueryExprs q
               m <- fetcher q
               (r, vm') <- liftIO$ stToIO $ runStateT m vm
@@ -498,7 +498,7 @@ interpretInternal t@InterpTask{..} = eval (Operational.view stepper)
                 case (maxIterationsReached vm iterConf.maxConcreteIter, isLoopHead iterConf.loopHeuristic vm) of
                   -- Yes. return a partial leaf
                   (Just _, Just True) ->
-                    pure (Partial vm.constraints (TraceContext (Zipper.toForest vm.traces) vm.env.contracts vm.labels) $ MaxIterationsReached vm.state.pc vm.state.contract, vm)
+                    pure (Partial vm.constraints (TraceContext (Zipper.toForest vm.traces) vm.env.contracts vm.labels) $ MaxIterationsReached vm.state.pc vm.state.callEnv.contract, vm)
                   -- No. keep executing
                   _ -> do
                     (r, vm') <- liftIO $ stToIO $ runStateT (continue (Case (c > 0))) vm
@@ -513,7 +513,7 @@ interpretInternal t@InterpTask{..} = eval (Operational.view stepper)
                     -- continue execution down the opposite branch than the one that
                     -- got us to this point and queue a task to return a partial leaf for the other side
                     let taken = Expr.simplifyProp $ if n then Lit 0 ./= cond else Lit 0 .== cond
-                        partialLeaf = Partial (taken : vm.constraints) (TraceContext (Zipper.toForest vm.traces) vm.env.contracts vm.labels) (MaxIterationsReached vm.state.pc vm.state.contract)
+                        partialLeaf = Partial (taken : vm.constraints) (TraceContext (Zipper.toForest vm.traces) vm.env.contracts vm.labels) (MaxIterationsReached vm.state.pc vm.state.callEnv.contract)
                     liftIO $ atomically $ modifyTVar numTasks (+1)
                     liftIO $ pushTask taskQ $ t { vm = vm, stepper = pure partialLeaf }
                     (r, vm') <- liftIO $ stToIO $ runStateT (continue (Case $ not n)) vm
@@ -529,7 +529,7 @@ interpretInternal t@InterpTask{..} = eval (Operational.view stepper)
                     when (conf.checkStaticBranches || checkStaticBranchesFromEnv) $
                       checkStaticBranch fetcher vm cond preconds decision >>= \case
                         StaticWrong msg -> internalError $ "a branch side was dropped by simplification, but it is reachable: " <> msg
-                        StaticMissed side -> Progress.staticMissed (T.pack (show vm.state.contract)) vm.state.pc (srcOf vm) side $
+                        StaticMissed side -> Progress.staticMissed (T.pack (show vm.state.callEnv.contract)) vm.state.pc (srcOf vm) side $
                           Progress.bigText "cond" (formatExpr cond)
                           <> Progress.bigText "simplified" (formatExpr (Expr.simplify cond))
                           <> ["pathconds" .= map (JSON.object . Progress.bigText "prop" . formatProp) base]
@@ -542,7 +542,7 @@ interpretInternal t@InterpTask{..} = eval (Operational.view stepper)
 srcOf :: VM t -> Text
 srcOf vm = case vm.srcLookup of
   Nothing -> ""
-  Just _ -> fromMaybe "" $ T.stripPrefix " in file " $ T.pack $ runSrcLookup vm.srcLookup vm.env.contracts vm.state.contract vm.state.pc
+  Just _ -> fromMaybe "" $ T.stripPrefix " in file " $ T.pack $ runSrcLookup vm.srcLookup vm.env.contracts vm.state.callEnv.contract vm.state.pc
 
 -- | How exploration decides a symbolic branch without the solver: a side is
 -- dropped only if simplifying it with the path conditions gives false
@@ -610,7 +610,7 @@ checkStaticBranch fetcher vm cond preconds decision = case decision of
     Just False -> StaticOk
     Nothing -> StaticInconclusive
     Just True -> StaticWrong $ "simplification decided " <> show b <> ", but the solver finds " <> show (not b) <> " satisfiable"
-      <> " at pc " <> show vm.state.pc <> " of " <> show vm.state.contract
+      <> " at pc " <> show vm.state.pc <> " of " <> show vm.state.callEnv.contract
       <> "\ncondition: " <> T.unpack (formatExpr cond)
       <> "\npath conditions: " <> T.unpack (T.unlines (map formatProp preconds))
   _ -> do
@@ -918,7 +918,7 @@ verifyInputsWithHandler
   -> m ([(SMTResult, Expr End)], [(PartialExec, Expr End)])
 verifyInputsWithHandler runAbort solvers opts fetcher preState post cexHandler = do
   conf <- readConfig
-  let call = mconcat ["prefix 0x", getCallPrefix preState.state.calldata]
+  let call = mconcat ["prefix 0x", getCallPrefix preState.state.callEnv.calldata]
   when conf.debug $ liftIO $ do
     putStrLn $ "   Keccak preimages in state: " <> (show $ length preState.keccakPreImgs)
     putStrLn $ "   Exploring call " <> call
