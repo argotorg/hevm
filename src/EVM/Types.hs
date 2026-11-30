@@ -799,16 +799,22 @@ data VM (t :: VMType) = VM
   , exploration    :: ExplorationState
   , constraints    :: [Prop]
   , config         :: RuntimeConfig
-  , forks          :: Seq ForkState
-  , currentFork    :: Int
+  , cheats         :: CheatState
   , srcLookup      :: Maybe SrcLookup
   , labels         :: Map Addr Text
-  , osEnv          :: Map String String
   , keccakPreImgs  :: Set (ByteString, W256)
+  }
+  deriving (Generic)
+
+-- | State maintained by Foundry cheatcodes across calls.
+data CheatState = CheatState
+  { forks          :: Seq ForkState
+  , currentFork    :: Int
+  , osEnv          :: Map String String
   , expectedRevert :: Maybe ExpectedRevert
   -- ^ Active expectRevert/expectPartialRevert expectation, if any.
   }
-  deriving (Generic)
+  deriving (Generic, Show)
 
 -- | Bookkeeping for exploring symbolic paths. Ordinary concrete steps share
 -- this record as they update the running frame and gas counters.
@@ -1843,6 +1849,7 @@ forceLit x = internalError $ "concrete vm, shouldn't ever happen: " <> show x
 
 
 makeFieldLabelsNoPrefix ''VM
+makeFieldLabelsNoPrefix ''CheatState
 makeFieldLabelsNoPrefix ''ExplorationState
 makeFieldLabelsNoPrefix ''FrameState
 makeFieldLabelsNoPrefix ''CallEnvironment

@@ -210,13 +210,15 @@ makeVm o = do
       , baseState = o.baseState
       , recordKeccakPreImgs = True
       }
-    , forks = Seq.singleton (ForkState env block mempty "")
-    , currentFork = 0
+    , cheats = CheatState
+        { forks = Seq.singleton (ForkState env block mempty "")
+        , currentFork = 0
+        , osEnv = mempty
+        , expectedRevert = Nothing
+        }
     , srcLookup = Nothing
     , labels = mempty
-    , osEnv = mempty
     , keccakPreImgs = fromList []
-    , expectedRevert = Nothing
     }
     where
     env = Env
@@ -1258,9 +1260,9 @@ exec1 conf = do
             AsExpr xOffset:AsExpr xSize:_ ->
               accessMemoryRange xOffset xSize $ do
                 output <- readMemory xOffset xSize
-                case vm.expectedRevert of
+                case vm.cheats.expectedRevert of
                   Just e | isNothing e.actualReverter ->
-                    assign #expectedRevert (Just e { actualReverter = Just self })
+                    assign (#cheats % #expectedRevert) (Just e { actualReverter = Just self })
                   _ -> pure ()
                 finishFrame (FrameReverted output)
             _ -> underrun
@@ -1393,7 +1395,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
       self <- use (#state % #callEnv % #contract)
       stk <- use (#state % #stack)
       vm <- get
-      let expected = case vm.expectedRevert of
+      let expected = case vm.cheats.expectedRevert of
             Just e | length vm.frames + 1 == e.depth -> Just e
             _ -> Nothing
           setResult success out = do
@@ -1406,7 +1408,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
             (Just 0, Nothing) ->
               pure ()
             (Just 0, Just e) -> do
-              assign #expectedRevert Nothing
+              assign (#cheats % #expectedRevert) Nothing
               case matchExpectedRevert e mempty (LitAddr precompileAddr) of
                 Match -> setResult True dummySuccessReturn
                 Mismatch -> setResult False (assertionFailedBuf "expected revert did not match")
@@ -1417,7 +1419,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
                 touchAccount (LitAddr recipient)
                 transfer self (LitAddr recipient) xValue
             (Just 1, Just _) -> do
-              assign #expectedRevert Nothing
+              assign (#cheats % #expectedRevert) Nothing
               setResult False (assertionFailedBuf "expected call did not revert")
             _ -> unexpectedSymArg "unexpected return value from precompile" [x]
           _ -> underrun
@@ -2218,7 +2220,7 @@ cheatActions = Map.fromList
                           (V.toList strsV)
                   cont bs = continueOnce $ do
                     frameReturnBuf bs
-                in query (PleaseDoFFI cmd vm.osEnv cont)
+                in query (PleaseDoFFI cmd vm.cheats.osEnv cont)
               _ -> vmError (BadCheatCode "ffi(string[]) decoding of string failed" sig)
             _ -> vmError (BadCheatCode "ffi(string[]) parameter decoding failed" sig)
         else vmError $ BadCheatCode "ffi disabled: run again with --ffi if you want to allow tests to call external scripts" sig
@@ -2322,9 +2324,10 @@ cheatActions = Map.fromList
       \sig input -> case decodeBuf [AbiStringType] input of
         (CAbi valsArr,"") -> case valsArr of
           [AbiString bytes] -> do
-            forkId <- length <$> gets (.forks)
+            forkId <- length <$> gets (.cheats.forks)
             let urlOrAlias = Char8.unpack bytes
-            modify' $ \vm -> vm { forks = vm.forks Seq.|> ForkState vm.env vm.block vm.exploration.pathsVisited urlOrAlias }
+            modify' $ \vm -> vm
+              { cheats = vm.cheats { forks = vm.cheats.forks Seq.|> ForkState vm.env vm.block vm.exploration.pathsVisited urlOrAlias } }
             frameReturn $ AbiUInt 256 (fromIntegral forkId)
           _ -> vmError (BadCheatCode "createFork(string) string provided may be incorrect?" sig)
         _ -> vmError (BadCheatCode "createFork(string) parameter decoding failed" sig)
@@ -2333,7 +2336,7 @@ cheatActions = Map.fromList
       \sig input -> case decodeStaticArgs 0 1 input of
         [forkId] ->
           forceConcrete forkId "forkId of 'selectFork' must be concrete" $ \(fromIntegral -> forkId') -> do
-            saved <- Seq.lookup forkId' <$> gets (.forks)
+            saved <- Seq.lookup forkId' <$> gets (.cheats.forks)
             case saved of
               Just forkState -> do
                 vm <- get
@@ -2346,14 +2349,16 @@ cheatActions = Map.fromList
                                    Map.insert contractAddr contractAcct forkState.env.contracts
                     newEnv = (forkState.env :: Env) { contracts = newContracts }
 
-                  when (vm.currentFork /= forkId') $ do
+                  when (vm.cheats.currentFork /= forkId') $ do
                     modify' $ \vm' -> vm'
                       { env = newEnv
                       , block = forkState.block
-                      , forks = Seq.adjust' (\state -> (state :: ForkState)
-                          { env = vm.env, block = vm.block, pathsVisited = vm.exploration.pathsVisited }
-                        ) vm.currentFork  vm.forks
-                      , currentFork = forkId'
+                      , cheats = vm'.cheats
+                          { forks = Seq.adjust' (\state -> (state :: ForkState)
+                              { env = vm.env, block = vm.block, pathsVisited = vm.exploration.pathsVisited }
+                            ) vm.cheats.currentFork vm.cheats.forks
+                          , currentFork = forkId'
+                          }
                       }
                   doStop
               Nothing ->
@@ -2363,7 +2368,7 @@ cheatActions = Map.fromList
   , action "activeFork()" $
       \_ _ -> do
         vm <- get
-        frameReturn $ AbiUInt 256 (fromIntegral vm.currentFork)
+        frameReturn $ AbiUInt 256 (fromIntegral vm.cheats.currentFork)
 
   , action "label(address,string)" $
       \sig input -> case decodeBuf [AbiAddressType, AbiStringType] input of
@@ -2379,7 +2384,7 @@ cheatActions = Map.fromList
         (CAbi valsArr,"") -> case valsArr of
           [AbiString variable, AbiString value] -> do
             let (varStr, varVal) = (toString variable, toString value)
-            #osEnv %= Map.insert varStr varVal
+            (#cheats % #osEnv) %= Map.insert varStr varVal
             doStop
           _ -> vmError (BadCheatCode "setEnv(string,string) address decoding failed" sig)
         _ -> vmError (BadCheatCode "setEnv(string,string) parameter decoding failed" sig)
@@ -2779,11 +2784,11 @@ setExpectedRevert
   :: VMOps t => Maybe (Expr Buf) -> Bool -> Maybe (Expr EAddr) -> EVM t ()
 setExpectedRevert reasonExp isPartial reverterExp = do
   vm <- get
-  case vm.expectedRevert of
+  case vm.cheats.expectedRevert of
     Just _ ->
       finishFrame (FrameReverted (assertionFailedBuf "expectRevert: previous expectation not yet consumed"))
     Nothing -> do
-      assign #expectedRevert $ Just ExpectedRevert
+      assign (#cheats % #expectedRevert) $ Just ExpectedRevert
         { reason         = reasonExp
         , partialMatch   = isPartial
         , reverter       = reverterExp
@@ -3232,13 +3237,13 @@ finishAllFramesAndStop = do
 finishFrame :: VMOps t => FrameResult -> EVM t ()
 finishFrame how = do
   oldVm <- get
-  case oldVm.expectedRevert of
+  case oldVm.cheats.expectedRevert of
     Just e
       -- we are back at the start depth (ignoring calls to the cheat address)
       | length oldVm.frames == e.depth
       , not (poppingCheatFrame oldVm.frames)
       -> do
-          assign #expectedRevert Nothing
+          assign (#cheats % #expectedRevert) Nothing
           let isCreate = case oldVm.frames of
                 Frame { context = CreationContext {} } : _ -> True
                 _ -> False
@@ -3286,7 +3291,7 @@ finishFrame how = do
       | length oldVm.frames < e.depth
       , not (poppingCheatFrame oldVm.frames)
       -> do
-          assign #expectedRevert Nothing
+          assign (#cheats % #expectedRevert) Nothing
           finishFrameNoExpectation $
             FrameReverted (assertionFailedBuf "expected revert never occurred")
     _ -> finishFrameNoExpectation how
