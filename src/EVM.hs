@@ -3432,14 +3432,18 @@ accessUnboundedMemoryRange
   -> EVM t ()
 accessUnboundedMemoryRange _ 0 continue = continue
 accessUnboundedMemoryRange f l continue = do
-  m0 <- use (#state % #memorySize)
-  fees <- gets (.block.schedule)
-  -- lazily, each memory access would keep the previous frame states alive
-  let !m1 = 32 * ceilDiv (max m0 (f + l)) 32
-  burn (memoryCost fees m1 - memoryCost fees m0) $ do
-    assign (#state % #memorySize) m1
-    modifying' (#state % #symMemorySize) (fmap (Expr.max (Lit (into m1))))
-    continue
+  frame <- gets (.state)
+  let m0 = frame.memorySize
+      -- Force the new size so later accesses don't retain this frame.
+      !m1 = 32 * ceilDiv (max m0 (f + l)) 32
+  if m1 == m0 && isNothing frame.symMemorySize
+    then continue
+    else do
+      fees <- gets (.block.schedule)
+      burn (memoryCost fees m1 - memoryCost fees m0) $ do
+        assign (#state % #memorySize) m1
+        modifying' (#state % #symMemorySize) (fmap (Expr.max (Lit (into m1))))
+        continue
 
 accessMemoryRange
   :: VMOps t
@@ -3521,6 +3525,7 @@ copyBytesToMemory bs size srcOffset memOffset
 
 copyCallBytesToMemory
   :: VMOps t => Expr Buf -> Expr EWord -> Expr EWord -> EVM t ()
+copyCallBytesToMemory _ (Lit 0) _ = pure ()
 copyCallBytesToMemory bs size yOffset =
   copyBytesToMemory bs (Expr.min size (bufLength bs)) (Lit 0) yOffset
 
