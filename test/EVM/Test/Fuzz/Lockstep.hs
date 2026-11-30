@@ -389,7 +389,7 @@ compareMemory pre c vc vs = do
     _ -> Right 0
   where
     pad n b = BS.take n (b <> BS.replicate n 0)
-    memoryBytes :: (Expr Buf -> Expr Buf) -> Memory -> IO (Maybe ByteString)
+    memoryBytes :: (Expr Buf -> Expr Buf) -> Memory t -> IO (Maybe ByteString)
     memoryBytes f = \case
       ConcreteMemory m -> Just . BS.pack . VS.toList <$> stToIO (VS.freeze m)
       SymbolicMemory b -> pure $ case concretize c c.inputs (f b) of
