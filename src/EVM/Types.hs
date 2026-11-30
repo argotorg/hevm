@@ -800,16 +800,22 @@ data VM (t :: VMType) = VM
   , exploration    :: ExplorationState
   , constraints    :: [Prop]
   , config         :: RuntimeConfig
-  , forks          :: Seq ForkState
-  , currentFork    :: Int
+  , cheats         :: CheatState
   , srcLookup      :: Maybe SrcLookup
   , labels         :: Map Addr Text
-  , osEnv          :: Map String String
   , keccakPreImgs  :: Set (ByteString, W256)
+  }
+  deriving (Generic)
+
+-- | State maintained by Foundry cheatcodes across calls.
+data CheatState = CheatState
+  { forks          :: Seq ForkState
+  , currentFork    :: Int
+  , osEnv          :: Map String String
   , expectedRevert :: Maybe ExpectedRevert
   -- ^ Active expectRevert/expectPartialRevert expectation, if any.
   }
-  deriving (Generic)
+  deriving (Generic, Show)
 
 -- | Bookkeeping for exploring symbolic paths. Ordinary concrete steps share
 -- this record as they update the running frame and gas counters.
@@ -942,11 +948,20 @@ data FrameState (t :: VMType) = FrameState
   , symMemorySize :: Maybe (Expr EWord) -- ^ the memory size, once an access had a symbolic offset or size
   , gas          :: !(Gas t)
   , returndata   :: Expr Buf
-  , overrideCaller :: Maybe (Expr EAddr)
-  , resetCaller  :: Bool
+  , prank        :: PrankState
   , lastGasReading :: Maybe (Expr EWord) -- ^ previous symbolic GAS reading in this frame
   }
   deriving (Generic)
+
+-- | Caller override for an outgoing call, and whether to clear it after use.
+data PrankState = PrankState
+  { overrideCaller :: Maybe (Expr EAddr)
+  , resetCaller    :: Bool
+  }
+  deriving (Generic, Show)
+
+noPrank :: PrankState
+noPrank = PrankState Nothing False
 
 -- | Inputs and execution context of a message call. Most opcodes retain
 -- the same environment for the lifetime of the frame.
@@ -1846,7 +1861,9 @@ forceLit x = internalError $ "concrete vm, shouldn't ever happen: " <> show x
 
 
 makeFieldLabelsNoPrefix ''VM
+makeFieldLabelsNoPrefix ''CheatState
 makeFieldLabelsNoPrefix ''ExplorationState
+makeFieldLabelsNoPrefix ''PrankState
 makeFieldLabelsNoPrefix ''FrameState
 makeFieldLabelsNoPrefix ''CallEnvironment
 makeFieldLabelsNoPrefix ''TxState
