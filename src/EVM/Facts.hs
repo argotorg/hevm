@@ -177,7 +177,7 @@ apply1 vm fact =
     CodeFact    {..} -> flip execState vm $ do
       let a = LitAddr addr
       assign (#env % #contracts % at a) (Just (EVM.initialContract (RuntimeCode (ConcreteRuntimeCode blob))))
-      when (vm.state.contract == a) $ EVM.loadContract a
+      when (vm.state.callEnv.contract == a) $ EVM.loadContract a
     StorageFact {..} ->
       vm & over (#env % #contracts % ix (LitAddr addr) % #storage) (writeStorage (Lit which) (Lit what))
     BalanceFact {..} ->
@@ -191,7 +191,7 @@ apply2 vm fact =
     CodeFact    {..} -> flip execState vm $ do
       let a = LitAddr addr
       assign (#cache % #fetched % at addr) (Just (EVM.initialContract (RuntimeCode (ConcreteRuntimeCode blob))))
-      when (vm.state.contract == a) $ EVM.loadContract a
+      when (vm.state.callEnv.contract == a) $ EVM.loadContract a
     StorageFact {..} ->
         vm & over (#cache % #fetched % ix addr % #storage) (writeStorage (Lit which) (Lit what))
     BalanceFact {..} ->

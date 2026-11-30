@@ -112,20 +112,22 @@ blankState :: VMOps t => ST RealWorld (FrameState t)
 blankState = do
   memory <- ConcreteMemory <$> VS.Mutable.new 0
   pure $ FrameState
-    { contract     = LitAddr 0
-    , codeContract = LitAddr 0
+    { callEnv = CallEnvironment
+      { contract     = LitAddr 0
+      , codeContract = LitAddr 0
+      , calldata     = mempty
+      , callvalue    = Lit 0
+      , caller       = LitAddr 0
+      , static       = False
+      }
     , code         = RuntimeCode (ConcreteRuntimeCode "")
     , pc           = 0
     , stack        = mempty
     , memory
     , memorySize   = 0
     , symMemorySize = Nothing
-    , calldata     = mempty
-    , callvalue    = Lit 0
-    , caller       = LitAddr 0
     , gas          = initialGas
     , returndata   = mempty
-    , static       = False
     , overrideCaller = Nothing
     , resetCaller  = False
     , lastGasReading = Nothing
@@ -144,7 +146,7 @@ bytecode = #code % to f
 
 currentContract :: VM t -> Maybe Contract
 currentContract vm =
-  Map.lookup vm.state.codeContract vm.env.contracts
+  Map.lookup vm.state.callEnv.codeContract vm.env.contracts
 
 -- * Data constructors
 --
@@ -179,20 +181,22 @@ makeVm o = do
     , traces = Zipper.fromForest []
     , block = block
     , state = FrameState
-      { pc = 0
+      { callEnv = CallEnvironment
+        { contract = o.address
+        , codeContract = o.address
+        , calldata = fst o.calldata
+        , callvalue = o.value
+        , caller = o.caller
+        , static = False
+        }
+      , pc = 0
       , stack = mempty
       , memory
       , memorySize = 0
       , symMemorySize = Nothing
       , code = o.contract.code
-      , contract = o.address
-      , codeContract = o.address
-      , calldata = fst o.calldata
-      , callvalue = o.value
-      , caller = o.caller
       , gas = o.gas
       , returndata = mempty
-      , static = False
       , overrideCaller = Nothing
       , resetCaller = False
       , lastGasReading = Nothing
@@ -370,9 +374,8 @@ substVM atom val =
           SymbolicMemory b -> SymbolicMemory (sub b)
           m -> m
       , symMemorySize = fmap sub fs.symMemorySize
-      , calldata = sub fs.calldata
       , returndata = sub fs.returndata
-      , callvalue = sub fs.callvalue
+      , callEnv = fs.callEnv { calldata = sub fs.callEnv.calldata, callvalue = sub fs.callEnv.callvalue }
       }
     contract = over #storage sub . over #tStorage sub . over #balance sub
 
@@ -449,7 +452,7 @@ exec1 conf = do
   let
     -- Convenient aliases
     stk  = vm.state.stack
-    self = vm.state.contract
+    self = vm.state.callEnv.contract
     this = fromMaybe (internalError "state contract") (Map.lookup self vm.env.contracts)
     fees@FeeSchedule {..} = vm.block.schedule
     doStop = finishFrame (FrameReturned mempty)
@@ -458,8 +461,8 @@ exec1 conf = do
   if isJust litSelf && isPrecompileAddr' (fromJust litSelf) then do
     -- call to precompile
     let ?op = 0x00 -- dummy value
-    let calldatasize = bufLength vm.state.calldata
-    copyBytesToMemory vm.state.calldata calldatasize (Lit 0) (Lit 0)
+    let calldatasize = bufLength vm.state.callEnv.calldata
+    copyBytesToMemory vm.state.callEnv.calldata calldatasize (Lit 0) (Lit 0)
     executePrecompile (fromJust litSelf) vm.state.gas (Lit 0) calldatasize (Lit 0) (Lit 0) []
     vmx <- get
     case vmx.state.stack of
@@ -630,23 +633,23 @@ exec1 conf = do
 
         OpCaller -> {-# SCC "OpCaller" #-}
           limitStack 1 . burn g_base $
-            next >> pushAddr vm.state.caller
+            next >> pushAddr vm.state.callEnv.caller
 
         OpCallvalue -> {-# SCC "OpCallvalue" #-}
           limitStack 1 . burn g_base $
-            next >> pushSym vm.state.callvalue
+            next >> pushSym vm.state.callEnv.callvalue
 
         OpCalldataload -> {-# SCC "OpCalldataload" #-} exprStackOp1 g_verylow $
         -- Reading past call data length should always return 0, but `Expr.readWord` wraps
         -- around: a word read from within 31 bytes of 2^256 would see the start of calldata
-          \ind -> case (ind, vm.state.calldata) of
+          \ind -> case (ind, vm.state.callEnv.calldata) of
             (Lit i, ConcreteBuf bs) | i > (fromIntegral $ BS.length bs) -> Lit 0
-            _ | Just u <- Expr.upperBound ind, u <= maxBound - 31 -> Expr.readWord ind vm.state.calldata
-            _ -> Expr.mul (Expr.lt ind (Lit (maxBound - 30))) (Expr.readWord ind vm.state.calldata)
+            _ | Just u <- Expr.upperBound ind, u <= maxBound - 31 -> Expr.readWord ind vm.state.callEnv.calldata
+            _ -> Expr.mul (Expr.lt ind (Lit (maxBound - 30))) (Expr.readWord ind vm.state.callEnv.calldata)
 
         OpCalldatasize -> {-# SCC "OpCalldatasize" #-}
           limitStack 1 . burn g_base $
-            next >> pushSym (bufLength vm.state.calldata)
+            next >> pushSym (bufLength vm.state.callEnv.calldata)
 
         OpCalldatacopy -> {-# SCC "OpCalldatacopy" #-}
           case stk of
@@ -655,7 +658,7 @@ exec1 conf = do
                 accessMemoryRange xTo xSize $ do
                   next
                   assign' (#state % #stack) xs
-                  copyBytesToMemory vm.state.calldata xSize xFrom xTo
+                  copyBytesToMemory vm.state.callEnv.calldata xSize xFrom xTo
             _ -> underrun
 
         OpCodesize -> {-# SCC "OpCodesize" #-}
@@ -1092,7 +1095,7 @@ exec1 conf = do
                         delegateCall this gas xTo xTo xValue xInOffset xInSize xOutOffset xOutSize xs delegateFallback $
                           \callee -> do
                             let from' = fromMaybe self overrideC
-                            zoom #state $ do
+                            zoom (#state % #callEnv) $ do
                               assign #callvalue xValue
                               assign #caller from'
                               assign #contract callee
@@ -1113,7 +1116,7 @@ exec1 conf = do
                   Right gas -> do
                     overrideC <- use $ #state % #overrideCaller
                     delegateCall this gas xTo self xValue xInOffset xInSize xOutOffset xOutSize xs unknownCode $ \_ -> do
-                      zoom #state $ do
+                      zoom (#state % #callEnv) $ do
                         assign #callvalue xValue
                         assign #caller $ fromMaybe self overrideC
                       touchAccount self
@@ -1198,7 +1201,7 @@ exec1 conf = do
                   overrideC <- use $ #state % #overrideCaller
                   delegateCall this gas xTo' xTo' (Lit 0) xInOffset xInSize xOutOffset xOutSize xs (const fallback) $
                     \callee -> do
-                      zoom #state $ do
+                      zoom (#state % #callEnv) $ do
                         assign #callvalue (Lit 0)
                         assign #caller $ fromMaybe self overrideC
                         assign #contract callee
@@ -1322,7 +1325,7 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
     accessMemoryRange xOutOffset xOutSize $ do
       availableGas <- use (#state % #gas)
       let recipientExists = accountExists xContext vm
-      let from = fromMaybe vm.state.contract vm.state.overrideCaller
+      let from = fromMaybe vm.state.callEnv.contract vm.state.overrideCaller
       fromBal <- preuse $ #env % #contracts % ix from % #balance
       costOfCall fees recipientExists xValue availableGas xGas xTo $ \cost gas' -> do
         let checkCallDepth =
@@ -1380,7 +1383,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
       resetCaller <- use $ #state % #resetCaller
       when resetCaller $ assign (#state % #overrideCaller) Nothing
       executePrecompile precompileAddr gas' inOffset inSize outOffset outSize xs
-      self <- use (#state % #contract)
+      self <- use (#state % #callEnv % #contract)
       stk <- use (#state % #stack)
       vm <- get
       let expected = case vm.expectedRevert of
@@ -1424,7 +1427,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
   let fees = vm.block.schedule
       cost = costOfPrecompile fees preCompileAddr input
       notImplemented = whenSymbolicElse
-        (partial $ PrecompileMissing {pc = vm.state.pc, addr = vm.state.contract, preAddr = preCompileAddr})
+        (partial $ PrecompileMissing {pc = vm.state.pc, addr = vm.state.callEnv.contract, preAddr = preCompileAddr})
         (vmError $ NonexistentPrecompile preCompileAddr)
       precompileFail = burn' (subGas gasCap cost) $ do
                          assign' (#state % #stack) (literalWord 0 : xs)
@@ -1613,7 +1616,7 @@ pushToSequence :: MonadState s m => Setter s s (Seq a) (Seq a) -> a -> m ()
 pushToSequence f x = f %= (Seq.|> x)
 
 getCodeLocation :: VM t -> CodeLocation
-getCodeLocation vm = (vm.state.contract, vm.state.pc)
+getCodeLocation vm = (vm.state.callEnv.contract, vm.state.pc)
 
 query :: Query t -> EVM t ()
 query q = assign #result $ Just $ HandleEffect (Query q)
@@ -1624,7 +1627,7 @@ fork depthLimit exploreDepth forkContext = do
     assign #result $ Just $ HandleEffect (Branch forkContext)
   else do
     vm <- get
-    assign #result $ Just $ Unfinished (BranchTooDeep {pc = vm.state.pc, addr = vm.state.contract})
+    assign #result $ Just $ Unfinished (BranchTooDeep {pc = vm.state.pc, addr = vm.state.callEnv.contract})
 
 fetchAccount :: VMOps t => Expr EAddr -> (Contract -> EVM t ()) -> EVM t ()
 fetchAccount addr continue =
@@ -1781,7 +1784,7 @@ finalize = do
       clearTStorages
       -- deposit the code from a creation tx
       creation <- use (#tx % #isCreate)
-      createe  <- use (#state % #contract)
+      createe  <- use (#state % #callEnv % #contract)
       createeContract <- preuse (#env % #contracts % ix createe)
       -- Check if this is a collision case (target has RuntimeCode instead of InitCode)
       let isCollision = creation && case createeContract of
@@ -1838,9 +1841,8 @@ loadContract target =
       Nothing ->
         internalError "Call target doesn't exist"
       Just targetCode -> do
-        assign (#state % #contract) target
-        assign (#state % #code)     targetCode
-        assign (#state % #codeContract) target
+        assign (#state % #code) targetCode
+        modifying' (#state % #callEnv) $ \ctx -> ctx { contract = target, codeContract = target }
 
 limitStack :: VMOps t => Int -> EVM (t :: VMType) () -> EVM t ()
 limitStack n continue = do
@@ -1851,7 +1853,7 @@ limitStack n continue = do
 
 notStatic :: VMOps t => EVM t () -> EVM t ()
 notStatic continue = do
-  bad <- use (#state % #static)
+  bad <- use (#state % #callEnv % #static)
   if bad
     then vmError StateChangeWhileStatic
     else continue
@@ -1910,7 +1912,7 @@ unexpectedSymArg msg n = do
   pc <- use (#state % #pc)
   state <- use #state
   let opName = getOpName state
-  partial $ UnexpectedSymbolicArg pc state.contract opName msg (wrap n)
+  partial $ UnexpectedSymbolicArg pc state.callEnv.contract opName msg (wrap n)
 
 unexpectedSymArgW :: (Typeable a, VMOps t) => String -> Expr a -> EVM t ()
 unexpectedSymArgW msg n = unexpectedSymArg msg [n]
@@ -1924,7 +1926,7 @@ unknownCode n = unexpectedSymArg "call target has unknown code" [n]
 freshBufFallback :: (?conf :: Config, VMOps t, ?op :: Word8)
   => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Bool -> [Operand t] -> EVM t ()
 freshBufFallback target value inOffset inSize outOffset outSize changesState xs = do
-  self <- use (#state % #contract)
+  self <- use (#state % #callEnv % #contract)
   caller <- fromMaybe self <$> use (#state % #overrideCaller)
   callee <- use (#env % #contracts % at self)
   calldata <- readMemory inOffset inSize
@@ -2099,12 +2101,12 @@ forceConcreteBuf b msg _ = unexpectedSymArg msg [b]
 -- * Substate manipulation
 refund :: Word64 -> EVM t ()
 refund n = do
-  self <- use (#state % #contract)
+  self <- use (#state % #callEnv % #contract)
   pushTo (#tx % #subState % #refunds) (self, n)
 
 unRefund :: Word64 -> EVM t ()
 unRefund n = do
-  self <- use (#state % #contract)
+  self <- use (#state % #callEnv % #contract)
   refs <- use (#tx % #subState % #refunds)
   assign (#tx % #subState % #refunds) (delete (self, n) refs)
 
@@ -2187,7 +2189,7 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
       case Map.lookup abi' cheatActions of
         Nothing -> do
           vm <- get
-          whenSymbolicElse (partial $ CheatCodeMissing vm.state.pc vm.state.contract abi') (vmError $ BadCheatCode "Cannot understand cheatcode." abi')
+          whenSymbolicElse (partial $ CheatCodeMissing vm.state.pc vm.state.callEnv.contract abi') (vmError $ BadCheatCode "Cannot understand cheatcode." abi')
         Just action -> action input
 
 type CheatAction t = Expr Buf -> EVM t ()
@@ -2328,8 +2330,8 @@ cheatActions = Map.fromList
             case saved of
               Just forkState -> do
                 vm <- get
-                let contractAddr = vm.state.contract
-                let callerAddr = vm.state.caller
+                let contractAddr = vm.state.callEnv.contract
+                let callerAddr = vm.state.callEnv.caller
                 fetchAccount contractAddr $ \contractAcct -> fetchAccount callerAddr $ \callerAcct -> do
                   let
                     -- the current contract is persisted across forks
@@ -2956,13 +2958,12 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
             assign #gas xGas
             assign #pc 0
             assign #code (clearInitCode target.code)
-            assign #codeContract addr
             assign #stack mempty
             assign #memory newMemory
             assign #memorySize 0
             assign #symMemorySize Nothing
             assign #returndata mempty
-            assign #calldata calldata
+            modifying' #callEnv $ \ctx -> ctx { codeContract = addr, calldata }
             assign #overrideCaller Nothing
             assign #resetCaller False
           continue addr
@@ -3098,11 +3099,9 @@ create' self this xSize xGas xValue xs newAddr initCode = do
 
             state :: FrameState t <- lift blankState
             assign #state $ state
-              { contract     = newAddr
-              , codeContract = newAddr
-              , code         = c
-              , callvalue    = xValue
-              , caller       = self
+              { callEnv = state.callEnv
+                  { contract = newAddr, codeContract = newAddr, callvalue = xValue, caller = self }
+              , code = c
               , gas          = xGas
               }
 
@@ -3169,7 +3168,7 @@ replaceCodeEtch target newCode =
 replaceCodeOfSelf :: ContractCode -> EVM t ()
 replaceCodeOfSelf newCode = do
   vm <- get
-  replaceCode vm.state.contract newCode
+  replaceCode vm.state.callEnv.contract newCode
 
 resetState :: VMOps t => EVM t ()
 resetState = do
@@ -3183,7 +3182,7 @@ vmError e = case e of
   -- symbolically, e.g. given symbolic arguments it cannot decode: reverting
   -- would make the test pass, so the path is only partially explored
   BadCheatCode msg sel -> whenSymbolicElse
-    (do vm <- get; partial $ CheatCodeFailed vm.state.pc vm.state.contract sel msg)
+    (do vm <- get; partial $ CheatCodeFailed vm.state.pc vm.state.callEnv.contract sel msg)
     (finishFrame (FrameErrored e))
   _ -> finishFrame (FrameErrored e)
 
@@ -3274,7 +3273,7 @@ finishFrame how = do
             -- the halted frame keeps none of its gas
             FrameErrored _ -> do
               assign (#state % #gas) (toGas 0)
-              matchRevert mempty (fromMaybe oldVm.state.contract e.actualReverter)
+              matchRevert mempty (fromMaybe oldVm.state.callEnv.contract e.actualReverter)
 
       -- we have popped out past the start depth of the expected revert (i.e. returned without a revert occuring)
       | length oldVm.frames < e.depth
@@ -3368,9 +3367,9 @@ finishFrameNoExpectation how = do
               push 0
         -- Or were we creating?
         CreationContext _ _ reversion subState' -> do
-          creator <- use (#state % #contract)
+          creator <- use (#state % #callEnv % #contract)
           let
-            createe = oldVm.state.contract
+            createe = oldVm.state.callEnv.contract
             revertContracts = assign (#env % #contracts) reversion'
             revertSubstate  = assign (#tx % #subState) subState' >> assign #logs nextFrame.logs
 
@@ -3393,7 +3392,7 @@ finishFrameNoExpectation how = do
                     Nothing -> partial $
                       UnexpectedSymbolicArg
                         oldVm.state.pc
-                        oldVm.state.contract
+                        oldVm.state.callEnv.contract
                         (getOpName oldVm.state)
                         "runtime code cannot have an abstract length"
                         (wrap [output])
@@ -3706,7 +3705,7 @@ noJumpIntoInitData idx cont = do
     -- init code has a symbolic region, so check if we're trying to jump into
     -- the symbolic region and return partial if we are
     InitCode ops _ -> if idx > BS.length ops
-                      then partial $ JumpIntoSymbolicCode vm.state.pc vm.state.contract idx
+                      then partial $ JumpIntoSymbolicCode vm.state.pc vm.state.callEnv.contract idx
                       else cont
     -- we're not executing init code, so nothing to check here
     _ -> cont
@@ -3714,7 +3713,7 @@ noJumpIntoInitData idx cont = do
 isValidJumpDest :: VM t -> Int -> Bool
 isValidJumpDest vm x = let
     code = vm.state.code
-    self = vm.state.codeContract
+    self = vm.state.callEnv.codeContract
     contract = fromMaybe
       (internalError "self not found in current contracts")
       (Map.lookup self vm.env.contracts)
@@ -3916,7 +3915,7 @@ toBuf (RuntimeCode (SymbolicRuntimeCode ops)) = Just $ Expr.fromList ops
 codeloc :: EVM t CodeLocation
 codeloc = do
   vm <- get
-  pure (vm.state.contract, vm.state.pc)
+  pure (vm.state.callEnv.contract, vm.state.pc)
 
 createAddress :: Expr EAddr -> Maybe W64 -> EVM t (Expr EAddr)
 createAddress (LitAddr a) (Just n) = pure $ Concrete.createAddress a n

@@ -782,7 +782,7 @@ runSimpleVM x ins = do
     Nothing -> pure Nothing
     Just vm -> do
      let calldata = (ConcreteBuf ins)
-         vm' = set (#state % #calldata) calldata vm
+         vm' = set (#state % #callEnv % #calldata) calldata vm
      res <- Stepper.interpret Fetch.noRpcConcreteFetcher vm' Stepper.execFully
      case res of
        Right (ConcreteBuf bs) -> pure $ Just bs

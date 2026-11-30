@@ -933,25 +933,32 @@ data SubState = SubState
 
 -- | The "registers" of the VM along with memory and data stack
 data FrameState (t :: VMType) = FrameState
-  { contract     :: Expr EAddr
-  , codeContract :: Expr EAddr
+  { callEnv      :: CallEnvironment
   , code         :: ContractCode
   , pc           :: {-# UNPACK #-} !Int -- program counter in BYTES (not ops). PUSH ops will increment pc by more than 1
   , stack        :: [Operand t]
   , memory       :: Memory t
   , memorySize   :: Word64
   , symMemorySize :: Maybe (Expr EWord) -- ^ the memory size, once an access had a symbolic offset or size
-  , calldata     :: Expr Buf
-  , callvalue    :: Expr EWord
-  , caller       :: Expr EAddr
   , gas          :: !(Gas t)
   , returndata   :: Expr Buf
-  , static       :: Bool
   , overrideCaller :: Maybe (Expr EAddr)
   , resetCaller  :: Bool
   , lastGasReading :: Maybe (Expr EWord) -- ^ previous symbolic GAS reading in this frame
   }
   deriving (Generic)
+
+-- | Inputs and execution context of a message call. Most opcodes retain
+-- the same environment for the lifetime of the frame.
+data CallEnvironment = CallEnvironment
+  { contract     :: Expr EAddr
+  , codeContract :: Expr EAddr
+  , calldata     :: Expr Buf
+  , callvalue    :: Expr EWord
+  , caller       :: Expr EAddr
+  , static       :: Bool
+  }
+  deriving (Generic, Show)
 
 deriving instance Show (FrameState Symbolic)
 deriving instance Show (FrameState Concrete)
@@ -1841,6 +1848,7 @@ forceLit x = internalError $ "concrete vm, shouldn't ever happen: " <> show x
 makeFieldLabelsNoPrefix ''VM
 makeFieldLabelsNoPrefix ''ExplorationState
 makeFieldLabelsNoPrefix ''FrameState
+makeFieldLabelsNoPrefix ''CallEnvironment
 makeFieldLabelsNoPrefix ''TxState
 makeFieldLabelsNoPrefix ''SubState
 makeFieldLabelsNoPrefix ''Trace

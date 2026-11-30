@@ -255,10 +255,10 @@ startCallWithValue target caller gas value transfer entry (cd, props) = do
   assign (#tx % #subState) (SubState mempty mempty mempty mempty mempty mempty)
   assign (#tx % #isCreate) False
   execState (loadContract target) <$> get >>= put
-  assign (#state % #calldata) cd
+  assign (#state % #callEnv % #calldata) cd
   #constraints %= (<> props)
-  assign (#state % #caller) caller
-  assign (#state % #callvalue) value
+  assign (#state % #callEnv % #caller) caller
+  assign (#state % #callEnv % #callvalue) value
   assign (#state % #gas) (toGas gas)
   pushTrace (EntryTrace entry)
   modify $ \vm -> case transfer of
