@@ -107,7 +107,7 @@ tryMergeForwardJump conf exec1Step isJumpDest currentPC jumpTarget cond stackAft
                   | otherwise = Expr.simplify $ ITE condSimp t f
                 mergedStack = zipWith mergeExpr vmTrue.state.stack vmFalse.state.stack
             when conf.debug $ traceM $ "Merged forward jump"
-              <> runSrcLookup vm0.srcLookup vm0.env.contracts vm0.state.contract jumpTarget
+              <> runSrcLookup vm0.srcLookup vm0.env.contracts vm0.state.callEnv.contract jumpTarget
             assign (#state % #pc) vmTrue.state.pc
             assign (#state % #stack) mergedStack
             assign #result Nothing

@@ -557,7 +557,7 @@ runConcrete s opts = do
           vm <- get
           case vm.result of
             Nothing -> do
-              let mine = vm.state.codeContract == opts.address
+              let mine = vm.state.callEnv.codeContract == opts.address
                   ops' = if mine then Set.insert (opAt vm) ops else ops
               exec1 conf
               step ops' (stub || not mine)

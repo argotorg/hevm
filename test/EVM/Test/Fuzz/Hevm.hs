@@ -118,7 +118,7 @@ mkVm fetching gas c i = do
         ConcreteBuf cd -> EVM.Transaction.txdataFloorGas feeSchedule (mkTx c (Inputs cd mempty 0 0))
         _ -> 0
     }
-  pure $ vm & set (#state % #calldata) i.calldata
+  pure $ vm & set (#state % #callEnv % #calldata) i.calldata
 
 data HevmRun = HevmRun
   { trace :: [VMTraceStep]
@@ -221,7 +221,7 @@ recording conf ref = loop (0 :: Int)
       case vm.result of
         Nothing
           | n >= maxSteps -> pure $ Partial vm.constraints (TraceContext mempty mempty mempty)
-                                      (MaxIterationsReached vm.state.pc vm.state.contract)
+                                      (MaxIterationsReached vm.state.pc vm.state.callEnv.contract)
           | otherwise -> Stepper.evm (record vm >> exec1 conf >> countMerge vm) >> loop (n + 1)
         Just (HandleEffect (Query q)) -> Stepper.wait q >> loop n
         Just (HandleEffect (Branch ctx)) -> Stepper.fork ctx >> loop n

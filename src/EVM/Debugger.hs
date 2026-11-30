@@ -310,7 +310,7 @@ resolve fetcher queried s = case s.vm.result of
       let cond = case q of
             PleaseAskSMT c _ _ -> Just c
             _ -> s.lastCond
-      Progress.setWorker [ "pc" .= s.vm.state.pc, "addr" .= T.pack (show s.vm.state.contract), "step" .= s.curStep ]
+      Progress.setWorker [ "pc" .= s.vm.state.pc, "addr" .= T.pack (show s.vm.state.callEnv.contract), "step" .= s.curStep ]
       t0 <- liftIO getMonotonicTime
       m <- fetcher q
       vm' <- liftIO $ stToIO $ execStateT m s.vm
@@ -367,7 +367,7 @@ shown :: Session t -> Expr a -> Expr a
 shown s = if s.simp then Expr.simplify else id
 
 where_ :: Session t -> [Pair]
-where_ s = ["step" .= s.curStep, "pc" .= s.vm.state.pc, "addr" .= T.pack (show s.vm.state.contract), "depth" .= length s.vm.frames]
+where_ s = ["step" .= s.curStep, "pc" .= s.vm.state.pc, "addr" .= T.pack (show s.vm.state.callEnv.contract), "depth" .= length s.vm.frames]
 
 branchOptionCount :: BranchContext -> Int
 branchOptionCount = \case
@@ -513,7 +513,7 @@ runCommand' fetcher cmd s
     ShowStorage -> pure s { out = Just $ case currentContract s.vm of
                           Just c -> exprText (shown s c.storage)
                           Nothing -> "No contract." }
-    ShowCalldata -> pure s { out = Just (bufText (shown s s.vm.state.calldata)) }
+    ShowCalldata -> pure s { out = Just (bufText (shown s s.vm.state.callEnv.calldata)) }
     ShowTrace -> pure s { out = Just (traceText s.dapp s.vm) }
     ShowPathConds -> pure s { out = Just $ if null s.vm.constraints then "No path conditions."
                           else T.unlines (map (propText . (if s.simp then Expr.simplifyProp else id)) (reverse s.vm.constraints)) }
@@ -729,9 +729,9 @@ mkView s = do
     , result = resultView (shown s) vm
     , pc = vm.state.pc
     , op = T.pack (opNameAt vm.state.code vm.state.pc)
-    , contract = exprText vm.state.contract
-    , codeContract = exprText vm.state.codeContract
-    , codeName = (.contractName) <$> (Map.lookup vm.state.codeContract vm.env.contracts >>= (`findSrc` s.dapp))
+    , contract = exprText vm.state.callEnv.contract
+    , codeContract = exprText vm.state.callEnv.codeContract
+    , codeName = (.contractName) <$> (Map.lookup vm.state.callEnv.codeContract vm.env.contracts >>= (`findSrc` s.dapp))
     , depth = length vm.frames
     , gas = gasLeft vm
     , code = codeWindow vm.state.code vm.state.pc
@@ -825,11 +825,11 @@ byteHex b = let h = showHex b "" in if length h < 2 then '0' : h else h
 -- newest writes, then what it started with, each slot only once
 storageViews :: Session t -> [StorageView]
 storageViews s =
-  [ StorageView (addrView a) (a == s.vm.state.contract) initial
+  [ StorageView (addrView a) (a == s.vm.state.callEnv.contract) initial
       [ StorageSlot (wordView k) (wordView v) | (k, v) <- nubBy ((==) `on` fst) entries ]
-  | (a, c) <- sortOn ((/= s.vm.state.contract) . fst) (Map.toList s.vm.env.contracts)
+  | (a, c) <- sortOn ((/= s.vm.state.callEnv.contract) . fst) (Map.toList s.vm.env.contracts)
   , let (entries, initial) = walk (shown s c.storage)
-  , not (null entries) || a == s.vm.state.contract ]
+  , not (null entries) || a == s.vm.state.callEnv.contract ]
   where
     walk :: Expr Storage -> ([(Expr EWord, Expr EWord)], Text)
     walk = \case
