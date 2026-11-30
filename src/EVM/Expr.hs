@@ -159,7 +159,7 @@ import Data.Bits hiding (And, Xor, xor)
 import Data.Bits qualified (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.DoubleWord (Int256, Word256(Word256), Word128(Word128))
+import Data.DoubleWord (Word160(..), Int256, Word256(Word256), Word128(Word128))
 import Data.List (sort, sortOn, find, (\\))
 import Data.Map qualified as LMap
 import Data.Map.Strict qualified as Map
@@ -2331,6 +2331,8 @@ exprToAddr _ = Nothing
 
 -- TODO: make this smarter, probably we will need to use the solver here?
 wordToAddr :: Expr EWord -> Maybe (Expr EAddr)
+wordToAddr (Lit (W256 (Word256 (Word128 _ middle) lower))) =
+  Just (LitAddr (Addr (Word160 (fromIntegral middle) lower)))
 wordToAddr e = case (concKeccakSimpExpr e) of
   WAddr a -> Just a
   Lit a -> Just $ LitAddr (truncateToAddr a)
