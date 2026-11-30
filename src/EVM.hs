@@ -128,8 +128,7 @@ blankState = do
     , symMemorySize = Nothing
     , gas          = initialGas
     , returndata   = mempty
-    , overrideCaller = Nothing
-    , resetCaller  = False
+    , prank = noPrank
     , lastGasReading = Nothing
     }
 
@@ -197,8 +196,7 @@ makeVm o = do
       , code = o.contract.code
       , gas = o.gas
       , returndata = mempty
-      , overrideCaller = Nothing
-      , resetCaller = False
+      , prank = noPrank
       , lastGasReading = Nothing
       }
     , env = env
@@ -1069,11 +1067,9 @@ exec1 conf = do
                 let (cost, gas') = costOfCreate fees availableGas xSize False
 
                 -- handle `prank`
-                let from' = fromMaybe self vm.state.overrideCaller
-                resetCaller <- use (#state % #resetCaller)
-                when resetCaller $ do
-                  assign (#state % #overrideCaller) Nothing
-                  assign (#state % #resetCaller) False
+                let from' = fromMaybe self vm.state.prank.overrideCaller
+                resetCaller <- use (#state % #prank % #resetCaller)
+                when resetCaller $ assign (#state % #prank) noPrank
 
                 touchAddress from'
                 nonce <- zoom (#env % #contracts) $ do
@@ -1098,7 +1094,7 @@ exec1 conf = do
                     case gasTryFrom xGas of
                       Left _ -> vmError IllegalOverflow
                       Right gas -> do
-                        overrideC <- use $ #state % #overrideCaller
+                        overrideC <- use $ #state % #prank % #overrideCaller
                         let delegateFallback = if conf.promiseNoReent then const fallback
                                                else unknownCode
                         delegateCall this gas xTo xTo xValue xInOffset xInSize xOutOffset xOutSize xs delegateFallback $
@@ -1123,7 +1119,7 @@ exec1 conf = do
                 case gasTryFrom xGas of
                   Left _ -> vmError IllegalOverflow
                   Right gas -> do
-                    overrideC <- use $ #state % #overrideCaller
+                    overrideC <- use $ #state % #prank % #overrideCaller
                     delegateCall this gas xTo self xValue xInOffset xInSize xOutOffset xOutSize xs unknownCode $ \_ -> do
                       zoom (#state % #callEnv) $ do
                         assign #callvalue xValue
@@ -1186,11 +1182,9 @@ exec1 conf = do
                   forceConcreteBuf buf "CREATE2" $
                     \initCode -> do
                       -- handle `prank`
-                      let from' = fromMaybe self vm.state.overrideCaller
-                      resetCaller <- use (#state % #resetCaller)
-                      when resetCaller $ do
-                        assign (#state % #overrideCaller) Nothing
-                        assign (#state % #resetCaller) False
+                      let from' = fromMaybe self vm.state.prank.overrideCaller
+                      resetCaller <- use (#state % #prank % #resetCaller)
+                      when resetCaller $ assign (#state % #prank) noPrank
 
                       touchAddress from'
 
@@ -1207,7 +1201,7 @@ exec1 conf = do
               forceAddr xTo (const expandingFallback) $ \xTo' -> case gasTryFrom xGas of
                 Left _ -> vmError IllegalOverflow
                 Right gas -> do
-                  overrideC <- use $ #state % #overrideCaller
+                  overrideC <- use $ #state % #prank % #overrideCaller
                   delegateCall this gas xTo' xTo' (Lit 0) xInOffset xInSize xOutOffset xOutSize xs (const fallback) $
                     \callee -> do
                       zoom (#state % #callEnv) $ do
@@ -1334,7 +1328,7 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
     accessMemoryRange xOutOffset xOutSize $ do
       availableGas <- use (#state % #gas)
       let recipientExists = accountExists xContext vm
-      let from = fromMaybe vm.state.callEnv.contract vm.state.overrideCaller
+      let from = fromMaybe vm.state.callEnv.contract vm.state.prank.overrideCaller
       fromBal <- preuse $ #env % #contracts % ix from % #balance
       costOfCall fees recipientExists xValue availableGas xGas xTo $ \cost gas' -> do
         let checkCallDepth =
@@ -1389,8 +1383,8 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
   = callChecks this xGas (LitAddr recipient) (LitAddr precompileAddr) xValue inOffset inSize outOffset outSize xs $ \gas' ->
     do
       -- a precompile call is the "next call" for a pending prank or expectRevert
-      resetCaller <- use $ #state % #resetCaller
-      when resetCaller $ assign (#state % #overrideCaller) Nothing
+      resetCaller <- use $ #state % #prank % #resetCaller
+      when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
       executePrecompile precompileAddr gas' inOffset inSize outOffset outSize xs
       self <- use (#state % #callEnv % #contract)
       stk <- use (#state % #stack)
@@ -1936,13 +1930,13 @@ freshBufFallback :: (?conf :: Config, VMOps t, ?op :: Word8)
   => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Bool -> [Operand t] -> EVM t ()
 freshBufFallback target value inOffset inSize outOffset outSize changesState xs = do
   self <- use (#state % #callEnv % #contract)
-  caller <- fromMaybe self <$> use (#state % #overrideCaller)
+  caller <- fromMaybe self <$> use (#state % #prank % #overrideCaller)
   callee <- use (#env % #contracts % at self)
   calldata <- readMemory inOffset inSize
   world <- use (#env % #callWorld)
   -- Reset caller if needed
-  resetCaller <- use $ #state % #resetCaller
-  when resetCaller $ assign (#state % #overrideCaller) Nothing
+  resetCaller <- use $ #state % #prank % #resetCaller
+  when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
   freshVar <- use (#exploration % #freshVar)
   assign (#exploration % #freshVar) (freshVar + 1)
   let opName = pack $ show $ getOp ?op
@@ -2014,8 +2008,8 @@ writeCallOutput output outSize outOffset = case outSize of
 freshVarFallback:: (VMOps t, ?op :: Word8) => [Operand t] -> Expr a -> EVM t ()
 freshVarFallback xs _ = do
   -- Reset caller if needed
-  resetCaller <- use $ #state % #resetCaller
-  when resetCaller $ assign (#state % #overrideCaller) Nothing
+  resetCaller <- use $ #state % #prank % #resetCaller
+  when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
   -- overapproximate by returning a symbolic value
   freshVar <- use (#exploration % #freshVar)
   assign (#exploration % #freshVar) (freshVar + 1)
@@ -2302,23 +2296,20 @@ cheatActions = Map.fromList
       \sig input -> case decodeStaticArgs 0 1 input of
         [addr]  -> prankAddr addr "prank(address), could not decode address provided" $ \a -> do
           doStop
-          assign (#state % #overrideCaller) (Just a)
-          assign (#state % #resetCaller) True
+          assign (#state % #prank) (PrankState (Just a) True)
         _ -> vmError (BadCheatCode "prank(address) parameter decoding failed" sig)
 
   , action "startPrank(address)" $
       \sig input -> case decodeStaticArgs 0 1 input of
         [addr]  -> prankAddr addr "startPrank(address), could not decode address provided" $ \a -> do
           doStop
-          assign (#state % #overrideCaller) (Just a)
-          assign (#state % #resetCaller) False
+          assign (#state % #prank) (PrankState (Just a) False)
         _ -> vmError (BadCheatCode "startPrank(address) parameter decoding failed" sig)
 
   , action "stopPrank()" $
       \_ _ -> do
         doStop
-        assign (#state % #overrideCaller) Nothing
-        assign (#state % #resetCaller) False
+        assign (#state % #prank) noPrank
 
   , action "createFork(string)" $
       \sig input -> case decodeBuf [AbiStringType] input of
@@ -2924,8 +2915,8 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
   | otherwise =
       callChecks this gasGiven xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs $
         \xGas -> do
-          resetCaller <- use $ #state % #resetCaller
-          when resetCaller $ assign (#state % #overrideCaller) Nothing
+          resetCaller <- use $ #state % #prank % #resetCaller
+          when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
           vm0 <- get
           fetchAccountWithFallback xTo (betterFallback xGas vm0) $ \target -> case target.code of
               UnknownCode _ -> betterFallback xGas vm0 xTo
@@ -2976,8 +2967,7 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
             assign #symMemorySize Nothing
             assign #returndata mempty
             modifying' #callEnv $ \ctx -> ctx { codeContract = addr, calldata }
-            assign #overrideCaller Nothing
-            assign #resetCaller False
+            assign #prank noPrank
           continue addr
 
 -- -- * Contract creation

@@ -947,11 +947,20 @@ data FrameState (t :: VMType) = FrameState
   , symMemorySize :: Maybe (Expr EWord) -- ^ the memory size, once an access had a symbolic offset or size
   , gas          :: !(Gas t)
   , returndata   :: Expr Buf
-  , overrideCaller :: Maybe (Expr EAddr)
-  , resetCaller  :: Bool
+  , prank        :: PrankState
   , lastGasReading :: Maybe (Expr EWord) -- ^ previous symbolic GAS reading in this frame
   }
   deriving (Generic)
+
+-- | Caller override for an outgoing call, and whether to clear it after use.
+data PrankState = PrankState
+  { overrideCaller :: Maybe (Expr EAddr)
+  , resetCaller    :: Bool
+  }
+  deriving (Generic, Show)
+
+noPrank :: PrankState
+noPrank = PrankState Nothing False
 
 -- | Inputs and execution context of a message call. Most opcodes retain
 -- the same environment for the lifetime of the frame.
@@ -1851,6 +1860,7 @@ forceLit x = internalError $ "concrete vm, shouldn't ever happen: " <> show x
 makeFieldLabelsNoPrefix ''VM
 makeFieldLabelsNoPrefix ''CheatState
 makeFieldLabelsNoPrefix ''ExplorationState
+makeFieldLabelsNoPrefix ''PrankState
 makeFieldLabelsNoPrefix ''FrameState
 makeFieldLabelsNoPrefix ''CallEnvironment
 makeFieldLabelsNoPrefix ''TxState
