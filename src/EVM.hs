@@ -526,14 +526,26 @@ exec1 conf = do
                   next
                   pushOperand y
 
-        OpSwap i -> {-# SCC "OpSwap" #-}
-          let idx = into i in
-          case splitAt idx stk of
-          (e0:middle, ei:after) ->
-            burn g_verylow $ do
-              next
-              assign' (#state % #stack) $ ei : middle ++ (e0 : after)
-          _ -> underrun
+        OpSwap depth -> {-# SCC "OpSwap" #-}
+          let finish = maybe underrun $ \xs -> burn g_verylow $ next >> assign' (#state % #stack) xs
+          in finish $ case (depth, stk) of
+            ( 1, xA:                               xB:xs) -> Just (xB:                               xA:xs)
+            ( 2, xA: a:                            xB:xs) -> Just (xB: a:                            xA:xs)
+            ( 3, xA: a:b:                          xB:xs) -> Just (xB: a:b:                          xA:xs)
+            ( 4, xA: a:b:c:                        xB:xs) -> Just (xB: a:b:c:                        xA:xs)
+            ( 5, xA: a:b:c:d:                      xB:xs) -> Just (xB: a:b:c:d:                      xA:xs)
+            ( 6, xA: a:b:c:d:e:                    xB:xs) -> Just (xB: a:b:c:d:e:                    xA:xs)
+            ( 7, xA: a:b:c:d:e:f:                  xB:xs) -> Just (xB: a:b:c:d:e:f:                  xA:xs)
+            ( 8, xA: a:b:c:d:e:f:g:                xB:xs) -> Just (xB: a:b:c:d:e:f:g:                xA:xs)
+            ( 9, xA: a:b:c:d:e:f:g:h:              xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:              xA:xs)
+            (10, xA: a:b:c:d:e:f:g:h:i:            xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:            xA:xs)
+            (11, xA: a:b:c:d:e:f:g:h:i:j:          xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:          xA:xs)
+            (12, xA: a:b:c:d:e:f:g:h:i:j:k:        xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:        xA:xs)
+            (13, xA: a:b:c:d:e:f:g:h:i:j:k:l:      xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:l:      xA:xs)
+            (14, xA: a:b:c:d:e:f:g:h:i:j:k:l:m:    xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:l:m:    xA:xs)
+            (15, xA: a:b:c:d:e:f:g:h:i:j:k:l:m:n:  xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:l:m:n:  xA:xs)
+            (16, xA: a:b:c:d:e:f:g:h:i:j:k:l:m:n:o:xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:l:m:n:o:xA:xs)
+            _ -> Nothing
 
         OpLog n -> {-# SCC "OpLog" #-}
           notStatic $
