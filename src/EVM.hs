@@ -576,7 +576,9 @@ exec1 conf = do
         OpXor -> {-# SCC "OpXor" #-} stackOp2 g_verylow Expr.xor
         OpNot -> {-# SCC "OpNot" #-} stackOp1 g_verylow Expr.not
 
-        OpByte -> {-# SCC "OpByte" #-} stackOp2 g_verylow (\i w -> fromExprWord $ Expr.padByte $ Expr.indexWord (asExprWord i) (asExprWord w))
+        OpByte -> {-# SCC "OpByte" #-} case eqT @t @Concrete of
+          Just Refl -> stackOp2 g_verylow Concrete.byteAt
+          Nothing -> stackOp2 g_verylow (\i w -> fromExprWord $ Expr.padByte $ Expr.indexWord (asExprWord i) (asExprWord w))
 
         OpShl -> {-# SCC "OpShl" #-} stackOp2 g_verylow Expr.shl
         OpShr -> {-# SCC "OpShr" #-} stackOp2 g_verylow Expr.shr
