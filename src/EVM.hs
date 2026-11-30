@@ -1,4 +1,5 @@
 {-# LANGUAGE ImplicitParams #-}
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE TemplateHaskell #-}
 
 module EVM where
@@ -445,6 +446,8 @@ splitMergedMemArg conf vm = case eqT @t @Symbolic of
 
 -- | Executes the EVM one step
 exec1 :: forall (t :: VMType). (VMOps t, Typeable t) => Config ->  EVM t ()
+{-# SPECIALIZE exec1 :: Config -> EVM Concrete () #-}
+{-# SPECIALIZE exec1 :: Config -> EVM Symbolic () #-}
 exec1 conf = do
   vm <- get
 
@@ -465,7 +468,7 @@ exec1 conf = do
     executePrecompile (fromJust litSelf) vm.state.gas (Lit 0) calldatasize (Lit 0) (Lit 0) []
     vmx <- get
     case vmx.state.stack of
-      x:_ -> case x of
+      Args1 x _ -> case x of
         Lit 0 ->
           fetchAccount self $ \_ -> do
             touchAccount self
@@ -493,21 +496,21 @@ exec1 conf = do
           limitStack 1 $
             burn g_base $ do
               next
-              pushSym (Lit 0)
+              push 0
 
         OpPush n' -> {-# SCC "OpPushN" #-} do
           let n = into n'
               !xs = case vm.state.code of
                 UnknownCode _ -> internalError "Cannot execute unknown code"
-                InitCode conc _ -> Lit $ word $ padRight n $ BS.take n (BS.drop (1 + vm.state.pc) conc)
-                RuntimeCode (ConcreteRuntimeCode bs) -> Lit $ word $ BS.take n $ BS.drop (1 + vm.state.pc) bs
+                InitCode conc _ -> literalWord $ word $ padRight n $ BS.take n (BS.drop (1 + vm.state.pc) conc)
+                RuntimeCode (ConcreteRuntimeCode bs) -> literalWord $ word $ BS.take n $ BS.drop (1 + vm.state.pc) bs
                 RuntimeCode (SymbolicRuntimeCode ops) ->
                   let bytes = V.take n $ V.drop (1 + vm.state.pc) ops
-                  in readWord (Lit 0) $ Expr.fromList $ padLeft' 32 bytes
+                  in fromExprWord $ readWord (Lit 0) $ Expr.fromList $ padLeft' 32 bytes
           limitStack 1 $
             burn g_verylow $ do
               next
-              pushSym xs
+              pushOperand xs
 
         OpDup i -> {-# SCC "OpDup" #-}
           case preview (ix (into i - 1)) stk of
@@ -516,7 +519,7 @@ exec1 conf = do
               limitStack 1 $
                 burn g_verylow $ do
                   next
-                  pushSym y
+                  pushOperand y
 
         OpSwap i -> {-# SCC "OpSwap" #-}
           let idx = into i in
@@ -530,13 +533,13 @@ exec1 conf = do
         OpLog n -> {-# SCC "OpLog" #-}
           notStatic $
           case stk of
-            (xOffset:xSize:xs) ->
+            (Args2 xOffset xSize xs) ->
               if length xs < (into n)
               then underrun
               else do
                 bytes <- readMemory xOffset xSize
                 let (topics, xs') = splitAt (into n) xs
-                    logs'         = (LogEntry (WAddr self) bytes topics) : vm.logs
+                    logs'         = (LogEntry (WAddr self) bytes (map asExprWord topics)) : vm.logs
                 burnLog xSize n $
                   accessMemoryRange xOffset xSize $ do
                     traceTopLog logs'
@@ -575,7 +578,7 @@ exec1 conf = do
         OpXor -> {-# SCC "OpXor" #-} stackOp2 g_verylow Expr.xor
         OpNot -> {-# SCC "OpNot" #-} stackOp1 g_verylow Expr.not
 
-        OpByte -> {-# SCC "OpByte" #-} stackOp2 g_verylow (\i w -> Expr.padByte $ Expr.indexWord i w)
+        OpByte -> {-# SCC "OpByte" #-} stackOp2 g_verylow (\i w -> fromExprWord $ Expr.padByte $ Expr.indexWord (asExprWord i) (asExprWord w))
 
         OpShl -> {-# SCC "OpShl" #-} stackOp2 g_verylow Expr.shl
         OpShr -> {-# SCC "OpShr" #-} stackOp2 g_verylow Expr.shr
@@ -585,7 +588,7 @@ exec1 conf = do
         -- more accurately referred to as KECCAK
         OpSha3 -> {-# SCC "OpSha3" #-}
           case stk of
-            xOffset:xSize:xs ->
+            Args2 xOffset xSize xs ->
               burnSha3 xSize $
                 accessMemoryRange xOffset xSize $ do
                   buf <- readMemory xOffset xSize
@@ -609,7 +612,7 @@ exec1 conf = do
                         )
                     _ -> pure $ HashCons.hashConsExpr (Keccak (fromMaybe buf (Expr.canonKeccakBuf buf)))
                   next
-                  assign' (#state % #stack) (hash : xs)
+                  assign' (#state % #stack) (fromExprWord hash : xs)
             _ -> underrun
 
         OpAddress -> {-# SCC "OpAddress" #-}
@@ -618,7 +621,7 @@ exec1 conf = do
 
         OpBalance -> {-# SCC "OpBalance" #-}
           case stk of
-            x:xs -> forceAddr x (freshVarFallback xs) $ \a ->
+            Args1 x xs -> forceAddr x (freshVarFallback xs) $ \a ->
               accessAndBurn a $
                 fetchAccountWithFallback a (freshVarFallback xs) $ \c -> do
                   next
@@ -638,7 +641,7 @@ exec1 conf = do
           limitStack 1 . burn g_base $
             next >> pushSym vm.state.callvalue
 
-        OpCalldataload -> {-# SCC "OpCalldataload" #-} stackOp1 g_verylow $
+        OpCalldataload -> {-# SCC "OpCalldataload" #-} exprStackOp1 g_verylow $
         -- Reading past call data length should always return 0, but `Expr.readWord` wraps
         -- around: a word read from within 31 bytes of 2^256 would see the start of calldata
           \ind -> case (ind, vm.state.calldata) of
@@ -652,7 +655,7 @@ exec1 conf = do
 
         OpCalldatacopy -> {-# SCC "OpCalldatacopy" #-}
           case stk of
-            xTo:xFrom:xSize:xs ->
+            Args3 xTo xFrom xSize xs ->
               burnCalldatacopy xSize $
                 accessMemoryRange xTo xSize $ do
                   next
@@ -666,7 +669,7 @@ exec1 conf = do
 
         OpCodecopy -> {-# SCC "OpCodecopy" #-}
           case stk of
-            memOffset:codeOffset:n:xs ->
+            Args3 memOffset codeOffset n xs ->
               burnCodecopy n $ do
                 accessMemoryRange memOffset n $ do
                   next
@@ -682,7 +685,7 @@ exec1 conf = do
 
         OpExtcodesize -> {-# SCC "OpExtcodesize" #-}
           case stk of
-            x':xs -> forceAddr x' (freshVarFallback xs) $ \x -> do
+            Args1 x' xs -> forceAddr x' (freshVarFallback xs) $ \x -> do
               let impl = accessAndBurn x $
                            fetchAccountWithFallback x (freshVarFallback xs) $ \c -> do
                              next
@@ -703,7 +706,7 @@ exec1 conf = do
 
         OpExtcodecopy -> {-# SCC "OpExtcodecopy" #-}
           case stk of
-            extAccount':memOffset:codeOffset:codeSize:xs ->
+            Args4 extAccount' memOffset codeOffset codeSize xs ->
               forceAddr extAccount' (unexpectedSymArgW "EXTCODECOPY") $ \extAccount -> do
                 burnExtcodecopy extAccount codeSize $
                   accessMemoryRange memOffset codeSize $
@@ -721,7 +724,7 @@ exec1 conf = do
 
         OpReturndatacopy -> {-# SCC "OpReturndatacopy" #-}
           case stk of
-            xTo:xFrom:xSize:xs ->
+            Args3 xTo xFrom xSize xs ->
               burnReturndatacopy xSize $
                 accessMemoryRange xTo xSize $ do
                   next
@@ -741,7 +744,7 @@ exec1 conf = do
 
         OpExtcodehash -> {-# SCC "OpExtcodehash" #-}
           case stk of
-            x':xs -> forceAddr x' (freshVarFallback xs) $ \x ->
+            Args1 x' xs -> forceAddr x' (freshVarFallback xs) $ \x ->
               accessAndBurn x $ do
                 fetchAccountWithFallback x (freshVarFallback xs) $ \c -> do
                    next
@@ -758,7 +761,7 @@ exec1 conf = do
               underrun
 
         OpBlockhash -> {-# SCC "OpBlockhash" #-} do
-          stackOp1 g_blockhash $ \i ->
+          exprStackOp1 g_blockhash $ \i ->
             -- blockhash is 0 unless i is one of the 256 blocks before the current one
             let num = vm.block.number
                 inRange = Expr.and (Expr.lt i num) (Expr.leq (Expr.sub num i) (Lit 256))
@@ -802,7 +805,7 @@ exec1 conf = do
             next >> pushSym vm.block.baseFee
 
         OpBlobhash -> {-# SCC "OpBlobhash" #-}
-          stackOp1 g_verylow $ \_ -> Lit 0
+          stackOp1 g_verylow $ \_ -> literalWord 0
 
         OpBlobBaseFee -> {-# SCC "OpBlobBaseFee" #-}
           -- the minimum blob base fee (EIP-4844), as we do not model excess blob gas
@@ -816,7 +819,7 @@ exec1 conf = do
 
         OpMload -> {-# SCC "OpMload" #-}
           case stk of
-            x:xs ->
+            Args1 x xs ->
               burn g_verylow $
                 accessMemoryWord x $ do
                   next
@@ -826,13 +829,13 @@ exec1 conf = do
                       | Just bytes <- Memory.wordSlice mem offset ->
                           Lit <$> lift (Memory.readWord bytes)
                     _ -> Expr.readWord (Lit 0) <$> readMemory x (Lit 32)
-                  assign' (#state % #stack) (w : xs)
+                  assign' (#state % #stack) (fromExprWord w : xs)
             _ -> underrun
 
 
         OpMcopy -> {-# SCC "OpMcopy" #-}
           case stk of
-            dstOff:srcOff:sz:xs ->
+            Args3 dstOff srcOff sz xs ->
               case sz of
                 Lit sz' -> do
                   let words_copied = (sz' + 31) `div` 32
@@ -861,7 +864,7 @@ exec1 conf = do
 
         OpMstore -> {-# SCC "OpMstore" #-}
           case stk of
-            x:y:xs ->
+            Args2 x y xs ->
               burn g_verylow $
                 accessMemoryWord x $ do
                   next
@@ -883,7 +886,7 @@ exec1 conf = do
 
         OpMstore8 -> {-# SCC "OpMstore8" #-}
           case stk of
-            x:y:xs ->
+            Args2 x y xs ->
               burn g_verylow $
                 accessMemoryRange x (Lit 1) $ do
                   let yByte = indexWord (Lit 31) y
@@ -905,9 +908,9 @@ exec1 conf = do
 
         OpSload -> {-# SCC "OpSload" #-}
           case stk of
-            x:xs ->
+            Args1 x xs ->
               let
-                finalizeLoad readValue = do next; assign' (#state % #stack) (readValue:xs)
+                finalizeLoad readValue = do next; assign' (#state % #stack) (fromExprWord readValue : xs)
 
                 symbolicRead :: EVM t () = if this.external
                   then accessStorage self x finalizeLoad
@@ -927,7 +930,7 @@ exec1 conf = do
         OpSstore -> {-# SCC "OpSstore" #-}
           notStatic $
           case stk of
-            x:new:xs ->
+            Args2 x new xs ->
               let
                 updateVMState :: EVM t () = do
                   next
@@ -980,17 +983,17 @@ exec1 conf = do
 
         OpTload -> {-# SCC "OpTload" #-}
           case stk of
-            x:xs -> do
+            Args1 x xs -> do
               burn g_warm_storage_read $
                 accessTStorage self x $ \y -> do
                   next
-                  assign' (#state % #stack) (y:xs)
+                  assign' (#state % #stack) (fromExprWord y : xs)
             _ -> underrun
 
         OpTstore -> {-# SCC "OpTstore" #-}
           notStatic $
           case stk of
-            x:new:xs ->
+            Args2 x new xs ->
               burn g_sload $ do
                 next
                 modifying (#env % #contracts % ix self % #tStorage) (writeStorage x new)
@@ -999,7 +1002,7 @@ exec1 conf = do
 
         OpJump -> {-# SCC "OpJump" #-}
           case stk of
-            x:xs ->
+            Args1 x xs ->
               burn g_mid $ withJumpTargetInRange conf x (vmError BadJumpDestination) $
                 forceConcreteLimitSz x 2 "JUMP: symbolic jumpdest" $ \x' ->
                   case tryInto x' of
@@ -1009,7 +1012,7 @@ exec1 conf = do
 
         OpJumpi -> {-# SCC "OpJumpi" #-}
           case stk of
-            x:cond:xs -> withJumpTargetInRange conf x
+            Args2 x cond xs -> withJumpTargetInRange conf x
               (burn g_high $ branch conf.maxDepth cond $ \case
                 False -> assign' (#state % #stack) xs >> next
                 True -> vmError BadJumpDestination) $
@@ -1021,7 +1024,7 @@ exec1 conf = do
                       Left _ -> vmError BadJumpDestination
                       Right jumpTarget -> checkJump jumpTarget xs
                     -- For Symbolic execution, try forward-jump merge first
-                    symbolicMerge :: EVM Symbolic ()
+                    symbolicMerge :: (t ~ Symbolic) => EVM Symbolic ()
                     symbolicMerge = case tryInto maybeTarget of
                       Left _ ->
                         -- Invalid destination - but we only error if we try to jump
@@ -1089,7 +1092,7 @@ exec1 conf = do
         OpCreate -> {-# SCC "OpCreate" #-}
           notStatic $
           case stk of
-            xValue:xOffset:xSize:xs ->
+            Args3 xValue xOffset xSize xs ->
               accessMemoryRange xOffset xSize $ do
                 availableGas <- use (#state % #gas)
                 let (cost, gas') = costOfCreate fees availableGas xSize False
@@ -1115,7 +1118,7 @@ exec1 conf = do
 
         OpCall -> {-# SCC "OpCall" #-}
           case stk of
-            xGas:xTo':xValue:xInOffset:xInSize:xOutOffset:xOutSize:xs ->
+            Args7 xGas xTo' xValue xInOffset xInSize xOutOffset xOutSize xs ->
               branch conf.maxDepth (Expr.gt xValue (Lit 0)) $ \gt0 -> do
                 let addrFallback = if conf.promiseNoReent then const expandingFallback
                                    else unexpectedSymArgW "unable to determine a call target"
@@ -1144,7 +1147,7 @@ exec1 conf = do
 
         OpCallcode -> {-# SCC "OpCallcode" #-}
           case stk of
-            xGas:xTo':xValue:xInOffset:xInSize:xOutOffset:xOutSize:xs ->
+            Args7 xGas xTo' xValue xInOffset xInSize xOutOffset xOutSize xs ->
               forceAddr xTo' (unexpectedSymArgW "unable to determine a call target") $ \xTo ->
                 case gasTryFrom xGas of
                   Left _ -> vmError IllegalOverflow
@@ -1159,7 +1162,7 @@ exec1 conf = do
 
         OpReturn -> {-# SCC "OpReturn" #-}
           case stk of
-            xOffset:xSize:_ ->
+            Args2 xOffset xSize _ ->
               accessMemoryRange xOffset xSize $ do
                 output <- readMemory xOffset xSize
                 let
@@ -1191,7 +1194,7 @@ exec1 conf = do
 
         OpDelegatecall -> {-# SCC "OpDelegatecall" #-}
           case stk of
-            xGas:xTo:xInOffset:xInSize:xOutOffset:xOutSize:xs ->
+            Args6 xGas xTo xInOffset xInSize xOutOffset xOutSize xs ->
               forceAddr xTo (const $ unexpectedSymArg "unable to determine a call target" [xTo]) $ \xTo' ->
                   case gasTryFrom xGas of
                     Left _ -> vmError IllegalOverflow
@@ -1204,7 +1207,7 @@ exec1 conf = do
 
         OpCreate2 -> {-# SCC "OpCreate2" #-} notStatic $
           case stk of
-            xValue:xOffset:xSize:xSalt':xs ->
+            Args4 xValue xOffset xSize xSalt' xs ->
               forceConcrete xSalt' "CREATE2" $ \(xSalt) ->
                 accessMemoryRange xOffset xSize $ do
                   availableGas <- use (#state % #gas)
@@ -1229,7 +1232,7 @@ exec1 conf = do
 
         OpStaticcall -> {-# SCC "OpStaticcall" #-}
           case stk of
-            xGas:xTo:xInOffset:xInSize:xOutOffset:xOutSize:xs ->
+            Args6 xGas xTo xInOffset xInSize xOutOffset xOutSize xs ->
               forceAddr xTo (const expandingFallback) $ \xTo' -> case gasTryFrom xGas of
                 Left _ -> vmError IllegalOverflow
                 Right gas -> do
@@ -1253,7 +1256,7 @@ exec1 conf = do
           notStatic $
           case stk of
             [] -> underrun
-            (xTo':_) -> forceAddr xTo' (unexpectedSymArgW "SELFDESTRUCT") $ \case
+            (Args1 xTo' _) -> forceAddr xTo' (unexpectedSymArgW "SELFDESTRUCT") $ \case
               -- whether the beneficiary exists may only be known on chain
               xTo@(LitAddr _) -> fetchAccount xTo $ \_ -> do
                 cc <- gets (.tx.subState.createdContracts)
@@ -1283,7 +1286,7 @@ exec1 conf = do
 
         OpRevert -> {-# SCC "OpRevert" #-}
           case stk of
-            xOffset:xSize:_ ->
+            Args2 xOffset xSize _ ->
               accessMemoryRange xOffset xSize $ do
                 output <- readMemory xOffset xSize
                 case vm.expectedRevert of
@@ -1338,7 +1341,7 @@ callChecks
   -> Expr EWord
   -> Expr EWord
   -> Expr EWord
-  -> [Expr EWord]
+  -> [Operand t]
   -- continuation with gas available for call
   -> (Gas t -> EVM t ())
   -> EVM t ()
@@ -1352,7 +1355,7 @@ callChecks this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize x
 callChecks'
   :: forall (t :: VMType). (?op :: Word8, ?conf :: Config, VMOps t)
   => Contract -> Gas t -> Expr EAddr -> Expr EAddr -> Expr EWord -> Expr EWord -> Expr EWord
-  -> Expr EWord -> Expr EWord -> [Expr EWord] -> (Gas t -> EVM t ()) -> EVM t ()
+  -> Expr EWord -> Expr EWord -> [Operand t] -> (Gas t -> EVM t ()) -> EVM t ()
 callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs continue = do
   vm <- get
   let fees = vm.block.schedule
@@ -1366,7 +1369,7 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
         let checkCallDepth =
               if length vm.frames >= 1024
               then do
-                assign' (#state % #stack) (Lit 0 : xs)
+                assign' (#state % #stack) (literalWord 0 : xs)
                 assign (#state % #returndata) mempty
                 pushTrace $ ErrorTrace CallDepthLimitReached
                 next
@@ -1380,7 +1383,7 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
             burn (cost - gas') $
               branch (?conf).maxDepth (Expr.gt xValue fb) $ \case
                 True -> do
-                  assign' (#state % #stack) (Lit 0 : xs)
+                  assign' (#state % #stack) (literalWord 0 : xs)
                   assign (#state % #returndata) mempty
                   pushTrace $ ErrorTrace (BalanceTooLow xValue this.balance)
                   next
@@ -1409,7 +1412,7 @@ precompiledContract
   -> Addr
   -> Expr EWord
   -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord
-  -> [Expr EWord]
+  -> [Operand t]
   -> EVM t ()
 precompiledContract this xGas precompileAddr recipient xValue inOffset inSize outOffset outSize xs
   = callChecks this xGas (LitAddr recipient) (LitAddr precompileAddr) xValue inOffset inSize outOffset outSize xs $ \gas' ->
@@ -1425,12 +1428,12 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
             Just e | length vm.frames + 1 == e.depth -> Just e
             _ -> Nothing
           setResult success out = do
-            assign' (#state % #stack) (Lit (if success then 1 else 0) : drop 1 stk)
+            assign' (#state % #stack) (literalWord (if success then 1 else 0) : drop 1 stk)
             assign (#state % #returndata) out
             copyCallBytesToMemory out outSize outOffset
       case vm.result of
         Nothing -> case stk of
-          x:_ -> case (maybeLitWordSimp x, expected) of
+          Args1 x _ -> case (maybeLitWordSimp x, expected) of
             (Just 0, Nothing) ->
               pure ()
             (Just 0, Just e) -> do
@@ -1454,7 +1457,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
 executePrecompile
   :: (?op :: Word8, VMOps t)
   => Addr
-  -> Gas t -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> [Expr EWord]
+  -> Gas t -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> [Operand t]
   -> EVM t ()
 executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = do
   vm <- get
@@ -1465,14 +1468,14 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
         (partial $ PrecompileMissing {pc = vm.state.pc, addr = vm.state.contract, preAddr = preCompileAddr})
         (vmError $ NonexistentPrecompile preCompileAddr)
       precompileFail = burn' (subGas gasCap cost) $ do
-                         assign' (#state % #stack) (Lit 0 : xs)
+                         assign' (#state % #stack) (literalWord 0 : xs)
                          assign (#state % #returndata) mempty
                          pushTrace $ ErrorTrace PrecompileFailure
                          next
   if preCompileAddr > 0x9 then notImplemented
   else if not (enoughGas cost gasCap) then
     burn' gasCap $ do
-      assign' (#state % #stack) (Lit 0 : xs)
+      assign' (#state % #stack) (literalWord 0 : xs)
       assign (#state % #returndata) mempty
       -- as for a call that runs out of gas, so traces show why it failed
       pushTrace $ ErrorTrace (OutOfGas (fromMaybe 0 (gasWord gasCap)) cost)
@@ -1486,11 +1489,11 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
           case EVM.Precompiled.execute 0x1 (truncpadlit 128 input') 32 of
             Nothing -> do
               -- return no output for invalid signature
-              assign' (#state % #stack) (Lit 1 : xs)
+              assign' (#state % #stack) (literalWord 1 : xs)
               assign (#state % #returndata) mempty
               next
             Just output -> do
-              assign' (#state % #stack) (Lit 1 : xs)
+              assign' (#state % #stack) (literalWord 1 : xs)
               assign (#state % #returndata) (ConcreteBuf output)
               copyCallBytesToMemory (ConcreteBuf output) outSize outOffset
               next
@@ -1501,7 +1504,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
           let
             hash = sha256Buf input'
             sha256Buf x = ConcreteBuf $ BA.convert (Crypto.hash x :: Digest SHA256)
-          assign' (#state % #stack) (Lit 1 : xs)
+          assign' (#state % #stack) (literalWord 1 : xs)
           assign (#state % #returndata) hash
           copyCallBytesToMemory hash outSize outOffset
           next
@@ -1514,14 +1517,14 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
             padding = BS.pack $ replicate 12 0
             hash' = BA.convert (Crypto.hash input' :: Digest RIPEMD160)
             hash  = ConcreteBuf $ padding <> hash'
-          assign' (#state % #stack) (Lit 1 : xs)
+          assign' (#state % #stack) (literalWord 1 : xs)
           assign (#state % #returndata) hash
           copyCallBytesToMemory hash outSize outOffset
           next
 
       -- IDENTITY
       0x4 -> do
-          assign' (#state % #stack) (Lit 1 : xs)
+          assign' (#state % #stack) (literalWord 1 : xs)
           assign (#state % #returndata) input
           copyCallBytesToMemory input outSize outOffset
           next
@@ -1548,7 +1551,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
                     m = asInteger $ lazySlice (96 + lenb + lene) lenm input'
                   in
                     padLeft (unsafeInto lenm) (asBE (expFast b e m))
-            assign' (#state % #stack) (Lit 1 : xs)
+            assign' (#state % #stack) (literalWord 1 : xs)
             assign (#state % #returndata) output
             copyCallBytesToMemory output outSize outOffset
             next
@@ -1561,7 +1564,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
             Nothing -> precompileFail
             Just output -> do
               let truncpaddedOutput = ConcreteBuf $ truncpadlit 64 output
-              assign' (#state % #stack) (Lit 1 : xs)
+              assign' (#state % #stack) (literalWord 1 : xs)
               assign (#state % #returndata) truncpaddedOutput
               copyCallBytesToMemory truncpaddedOutput outSize outOffset
               next
@@ -1574,7 +1577,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
           Nothing -> precompileFail
           Just output -> do
             let truncpaddedOutput = ConcreteBuf $ truncpadlit 64 output
-            assign' (#state % #stack) (Lit 1 : xs)
+            assign' (#state % #stack) (literalWord 1 : xs)
             assign (#state % #returndata) truncpaddedOutput
             copyCallBytesToMemory truncpaddedOutput outSize outOffset
             next
@@ -1587,7 +1590,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
           Nothing -> precompileFail
           Just output -> do
             let truncpaddedOutput = ConcreteBuf $ truncpadlit 32 output
-            assign' (#state % #stack) (Lit 1 : xs)
+            assign' (#state % #stack) (literalWord 1 : xs)
             assign (#state % #returndata) truncpaddedOutput
             copyCallBytesToMemory truncpaddedOutput outSize outOffset
             next
@@ -1600,7 +1603,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
             (213, True) -> case EVM.Precompiled.execute 0x9 input' 64 of
               Just output -> do
                 let truncpaddedOutput = ConcreteBuf $ truncpadlit 64 output
-                assign' (#state % #stack) (Lit 1 : xs)
+                assign' (#state % #stack) (literalWord 1 : xs)
                 assign (#state % #returndata) truncpaddedOutput
                 copyCallBytesToMemory truncpaddedOutput outSize outOffset
                 next
@@ -1960,7 +1963,7 @@ unknownCode n = unexpectedSymArg "call target has unknown code" [n]
 -- functions of the call's inputs (see 'PCall'), so that calls with equal
 -- inputs in the two programs of an equivalence check get equal results.
 freshBufFallback :: (?conf :: Config, VMOps t, ?op :: Word8)
-  => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Bool -> [Expr EWord] -> EVM t ()
+  => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Bool -> [Operand t] -> EVM t ()
 freshBufFallback target value inOffset inSize outOffset outSize changesState xs = do
   self <- use (#state % #contract)
   caller <- fromMaybe self <$> use (#state % #overrideCaller)
@@ -2018,7 +2021,7 @@ freshBufFallback target value inOffset inSize outOffset outSize changesState xs 
       _ -> pure ()
   assign (#state % #returndata) freshReturndataExpr
   writeCallOutput freshReturndataExpr outSize outOffset
-  next >> assign' (#state % #stack) (freshVarExpr:xs)
+  next >> assign' (#state % #stack) (fromExprWord freshVarExpr : xs)
 
 -- | Writes the first @min(outSize, length output)@ bytes of a call's output to
 -- memory, keeping the rest of the region, like 'copyCallBytesToMemory'. The length
@@ -2038,7 +2041,7 @@ writeCallOutput output outSize outOffset = case outSize of
     copyBytesToMemory (WriteWord (Lit 0) merged mempty) (Lit size) (Lit 0) off
   _ -> copyCallBytesToMemory output outSize outOffset
 
-freshVarFallback:: (VMOps t, ?op :: Word8) => [Expr EWord] -> Expr a -> EVM t ()
+freshVarFallback:: (VMOps t, ?op :: Word8) => [Operand t] -> Expr a -> EVM t ()
 freshVarFallback xs _ = do
   -- Reset caller if needed
   resetCaller <- use $ #state % #resetCaller
@@ -2048,7 +2051,7 @@ freshVarFallback xs _ = do
   assign #freshVar (freshVar + 1)
   let opName = pack $ show $ getOp ?op
   let freshVarExpr = Var (opName <> "-result-stack-fresh-" <> (pack . show) freshVar)
-  next >> assign' (#state % #stack) (freshVarExpr:xs)
+  next >> assign' (#state % #stack) (fromExprWord freshVarExpr : xs)
 
 -- | A symbolic JUMPI whose condition is decided by a subterm with few possible
 -- values, e.g. a loop counter compared against a length that the path
@@ -2193,7 +2196,7 @@ consoleAddr = LitAddr 0x000000000000000000636F6e736F6c652e6c6f67
 
 cheat
   :: forall t . (?conf :: Config, ?op :: Word8, VMOps t, Typeable t)
-  => Gas t -> (Expr EWord, Expr EWord) -> (Expr EWord, Expr EWord) -> [Expr EWord]
+  => Gas t -> (Expr EWord, Expr EWord) -> (Expr EWord, Expr EWord) -> [Operand t]
   -> EVM t ()
 cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
   vm <- get
@@ -2928,7 +2931,7 @@ delegateCall
   -> Expr EWord
   -> Expr EWord
   -> Expr EWord
-  -> [Expr EWord]
+  -> [Operand t]
   -> (Expr EAddr -> EVM t ()) -- fallback
   -> (Expr EAddr -> EVM t ()) -- continue
   -> EVM t ()
@@ -2942,7 +2945,7 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
   | xTo == consoleAddr = do
       calldata <- readMemory xInOffset xInSize
       pushTrace $ ConsoleLog calldata
-      assign' (#state % #stack) (Lit 1 : xs)
+      assign' (#state % #stack) (literalWord 1 : xs)
       assign (#state % #returndata) mempty
       next
   | otherwise =
@@ -3025,7 +3028,7 @@ collision c' = case c' of
 
 create :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
   => Expr EAddr -> Contract
-  -> Expr EWord -> Gas t -> Expr EWord -> [Expr EWord] -> Expr EAddr -> Expr Buf -> EVM t ()
+  -> Expr EWord -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
 create self this xSize xGas xValue xs newAddr initCode = do
   known <- use (#env % #contracts % at newAddr)
   case (known, newAddr) of
@@ -3040,7 +3043,7 @@ create self this xSize xGas xValue xs newAddr initCode = do
 
 create' :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
   => Expr EAddr -> Contract
-  -> Expr EWord -> Gas t -> Expr EWord -> [Expr EWord] -> Expr EAddr -> Expr Buf -> EVM t ()
+  -> Expr EWord -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
 create' self this xSize xGas xValue xs newAddr initCode = do
   vm0 <- get
   -- are we exceeding the max init code size. Compared as a number: the derived Ord on
@@ -3051,20 +3054,20 @@ create' self this xSize xGas xValue xs newAddr initCode = do
   then unexpectedSymArg "init code size that does not simplify to a literal" [xSize]
   else if litSize > Just (vm0.block.maxCodeSize * 2)
   then do
-    assign' (#state % #stack) (Lit 0 : xs)
+    assign' (#state % #stack) (literalWord 0 : xs)
     assign (#state % #returndata) mempty
     vmError $ MaxInitCodeSizeExceeded (vm0.block.maxCodeSize * 2) xSize
   -- are we overflowing the nonce
   else if this.nonce == Just maxBound
   then do
-    assign' (#state % #stack) (Lit 0 : xs)
+    assign' (#state % #stack) (literalWord 0 : xs)
     assign (#state % #returndata) mempty
     pushTrace $ ErrorTrace NonceOverflow
     next
   -- are we overflowing the stack
   else if length vm0.frames >= 1024
   then do
-    assign' (#state % #stack) (Lit 0 : xs)
+    assign' (#state % #stack) (literalWord 0 : xs)
     assign (#state % #returndata) mempty
     pushTrace $ ErrorTrace CallDepthLimitReached
     next
@@ -3074,14 +3077,14 @@ create' self this xSize xGas xValue xs newAddr initCode = do
   -- safe to perform statically
   else if collision $ Map.lookup newAddr vm0.env.contracts
   then burn' xGas $ do
-    assign' (#state % #stack) (Lit 0 : xs)
+    assign' (#state % #stack) (literalWord 0 : xs)
     assign (#state % #returndata) mempty
     modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
     next
   -- do we have enough balance
   else branch (?conf).maxDepth (Expr.gt xValue this.balance) $ \case
       True -> do
-        assign' (#state % #stack) (Lit 0 : xs)
+        assign' (#state % #stack) (literalWord 0 : xs)
         assign (#state % #returndata) mempty
         pushTrace $ ErrorTrace $ BalanceTooLow xValue this.balance
         next
@@ -3643,28 +3646,51 @@ traceTopLog ((GVar _) : _) = internalError "unexpected global variable"
 
 -- * Stack manipulation
 
-push :: W256 -> EVM t ()
-push = pushSym . Lit
+-- | The top operands of a stack as expressions, then the rest of the stack
+pattern Args1 :: StackWord w => Expr EWord -> [w] -> [w]
+pattern Args1 a xs <- (asExprWord -> a) : xs
+pattern Args2 :: StackWord w => Expr EWord -> Expr EWord -> [w] -> [w]
+pattern Args2 a b xs <- (asExprWord -> a) : (asExprWord -> b) : xs
+pattern Args3 :: StackWord w => Expr EWord -> Expr EWord -> Expr EWord -> [w] -> [w]
+pattern Args3 a b c xs <- (asExprWord -> a) : (asExprWord -> b) : (asExprWord -> c) : xs
+pattern Args4 :: StackWord w => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> [w] -> [w]
+pattern Args4 a b c d xs <- (asExprWord -> a) : (asExprWord -> b) : (asExprWord -> c) : (asExprWord -> d) : xs
+pattern Args5 :: StackWord w => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> [w] -> [w]
+pattern Args5 a b c d e xs <- (asExprWord -> a) : (asExprWord -> b) : (asExprWord -> c) : (asExprWord -> d) : (asExprWord -> e) : xs
+pattern Args6 :: StackWord w => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> [w] -> [w]
+pattern Args6 a b c d e f xs <- (asExprWord -> a) : (asExprWord -> b) : (asExprWord -> c) : (asExprWord -> d) : (asExprWord -> e) : (asExprWord -> f) : xs
+pattern Args7 :: StackWord w => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> [w] -> [w]
+pattern Args7 a b c d e f g xs <- (asExprWord -> a) : (asExprWord -> b) : (asExprWord -> c) : (asExprWord -> d) : (asExprWord -> e) : (asExprWord -> f) : (asExprWord -> g) : xs
+{-# COMPLETE Args1, [] #-}
 
-pushSym :: Expr EWord -> EVM t ()
-pushSym x = modifying' (#state % #stack) (x :)
+pushOperand :: Operand t -> EVM t ()
+pushOperand x = modifying' (#state % #stack) (x :)
 
-pushAddr :: Expr EAddr -> EVM t ()
-pushAddr (LitAddr x) = modifying' (#state % #stack) (Lit (into x) :)
-pushAddr x@(SymAddr _) = modifying' (#state % #stack) (WAddr x :)
+exprStackOp1 :: (?op :: Word8, VMOps t) => Word64 -> (Expr EWord -> Expr EWord) -> EVM t ()
+exprStackOp1 cost f = stackOp1 cost (fromExprWord . f . asExprWord)
+
+push :: VMOps t => W256 -> EVM t ()
+push = pushOperand . literalWord
+
+pushSym :: VMOps t => Expr EWord -> EVM t ()
+pushSym = pushOperand . fromExprWord
+
+pushAddr :: VMOps t => Expr EAddr -> EVM t ()
+pushAddr (LitAddr x) = push (into x)
+pushAddr x@(SymAddr _) = pushSym (WAddr x)
 pushAddr (GVar _) = internalError "Unexpected GVar"
 
 stackOp1
   :: (?op :: Word8, VMOps t)
   => Word64
-  -> (Expr EWord -> Expr EWord)
+  -> (Operand t -> Operand t)
   -> EVM t ()
 stackOp1 cost f =
   use (#state % #stack) >>= \case
     x:xs ->
       burn cost $ do
         next
-        let !y = HashCons.hashConsExpr (f x)
+        let !y = finishWord (f x)
         assign' (#state % #stack) $ y : xs
     _ ->
       underrun
@@ -3672,34 +3698,34 @@ stackOp1 cost f =
 stackOp2
   :: (?op :: Word8, VMOps t)
   => Word64
-  -> (Expr EWord -> Expr EWord -> Expr EWord)
+  -> (Operand t -> Operand t -> Operand t)
   -> EVM t ()
 stackOp2 cost f =
   use (#state % #stack) >>= \case
     x:y:xs ->
       burn cost $ do
         next
-        assign' (#state % #stack) $ HashCons.hashConsExpr (f x y) : xs
+        assign' (#state % #stack) $ finishWord (f x y) : xs
     _ ->
       underrun
 
 stackOp3
   :: (?op :: Word8, VMOps t)
   => Word64
-  -> (Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord)
+  -> (Operand t -> Operand t -> Operand t -> Operand t)
   -> EVM t ()
 stackOp3 cost f =
   use (#state % #stack) >>= \case
     x:y:z:xs ->
       burn cost $ do
       next
-      assign' (#state % #stack) $ HashCons.hashConsExpr (f x y z) : xs
+      assign' (#state % #stack) $ finishWord (f x y z) : xs
     _ ->
       underrun
 
 -- * Bytecode data functions
 
-checkJump :: VMOps t => Int -> [Expr EWord] -> EVM t ()
+checkJump :: VMOps t => Int -> [Operand t] -> EVM t ()
 checkJump x xs = noJumpIntoInitData x $ do
   vm <- get
   case isValidJumpDest vm x of
@@ -4113,7 +4139,7 @@ instance VMOps Concrete where
       else
         vmError (OutOfGas available n)
 
-  burnExp (forceLit -> exponent) continue = do
+  burnExp exponent continue = do
     FeeSchedule {..} <- gets (.block.schedule)
     let cost = if exponent == 0
           then g_exp
@@ -4252,7 +4278,7 @@ symbolify vm =
      }
 
 symbolifyFrameState :: FrameState Concrete -> FrameState Symbolic
-symbolifyFrameState state = state { gas = () }
+symbolifyFrameState state = state { gas = (), stack = map Lit state.stack }
 
 symbolifyFrame :: Frame Concrete -> Frame Symbolic
 symbolifyFrame frame = frame { state = symbolifyFrameState frame.state }

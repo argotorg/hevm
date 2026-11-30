@@ -314,7 +314,7 @@ compareStates' pre c prevOp vc vs
   | vc.state.codeContract /= vs.state.codeContract = pure $ Left $ "code address differs: " <> show (vc.state.codeContract, vs.state.codeContract)
   | length vc.state.stack /= length vs.state.stack = pure $ Left $ "stack heights differ: " <> show (length vc.state.stack, length vs.state.stack)
   | otherwise = do
-      let words' = zip3 [0 :: Int ..] vc.state.stack (map (concretize c c.inputs . pre) vs.state.stack)
+      let words' = zip3 [0 :: Int ..] (map Lit vc.state.stack) (map (concretize c c.inputs . pre) vs.state.stack)
           badWords = [ (i, a, b) | (i, a@(Lit _), b@(Lit _)) <- words', a /= b ]
           nWords = length [ () | (_, Lit _, Lit _) <- words' ]
       mem <- if maybe True (`elem` memWriters) prevOp then compareMemory pre c vc vs else pure (Right 0)
