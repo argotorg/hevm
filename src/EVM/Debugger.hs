@@ -338,7 +338,7 @@ resolve fetcher queried s = case s.vm.result of
       case ctx of
         PleaseRunAll [v] k -> do
           Progress.emit "debug-branch-decided" $ where_ s <> ["value" .= exprText v, "hidden" .= hidden]
-          vm' <- liftIO $ stToIO $ execStateT (k v) s.vm { result = Nothing, exploreDepth = s.vm.exploreDepth + 1 }
+          vm' <- liftIO $ stToIO $ execStateT (k v) (enterBranch s.vm)
           resolve fetcher True s' { vm = vm', taken = (s.curStep, exprText v) : s.taken }
         _ -> do
           Progress.emit "debug-branch-offered" $ where_ s <> ["options" .= branchOptionCount ctx, "hidden" .= hidden]
@@ -362,7 +362,7 @@ choose fetcher arg s = case s.pending of
     case picked of
       Nothing -> pure s { note = "Invalid choice '" <> arg <> "'. " <> branchHint ctx }
       Just (m, desc) -> do
-        vm' <- liftIO $ stToIO $ execStateT m s.vm { result = Nothing, exploreDepth = s.vm.exploreDepth + 1 }
+        vm' <- liftIO $ stToIO $ execStateT m (enterBranch s.vm)
         let what = maybe "" (\c -> " for condition " <> clip 200 (exprText c)) cond
         Progress.emit "debug-branch-taken" $ where_ s <> ["choice" .= desc]
         s' <- resolve fetcher True $ addStats (\st -> st { branchesTaken = st.branchesTaken + 1 })

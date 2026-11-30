@@ -44,6 +44,7 @@ import Data.DoubleWord
 import Data.DoubleWord.TH
 import Data.Foldable (Foldable(..))
 import Data.Map (Map)
+import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Sequence (Seq)
@@ -795,29 +796,53 @@ data VM (t :: VMType) = VM
   , tx             :: TxState
   , logs           :: [Expr Log]
   , traces         :: Zipper.TreePos Zipper.Empty Trace
-  , pathsVisited   :: PathsVisited
   , burned         :: !(Gas t)
-  , iterations     :: Map CodeLocation (Int, [Expr EWord])
-  -- ^ how many times we've visited a loc, and what the contents of the stack were when we were there last
+  , exploration    :: ExplorationState
   , constraints    :: [Prop]
-  , simpConstraints :: ([Prop], [Prop])
-  -- ^ earlier constraints, and them simplified, so a branch only simplifies what was added since
   , config         :: RuntimeConfig
   , forks          :: Seq ForkState
   , currentFork    :: Int
   , srcLookup      :: Maybe SrcLookup
   , labels         :: Map Addr Text
   , osEnv          :: Map String String
-  , freshVar       :: Int
-  -- ^ used to generate fresh symbolic variable names for overapproximations
-  --   during symbolic execution. See e.g. OpStaticcall
-  , exploreDepth   :: Int
   , keccakPreImgs  :: Set (ByteString, W256)
-  , mergeState     :: MergeState
   , expectedRevert :: Maybe ExpectedRevert
   -- ^ Active expectRevert/expectPartialRevert expectation, if any.
   }
   deriving (Generic)
+
+-- | Bookkeeping for exploring symbolic paths. Ordinary concrete steps share
+-- this record as they update the running frame and gas counters.
+data ExplorationState = ExplorationState
+  { pathsVisited   :: PathsVisited
+  , iterations     :: Map CodeLocation (Int, [Expr EWord])
+  -- ^ how many times we've visited a loc, and what the contents of the stack were when we were there last
+  , simpConstraints :: ([Prop], [Prop])
+  -- ^ earlier constraints, and them simplified, so a branch only simplifies what was added since
+  , freshVar       :: Int
+  -- ^ used to generate fresh symbolic variable names for overapproximations
+  --   during symbolic execution. See e.g. OpStaticcall
+  , exploreDepth   :: Int
+  , mergeState     :: MergeState
+  }
+  deriving (Generic, Show)
+
+emptyExploration :: ExplorationState
+emptyExploration = ExplorationState
+  { pathsVisited = Map.empty
+  , iterations = Map.empty
+  , simpConstraints = ([], [])
+  , freshVar = 0
+  , exploreDepth = 0
+  , mergeState = defaultMergeState
+  }
+
+-- | Resume a suspended symbolic VM on one of its successor paths.
+enterBranch :: VM Symbolic -> VM Symbolic
+enterBranch vm = vm
+  { result = Nothing
+  , exploration = vm.exploration { exploreDepth = vm.exploration.exploreDepth + 1 }
+  }
 
 data ForkState = ForkState
   { env :: Env
@@ -1814,6 +1839,7 @@ forceLit x = internalError $ "concrete vm, shouldn't ever happen: " <> show x
 
 
 makeFieldLabelsNoPrefix ''VM
+makeFieldLabelsNoPrefix ''ExplorationState
 makeFieldLabelsNoPrefix ''FrameState
 makeFieldLabelsNoPrefix ''TxState
 makeFieldLabelsNoPrefix ''SubState

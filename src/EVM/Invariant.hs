@@ -249,9 +249,9 @@ startCallWithValue target caller gas value transfer entry (cd, props) = do
   resetState
   clearTStorages
   -- loop bounds count visits within one transaction
-  assign #iterations mempty
-  assign #pathsVisited mempty
-  assign #exploreDepth 0
+  assign (#exploration % #iterations) mempty
+  assign (#exploration % #pathsVisited) mempty
+  assign (#exploration % #exploreDepth) 0
   assign (#tx % #subState) (SubState mempty mempty mempty mempty mempty mempty)
   assign (#tx % #isCreate) False
   execState (loadContract target) <$> get >>= put
@@ -276,8 +276,8 @@ endState vm = vm
   & set (#state % #stack) []
   & set (#state % #returndata) mempty
   & set #traces (Zipper.fromForest [])
-  & set #iterations mempty
-  & set #pathsVisited mempty
+  & set (#exploration % #iterations) mempty
+  & set (#exploration % #pathsVisited) mempty
   & set #logs []
 
 -- | Merges the end states of paths that differ only in their path conditions,
@@ -287,7 +287,7 @@ mergeStates vms = map (merge . snd) $ sortOn fst $ Map.elems $
   Map.fromListWith (\(_, new) (i, old) -> (i, old <> new)) [(sameAs vm, (i, [vm])) | (i, vm) <- zip [0 :: Int ..] vms]
   where
     sameAs vm = (accountsOf vm, vm.block.timestamp, vm.block.number, vm.env.callWorld,
-                 vm.env.callCounts, vm.env.freshAddresses, vm.freshVar)
+                 vm.env.callCounts, vm.env.freshAddresses, vm.exploration.freshVar)
     merge [vm] = vm
     merge group@(vm:_) =
       let conds = map (Set.fromList . (.constraints)) group

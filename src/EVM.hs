@@ -199,9 +199,8 @@ makeVm o = do
       }
     , env = env
     , burned = initialGas
+    , exploration = emptyExploration
     , constraints = snd o.calldata
-    , simpConstraints = ([], [])
-    , iterations = mempty
     , config = RuntimeConfig
       { allowFFI = o.allowFFI
       , baseState = o.baseState
@@ -212,11 +211,7 @@ makeVm o = do
     , srcLookup = Nothing
     , labels = mempty
     , osEnv = mempty
-    , freshVar = 0
-    , exploreDepth = 0
     , keccakPreImgs = fromList []
-    , pathsVisited = mempty
-    , mergeState = defaultMergeState
     , expectedRevert = Nothing
     }
     where
@@ -391,7 +386,7 @@ substVM atom val =
 -- substituted into the state, so memory stays concrete for the rest of the path.
 splitMergedMemArg :: forall (t :: VMType). Typeable t => Config -> VM t -> Maybe (EVM t ())
 splitMergedMemArg conf vm = case eqT @t @Symbolic of
-  Just Refl | not vm.mergeState.msActive, vm.state.pc < opslen vm.state.code ->
+  Just Refl | not vm.exploration.mergeState.msActive, vm.state.pc < opslen vm.state.code ->
     -- with fewer items than the op takes, it underruns the stack: forking first would only
     -- delay that, and a fork on an argument it never reads splits the path for nothing
     let (arity, args) = memArgs (getOp (getOpW8 vm.state))
@@ -1001,7 +996,7 @@ exec1 conf = do
                             jumpSym False = assign' (#state % #stack) xs >> next
                             jumpSym _    = checkJump jumpTarget xs
                         -- Check if we're already in merge mode (speculative execution)
-                        ms <- use #mergeState
+                        ms <- use (#exploration % #mergeState)
                         if ms.msActive then
                           -- Inside speculation: follow a nested branch the side's
                           -- assumption decides, bail out on any other
@@ -1010,7 +1005,7 @@ exec1 conf = do
                             Nothing -> assign #result $ Just $ VMFailure BadJumpDestination
                         else do
                           loc <- codeloc
-                          seen <- use (#iterations % at loc)
+                          seen <- use (#exploration % #iterations % at loc)
                           let returnAddrs = filter $ \case
                                 Lit w -> w <= unsafeInto (maxBound :: Int) && isValidJumpDest vm (unsafeInto w)
                                 _ -> False
@@ -1019,7 +1014,7 @@ exec1 conf = do
                               inLoop = maybe False (\(_, old) -> returnAddrs old == returnAddrs vm.state.stack) seen
                           merged <- if inLoop then pure False
                             else Merge.tryMergeForwardJump conf (exec1 conf) (isValidJumpDest vm) vm.state.pc jumpTarget cond xs
-                          when merged $ assign (#iterations % at loc) (Just (maybe 1 ((+ 1) . fst) seen, vm.state.stack))
+                          when merged $ assign (#exploration % #iterations % at loc) (Just (maybe 1 ((+ 1) . fst) seen, vm.state.stack))
                           unless merged $ branchBounded conf cond jumpSym
                 in case eqT @t @Symbolic of
                      Just Refl -> symbolicMerge
@@ -1883,7 +1878,7 @@ onlyDeployed addrExpr fallback continue = do
     else case eqT @t @Symbolic of
       Just Refl -> do
         let deployedAddrs = map forceEAddrToEWord $ mapMaybe (codeMustExist vm) $ Map.keys vm.env.contracts
-        fork (?conf.maxDepth) vm.exploreDepth $ PleaseRunAll deployedAddrs runAllPaths
+        fork (?conf.maxDepth) vm.exploration.exploreDepth $ PleaseRunAll deployedAddrs runAllPaths
       _ -> internalError "Unknown address in Concrete mode"
   where
     codeMustExist :: (VM t) -> Expr EAddr -> Maybe (Expr EAddr)
@@ -1937,8 +1932,8 @@ freshBufFallback target value inOffset inSize outOffset outSize changesState xs 
   -- Reset caller if needed
   resetCaller <- use $ #state % #resetCaller
   when resetCaller $ assign (#state % #overrideCaller) Nothing
-  freshVar <- use #freshVar
-  assign #freshVar (freshVar + 1)
+  freshVar <- use (#exploration % #freshVar)
+  assign (#exploration % #freshVar) (freshVar + 1)
   let opName = pack $ show $ getOp ?op
   let freshVarExpr = Var (opName <> "-result-stack-fresh-" <> (pack . show) freshVar)
   modifying #constraints ((:) (PLEq freshVarExpr (Lit 1) ))
@@ -2011,8 +2006,8 @@ freshVarFallback xs _ = do
   resetCaller <- use $ #state % #resetCaller
   when resetCaller $ assign (#state % #overrideCaller) Nothing
   -- overapproximate by returning a symbolic value
-  freshVar <- use #freshVar
-  assign #freshVar (freshVar + 1)
+  freshVar <- use (#exploration % #freshVar)
+  assign (#exploration % #freshVar) (freshVar + 1)
   let opName = pack $ show $ getOp ?op
   let freshVarExpr = Var (opName <> "-result-stack-fresh-" <> (pack . show) freshVar)
   next >> assign' (#state % #stack) (fromExprWord freshVarExpr : xs)
@@ -2026,7 +2021,7 @@ branchBounded :: Config -> Expr EWord -> (Bool -> EVM Symbolic ()) -> EVM Symbol
 branchBounded conf cond continue = do
   pathconds <- use #constraints
   loc <- codeloc
-  seen <- use (#iterations % at loc)
+  seen <- use (#exploration % #iterations % at loc)
   case Expr.enumerateViaSmallSubterm conf.maxWidth pathconds cond of
     Just (_, [(v, _)]) -> branch conf.maxDepth (Lit v) continue
     Just (atoms, groups) | isJust seen ->
@@ -2049,7 +2044,7 @@ forkOnSubterm maxDepth atoms groups continue = do
   case feasible of
     [] -> finishAllFramesAndStop
     [c] -> runCase c
-    _ -> fork maxDepth vm.exploreDepth $ PleaseRunAll (map Lit [0 .. fromIntegral (length feasible) - 1]) $ \case
+    _ -> fork maxDepth vm.exploration.exploreDepth $ PleaseRunAll (map Lit [0 .. fromIntegral (length feasible) - 1]) $ \case
       Lit i -> runCase (feasible !! fromIntegral i)
       _ -> internalError "forkOnSubterm: unexpected case index"
 
@@ -2176,9 +2171,9 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
                     { state = vm1.state { stack = xs }
                     , context = newContext
                     , logs = vm1.logs
-                    , iterations = vm1.iterations
+                    , iterations = vm1.exploration.iterations
                     }
-  assign #iterations mempty
+  assign (#exploration % #iterations) mempty
   case maybeLitWordSimp abi of
     -- 4-byte function selector
     Nothing -> manySolutions (?conf).maxDepth (?conf).maxWidth abi 4 $ \case
@@ -2320,7 +2315,7 @@ cheatActions = Map.fromList
           [AbiString bytes] -> do
             forkId <- length <$> gets (.forks)
             let urlOrAlias = Char8.unpack bytes
-            modify' $ \vm -> vm { forks = vm.forks Seq.|> ForkState vm.env vm.block vm.pathsVisited urlOrAlias }
+            modify' $ \vm -> vm { forks = vm.forks Seq.|> ForkState vm.env vm.block vm.exploration.pathsVisited urlOrAlias }
             frameReturn $ AbiUInt 256 (fromIntegral forkId)
           _ -> vmError (BadCheatCode "createFork(string) string provided may be incorrect?" sig)
         _ -> vmError (BadCheatCode "createFork(string) parameter decoding failed" sig)
@@ -2347,7 +2342,7 @@ cheatActions = Map.fromList
                       { env = newEnv
                       , block = forkState.block
                       , forks = Seq.adjust' (\state -> (state :: ForkState)
-                          { env = vm.env, block = vm.block, pathsVisited = vm.pathsVisited }
+                          { env = vm.env, block = vm.block, pathsVisited = vm.exploration.pathsVisited }
                         ) vm.currentFork  vm.forks
                       , currentFork = forkId'
                       }
@@ -2948,9 +2943,9 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
             { state = vm1.state { stack = xs }
             , context = newContext
             , logs = vm1.logs
-            , iterations = vm1.iterations
+            , iterations = vm1.exploration.iterations
             }
-          assign #iterations mempty
+          assign (#exploration % #iterations) mempty
 
           let clearInitCode = \case
                 (InitCode _ _) -> InitCode mempty mempty
@@ -3097,9 +3092,9 @@ create' self this xSize xGas xValue xs newAddr initCode = do
               { context = newContext
               , state   = vm1.state { stack = xs }
               , logs    = vm1.logs
-              , iterations = vm1.iterations
+              , iterations = vm1.exploration.iterations
               }
-            assign #iterations mempty
+            assign (#exploration % #iterations) mempty
 
             state :: FrameState t <- lift blankState
             assign #state $ state
@@ -3325,7 +3320,7 @@ finishFrameNoExpectation how = do
       assign #frames remainingFrames
       -- Install the state of the frame to which we shall return.
       assign #state nextFrame.state
-      assign #iterations nextFrame.iterations
+      assign (#exploration % #iterations) nextFrame.iterations
 
       -- Now dispatch on whether we were creating or calling,
       -- and whether we shall return, revert, or internalError(six cases).
@@ -4082,18 +4077,18 @@ instance VMOps Symbolic where
     loc <- codeloc
     pathconds <- use #constraints
     vm <- get
-    query $ PleaseAskSMT cond (pathconds <> Preimages.recordedProps vm.keccakPreImgs) (runBothPaths loc vm.exploreDepth)
+    query $ PleaseAskSMT cond (pathconds <> Preimages.recordedProps vm.keccakPreImgs) (runBothPaths loc vm.exploration.exploreDepth)
     where
       runBothPaths loc _ (Case v) = do
         assign #result Nothing
         let condSimp = Expr.simplify cond
         pushTo #constraints $ if v then Expr.simplifyProp (Lit 0 ./= condSimp)
                                    else Expr.simplifyProp (Lit 0 .== condSimp)
-        (iteration, _) <- use (#iterations % at loc % non (0,[]))
+        (iteration, _) <- use (#exploration % #iterations % at loc % non (0,[]))
         stack <- use (#state % #stack)
-        assign (#pathsVisited % at (loc, iteration)) (Just v)
+        assign (#exploration % #pathsVisited % at (loc, iteration)) (Just v)
         let !visits = iteration + 1
-        assign (#iterations % at loc) (Just (visits, stack))
+        assign (#exploration % #iterations % at loc) (Just (visits, stack))
         continue v
       -- ends like a failed vm.assume: the leaf is skipped without a solver query
       runBothPaths _ _ Infeasible = do
@@ -4123,7 +4118,7 @@ instance VMOps Symbolic where
                 assign #result Nothing
                 pushTo #constraints $ Expr.simplifyProp (masked .== (Lit val))
                 continue $ Just val
-              _ -> fork maxDepth vm.exploreDepth $ PleaseRunAll (map Lit concVals) runAllPaths
+              _ -> fork maxDepth vm.exploration.exploreDepth $ PleaseRunAll (map Lit concVals) runAllPaths
           Nothing -> do
             assign #result Nothing
             continue Nothing
