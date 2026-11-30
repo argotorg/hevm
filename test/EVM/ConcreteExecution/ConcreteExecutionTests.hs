@@ -6,6 +6,7 @@ module EVM.ConcreteExecution.ConcreteExecutionTests (tests) where
 import Control.Monad (forM_)
 import Control.Monad.ST (stToIO)
 import Control.Monad.State.Strict (execStateT, liftIO)
+import Data.Bits (bit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Functor ((<&>))
@@ -19,6 +20,7 @@ import Witch (into)
 
 import EVM.ABI
 import EVM.Assembler (assemble)
+import EVM.Concrete qualified as Concrete
 import EVM.ConsoleLog (formatConsoleLog)
 import EVM.Effects qualified as Effects
 import EVM.Exec (vmForEthrunCreation)
@@ -78,6 +80,12 @@ tests = testGroup "Concrete execution tests"
           replacement = AbiBytes 32 (BS.pack [32..63])
       res <- executeSingleCall unalignedMemoryExample "C" "overwrite" [original, replacement]
       expectValue (AbiTuple (V.fromList [replacement, original])) res
+  , testCase "byte-index-counts-from-the-most-significant-byte" $ do
+      let input = word (BS.pack [1..32])
+          bytesAt = map (`Concrete.byteAt` input)
+      assertEqual "all four limbs" [1..32] (bytesAt [0..31])
+      assertEqual "out-of-range indexes" (replicate 5 0)
+        (bytesAt [32, bit 64, bit 128, bit 192, maxBound])
   , testCase "cheat-assume-satisfied" $ expectValue (AbiUInt 8 42) =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 42]
   , testCase "cheat-assume-failing" $ expectError AssumeCheatFailed =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 5]
   , testCase "console-log-does-not-revert" $ do
