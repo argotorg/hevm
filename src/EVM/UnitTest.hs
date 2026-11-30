@@ -671,9 +671,9 @@ abiCall params args =
 makeTxCall :: VMOps t => TestVMParams -> (Expr Buf, [Prop]) -> EVM t ()
 makeTxCall params (cd, cdProps) = do
   resetState
-  assign #iterations mempty
-  assign #pathsVisited mempty
-  assign #exploreDepth 0
+  assign (#exploration % #iterations) mempty
+  assign (#exploration % #pathsVisited) mempty
+  assign (#exploration % #exploreDepth) 0
   assign (#tx % #isCreate) False
   execState (loadContract params.address) <$> get >>= put
   assign (#state % #calldata) cd
@@ -837,7 +837,7 @@ invariantContext opts vm testContract sourceCache = runExceptT $ do
   conf <- lift readConfig
   when conf.debug $ liftIO $ putStrLn $ "Invariant targets: " <> either Text.unpack
     (unwords . map (\t -> show t.addr <> ":" <> Text.unpack (t.contractName <> "." <> callSig t.sig))) targets
-  let start = InvState { vm = vm & set #exploreDepth 0 & set #srcLookup (Just $ makeSrcLookup opts.dapp sourceCache), calls = [] }
+  let start = InvState { vm = vm & set (#exploration % #exploreDepth) 0 & set #srcLookup (Just $ makeSrcLookup opts.dapp sourceCache), calls = [] }
   levels <- liftIO $ newIORef [[start]]
   visited <- liftIO $ newIORef (Set.singleton (stateKey start.vm))
   partials <- liftIO $ newIORef []
