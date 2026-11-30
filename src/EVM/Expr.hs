@@ -225,31 +225,53 @@ normArgs sym conc l r = if l <= r then doOp l r else doOp r l
   where
     doOp = op2 sym conc
 
+instance StackWord (Expr EWord) where
+  asExprWord = id
+  fromExprWord = id
+  literalWord = Lit
+  finishWord = HC.hashConsExpr
+  unaryWord = op1
+  binaryWord = op2
+  commutativeWord = normArgs
+  ternaryWord = op3
+
+instance StackWord W256 where
+  asExprWord = Lit
+  fromExprWord (Lit x) = x
+  fromExprWord x = fromMaybe (forceLit x) (maybeLitWordSimp x)
+  literalWord = id
+  finishWord = id
+  unaryWord _ f = f
+  binaryWord _ f = f
+  commutativeWord _ f = f
+  ternaryWord _ f = f
+
 -- Integers
 
-add :: Expr EWord -> Expr EWord -> Expr EWord
-add = normArgs Add (+)
+add :: StackWord w => w -> w -> w
+add = commutativeWord Add (+)
 
-sub :: Expr EWord -> Expr EWord -> Expr EWord
-sub = op2 Sub (-)
+sub :: StackWord w => w -> w -> w
+sub = binaryWord Sub (-)
 
-mul :: Expr EWord -> Expr EWord -> Expr EWord
-mul = normArgs Mul (*)
+mul :: StackWord w => w -> w -> w
+mul = commutativeWord Mul (*)
 
-div :: Expr EWord -> Expr EWord -> Expr EWord
-div = op2 Div (\x y -> if y == 0 then 0 else Prelude.div x y)
+div :: StackWord w => w -> w -> w
+div = binaryWord Div (\x y -> if y == 0 then 0 else Prelude.div x y)
 
-sdiv :: Expr EWord -> Expr EWord -> Expr EWord
-sdiv = op2 SDiv (\x y -> let sx, sy :: Int256
-                             sx = fromIntegral x
-                             sy = fromIntegral y
-                         in if y == 0 then 0 else fromIntegral (sx `quot` sy))
+sdiv :: StackWord w => w -> w -> w
+sdiv = binaryWord SDiv (\x y ->
+  let sx, sy :: Int256
+      sx = fromIntegral x
+      sy = fromIntegral y
+  in if y == 0 then 0 else fromIntegral (sx `quot` sy))
 
-mod :: Expr EWord -> Expr EWord -> Expr EWord
-mod = op2 Mod (\x y -> if y == 0 then 0 else x `Prelude.mod` y)
+mod :: StackWord w => w -> w -> w
+mod = binaryWord Mod (\x y -> if y == 0 then 0 else x `Prelude.mod` y)
 
-smod :: Expr EWord -> Expr EWord -> Expr EWord
-smod = op2 SMod (\x y ->
+smod :: StackWord w => w -> w -> w
+smod = binaryWord SMod (\x y ->
   let sx, sy :: Int256
       sx = fromIntegral x
       sy = fromIntegral y
@@ -257,21 +279,21 @@ smod = op2 SMod (\x y ->
      then 0
      else fromIntegral (sx `rem` sy))
 
-addmod :: Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord
-addmod = op3 AddMod (\x y z ->
+addmod :: StackWord w => w -> w -> w -> w
+addmod = ternaryWord AddMod (\x y z ->
   if z == 0 then 0
   else fromIntegral $ (into @Integer x + into y) `Prelude.mod` into z)
 
-mulmod :: Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord
-mulmod = op3 MulMod (\x y z ->
+mulmod :: StackWord w => w -> w -> w -> w
+mulmod = ternaryWord MulMod (\x y z ->
   if z == 0 then 0
   else fromIntegral $ (into @Integer x * into y) `Prelude.mod` into z)
 
-exp :: Expr EWord -> Expr EWord -> Expr EWord
-exp = op2 Exp (^)
+exp :: StackWord w => w -> w -> w
+exp = binaryWord Exp (^)
 
-sex :: Expr EWord -> Expr EWord -> Expr EWord
-sex = op2 SEx (\bytes x ->
+sex :: StackWord w => w -> w -> w
+sex = binaryWord SEx (\bytes x ->
   if bytes >= 32 then x
   else let n = unsafeInto bytes * 8 + 7 in
     if testBit x n
@@ -280,11 +302,11 @@ sex = op2 SEx (\bytes x ->
 
 -- Booleans
 
-lt :: Expr EWord -> Expr EWord -> Expr EWord
-lt = op2 LT (\x y -> if x < y then 1 else 0)
+lt :: StackWord w => w -> w -> w
+lt = binaryWord LT (\x y -> if x < y then 1 else 0)
 
-gt :: Expr EWord -> Expr EWord -> Expr EWord
-gt = op2 GT (\x y -> if x > y then 1 else 0)
+gt :: StackWord w => w -> w -> w
+gt = binaryWord GT (\x y -> if x > y then 1 else 0)
 
 leq :: Expr EWord -> Expr EWord -> Expr EWord
 leq = op2 LEq (\x y -> if x <= y then 1 else 0)
@@ -292,45 +314,45 @@ leq = op2 LEq (\x y -> if x <= y then 1 else 0)
 geq :: Expr EWord -> Expr EWord -> Expr EWord
 geq = op2 GEq (\x y -> if x >= y then 1 else 0)
 
-slt :: Expr EWord -> Expr EWord -> Expr EWord
-slt = op2 SLT (\x y ->
+slt :: StackWord w => w -> w -> w
+slt = binaryWord SLT (\x y ->
   let sx, sy :: Int256
       sx = fromIntegral x
       sy = fromIntegral y
   in if sx < sy then 1 else 0)
 
-sgt :: Expr EWord -> Expr EWord -> Expr EWord
-sgt = op2 SGT (\x y ->
+sgt :: StackWord w => w -> w -> w
+sgt = binaryWord SGT (\x y ->
   let sx, sy :: Int256
       sx = fromIntegral x
       sy = fromIntegral y
   in if sx > sy then 1 else 0)
 
-eq :: Expr EWord -> Expr EWord -> Expr EWord
-eq = normArgs Eq (\x y -> if x == y then 1 else 0)
+eq :: StackWord w => w -> w -> w
+eq = commutativeWord Eq (\x y -> if x == y then 1 else 0)
 
-iszero :: Expr EWord -> Expr EWord
-iszero = op1 IsZero (\x -> if x == 0 then 1 else 0)
+iszero :: StackWord w => w -> w
+iszero = unaryWord IsZero (\x -> if x == 0 then 1 else 0)
 
 -- Bits
 
-and :: Expr EWord -> Expr EWord -> Expr EWord
-and = normArgs And (.&.)
+and :: StackWord w => w -> w -> w
+and = commutativeWord And (.&.)
 
-or :: Expr EWord -> Expr EWord -> Expr EWord
-or = normArgs Or (.|.)
+or :: StackWord w => w -> w -> w
+or = commutativeWord Or (.|.)
 
-xor :: Expr EWord -> Expr EWord -> Expr EWord
-xor = normArgs Xor Data.Bits.xor
+xor :: StackWord w => w -> w -> w
+xor = commutativeWord Xor Data.Bits.xor
 
-not :: Expr EWord -> Expr EWord
-not = op1 Not complement
+not :: StackWord w => w -> w
+not = unaryWord Not complement
 
-shl :: Expr EWord -> Expr EWord -> Expr EWord
-shl = op2 SHL (\x y -> if x >= 256 then 0 else shiftL y (fromIntegral x))
+shl :: StackWord w => w -> w -> w
+shl = binaryWord SHL (\x y -> if x >= 256 then 0 else shiftL y (fromIntegral x))
 
-shr :: Expr EWord -> Expr EWord -> Expr EWord
-shr = op2
+shr :: StackWord w => w -> w -> w
+shr = binaryWord
   (\x y -> case (x, y) of
              -- simplify function selector checks
              (Lit 0xe0, ReadWord (Lit idx) buf)
@@ -343,8 +365,8 @@ shr = op2
              _ -> SHR x y)
   (\x y -> if x > 256 then 0 else shiftR y (fromIntegral x))
 
-sar :: Expr EWord -> Expr EWord -> Expr EWord
-sar = op2 SAR (\x y ->
+sar :: StackWord w => w -> w -> w
+sar = binaryWord SAR (\x y ->
   let msb = testBit y 255
       asSigned = fromIntegral y :: Int256
   in if x >= 255 then
@@ -352,8 +374,8 @@ sar = op2 SAR (\x y ->
      else
        fromIntegral $ shiftR asSigned (fromIntegral x))
 
-clz :: Expr EWord -> Expr EWord
-clz = op1 CLZ (\x -> if x == 0 then 256 else fromIntegral $ countLeadingZeros x)
+clz :: StackWord w => w -> w
+clz = unaryWord CLZ (\x -> if x == 0 then 256 else fromIntegral $ countLeadingZeros x)
 
 -- | Extract a field through masks, ORs and constant left shifts.
 packedField :: W256 -> Int -> Expr EWord -> Maybe (Expr EWord)
