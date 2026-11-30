@@ -639,13 +639,19 @@ exec1 conf = do
           limitStack 1 . burn g_base $
             next >> pushSym vm.state.callEnv.callvalue
 
-        OpCalldataload -> {-# SCC "OpCalldataload" #-} exprStackOp1 g_verylow $
-        -- Reading past call data length should always return 0, but `Expr.readWord` wraps
-        -- around: a word read from within 31 bytes of 2^256 would see the start of calldata
-          \ind -> case (ind, vm.state.callEnv.calldata) of
-            (Lit i, ConcreteBuf bs) | i > (fromIntegral $ BS.length bs) -> Lit 0
-            _ | Just u <- Expr.upperBound ind, u <= maxBound - 31 -> Expr.readWord ind vm.state.callEnv.calldata
-            _ -> Expr.mul (Expr.lt ind (Lit (maxBound - 30))) (Expr.readWord ind vm.state.callEnv.calldata)
+        OpCalldataload -> {-# SCC "OpCalldataload" #-}
+          case (eqT @t @Concrete, vm.state.callEnv.calldata) of
+            (Just Refl, ConcreteBuf bs) -> stackOp1 g_verylow $ \offset ->
+              case toWord64 offset of
+                Just start | start < fromIntegral (BS.length bs) ->
+                  word $ padRight 32 $ BS.take 32 $ BS.drop (fromIntegral start) bs
+                _ -> 0
+            (_, calldata) -> exprStackOp1 g_verylow $ \ind ->
+              -- Expr.readWord wraps near 2^256. Calldata reads past the end return zero.
+              case (ind, calldata) of
+                (Lit i, ConcreteBuf bs) | i > fromIntegral (BS.length bs) -> Lit 0
+                _ | Just u <- Expr.upperBound ind, u <= maxBound - 31 -> Expr.readWord ind calldata
+                _ -> Expr.mul (Expr.lt ind (Lit (maxBound - 30))) (Expr.readWord ind calldata)
 
         OpCalldatasize -> {-# SCC "OpCalldatasize" #-}
           limitStack 1 . burn g_base $
@@ -964,6 +970,8 @@ exec1 conf = do
 
         OpJump -> {-# SCC "OpJump" #-}
           case stk of
+            target:xs | Just Refl <- eqT @t @Concrete ->
+              burn g_mid $ concreteJump target xs
             Args1 x xs ->
               burn g_mid $ withJumpTargetInRange conf x (vmError BadJumpDestination) $
                 forceConcreteLimitSz x 2 "JUMP: symbolic jumpdest" $ \x' ->
@@ -974,6 +982,11 @@ exec1 conf = do
 
         OpJumpi -> {-# SCC "OpJumpi" #-}
           case stk of
+            target:condition:xs | Just Refl <- eqT @t @Concrete ->
+              burn g_high $
+                if condition == 0
+                then assign' (#state % #stack) xs >> next
+                else concreteJump target xs
             Args2 x cond xs -> withJumpTargetInRange conf x
               (burn g_high $ branch conf.maxDepth cond $ \case
                 False -> assign' (#state % #stack) xs >> next
@@ -3679,6 +3692,11 @@ stackOp3 cost f =
       underrun
 
 -- * Bytecode data functions
+
+concreteJump :: W256 -> [W256] -> EVM Concrete ()
+concreteJump target xs = case toWord64 target of
+  Just n | n <= fromIntegral (maxBound :: Int) -> checkJump (fromIntegral n) xs
+  _ -> vmError BadJumpDestination
 
 checkJump :: VMOps t => Int -> [Operand t] -> EVM t ()
 checkJump x xs = noJumpIntoInitData x $ do
