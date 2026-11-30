@@ -966,6 +966,8 @@ exec1 conf = do
 
         OpJump -> {-# SCC "OpJump" #-}
           case stk of
+            target:xs | Just Refl <- eqT @t @Concrete ->
+              burn g_mid $ concreteJump target xs
             AsExpr x:xs ->
               burn g_mid $ withJumpTargetInRange conf x (vmError BadJumpDestination) $
                 forceConcreteLimitSz x 2 "JUMP: symbolic jumpdest" $ \x' ->
@@ -976,6 +978,11 @@ exec1 conf = do
 
         OpJumpi -> {-# SCC "OpJumpi" #-}
           case stk of
+            target:condition:xs | Just Refl <- eqT @t @Concrete ->
+              burn g_high $
+                if condition == 0
+                then assign' (#state % #stack) xs >> next
+                else concreteJump target xs
             AsExpr x:AsExpr cond:xs -> withJumpTargetInRange conf x
               (burn g_high $ branch conf.maxDepth cond $ \case
                 False -> assign' (#state % #stack) xs >> next
@@ -3677,6 +3684,11 @@ stackOp3 cost f =
       underrun
 
 -- * Bytecode data functions
+
+concreteJump :: W256 -> [W256] -> EVM Concrete ()
+concreteJump target xs = case toWord64 target of
+  Just n | n <= fromIntegral (maxBound :: Int) -> checkJump (fromIntegral n) xs
+  _ -> vmError BadJumpDestination
 
 checkJump :: VMOps t => Int -> [Operand t] -> EVM t ()
 checkJump x xs = noJumpIntoInitData x $ do
