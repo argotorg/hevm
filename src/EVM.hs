@@ -498,12 +498,19 @@ exec1 conf = do
 
         OpPush n' -> {-# SCC "OpPushN" #-} do
           let n = into n'
+              offset = vm.state.pc + 1
               !xs = case vm.state.code of
                 UnknownCode _ -> internalError "Cannot execute unknown code"
-                InitCode conc _ -> literalWord $ word $ padRight n $ BS.take n (BS.drop (1 + vm.state.pc) conc)
-                RuntimeCode (ConcreteRuntimeCode bs) -> literalWord $ word $ BS.take n $ BS.drop (1 + vm.state.pc) bs
+                InitCode conc _ -> literalWord $ word $ padRight n $ BS.take n (BS.drop offset conc)
+                RuntimeCode (ConcreteRuntimeCode bs)
+                  | n == 2, offset < BS.length bs - 1 ->
+                      let highByte = into (BS.index bs offset)
+                          lowByte = into (BS.index bs (offset + 1))
+                          immediate = highByte * 256 + lowByte
+                      in literalWord (W256 (Word256 (Word128 0 0) (Word128 0 immediate)))
+                  | otherwise -> literalWord $ word $ BS.take n $ BS.drop offset bs
                 RuntimeCode (SymbolicRuntimeCode ops) ->
-                  let bytes = V.take n $ V.drop (1 + vm.state.pc) ops
+                  let bytes = V.take n $ V.drop offset ops
                   in fromExprWord $ readWord (Lit 0) $ Expr.fromList $ padLeft' 32 bytes
           limitStack 1 $
             burn g_verylow $ do
