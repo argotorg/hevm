@@ -45,7 +45,7 @@ import Data.ByteString.Base16 qualified as BS16
 import Data.ByteString.Lazy (fromStrict)
 import Data.ByteString.Lazy qualified as LS
 import Data.ByteString.Char8 qualified as Char8
-import Data.DoubleWord (Int256, Word256)
+import Data.DoubleWord (Int256, Word128(..), Word256(..))
 import Data.Either (partitionEithers)
 import Data.Either.Extra (maybeToEither)
 import Data.Foldable (Foldable(..))
@@ -819,19 +819,11 @@ exec1 conf = do
 
         OpMload -> {-# SCC "OpMload" #-}
           case stk of
-            AsExpr x:xs ->
-              burn g_verylow $
-                accessMemoryWord x $ do
-                  next
-                  memory <- gets (.state.memory)
-                  w <- case (memory, x) of
-                    (ConcreteMemory mem, Lit offset)
-                      | Just bytes <- Memory.wordSlice mem offset ->
-                          Lit <$> lift (Memory.readWord bytes)
-                    _ -> Expr.readWord (Lit 0) <$> readMemory x (Lit 32)
-                  assign' (#state % #stack) (fromExprWord w : xs)
+            offset:xs -> burn g_verylow $ accessStackMemory offset 32 $ do
+              next
+              w <- loadMemoryWord offset
+              assign' (#state % #stack) (w : xs)
             _ -> underrun
-
 
         OpMcopy -> {-# SCC "OpMcopy" #-}
           case stk of
@@ -864,46 +856,18 @@ exec1 conf = do
 
         OpMstore -> {-# SCC "OpMstore" #-}
           case stk of
-            AsExpr x:AsExpr y:xs ->
-              burn g_verylow $
-                accessMemoryWord x $ do
-                  next
-                  gets (.state.memory) >>= \case
-                    ConcreteMemory mem -> do
-                      case y of
-                        Lit w | Lit offset <- x, Just bytes <- Memory.wordSlice mem offset ->
-                          lift (Memory.writeWord bytes w)
-                        Lit w ->
-                          copyBytesToMemory (ConcreteBuf (word256Bytes w)) (Lit 32) (Lit 0) x
-                        _ -> do
-                          -- copy out and move to symbolic memory
-                          buf <- freezeMemory mem
-                          assign (#state % #memory) (SymbolicMemory $ writeWord x y buf)
-                    SymbolicMemory mem ->
-                      assign (#state % #memory) (SymbolicMemory $ writeWord x y mem)
-                  assign' (#state % #stack) xs
+            offset:value:xs -> burn g_verylow $ accessStackMemory offset 32 $ do
+              next
+              assign' (#state % #stack) xs
+              storeMemoryWord offset value
             _ -> underrun
 
         OpMstore8 -> {-# SCC "OpMstore8" #-}
           case stk of
-            AsExpr x:AsExpr y:xs ->
-              burn g_verylow $
-                accessMemoryRange x (Lit 1) $ do
-                  let yByte = indexWord (Lit 31) y
-                  next
-                  gets (.state.memory) >>= \case
-                    ConcreteMemory mem -> do
-                      case yByte of
-                        LitByte byte ->
-                          copyBytesToMemory (ConcreteBuf (BS.pack [byte])) (Lit 1) (Lit 0) x
-                        _ -> do
-                          -- copy out and move to symbolic memory
-                          buf <- freezeMemory mem
-                          assign (#state % #memory) (SymbolicMemory $ writeByte x yByte buf)
-                    SymbolicMemory mem ->
-                      assign (#state % #memory) (SymbolicMemory $ writeByte x yByte mem)
-
-                  assign' (#state % #stack) xs
+            offset:value:xs -> burn g_verylow $ accessStackMemory offset 1 $ do
+              next
+              assign' (#state % #stack) xs
+              storeMemoryByte offset value
             _ -> underrun
 
         OpSload -> {-# SCC "OpSload" #-}
@@ -2028,7 +1992,7 @@ freshBufFallback target value inOffset inSize outOffset outSize changesState xs 
 -- of a fresh output is symbolic, and the SMT encoding can't copy a region of
 -- symbolic size, so each word is merged instead: bytes of a buffer past its
 -- length read as zero, so the output only needs masking where the old memory stays.
-writeCallOutput :: Expr Buf -> Expr EWord -> Expr EWord -> EVM t ()
+writeCallOutput :: VMOps t => Expr Buf -> Expr EWord -> Expr EWord -> EVM t ()
 writeCallOutput output outSize outOffset = case outSize of
   Lit n | n <= 1024 -> flip mapM_ (takeWhile (< n) [0, 32 ..]) $ \k -> do
     let size = Prelude.min 32 (n - k)
@@ -3482,15 +3446,7 @@ accessMemoryRange
   -> EVM t ()
   -> EVM t ()
 accessMemoryRange _ (Lit 0) continue = continue
-accessMemoryRange (Lit offs) (Lit sz) continue =
-  case (,) <$> toWord64 offs <*> toWord64 sz of
-    Nothing -> vmError IllegalOverflow
-    Just (offs64, sz64) ->
-      if offs64 + sz64 < sz64
-        then vmError IllegalOverflow
-        else if offs64 >= memoryAccessLimit || sz64 >= memoryAccessLimit
-             then vmError IllegalOverflow
-             else accessUnboundedMemoryRange offs64 sz64 continue
+accessMemoryRange (Lit offs) (Lit sz) continue = accessLiteralMemoryRange offs sz continue
 -- e.g. an address pushed by CREATE or CALLER is a WAddr, not a Lit
 accessMemoryRange offs sz continue
   | Just o <- lit offs, Just s <- lit sz = accessMemoryRange (Lit o) (Lit s) continue
@@ -3507,12 +3463,23 @@ accessMemoryRange offs sz continue = do
   modifying' (#state % #symMemorySize) (Just . grown . fromMaybe (Lit (into m0)))
   continue
 
+accessLiteralMemoryRange :: VMOps t => W256 -> W256 -> EVM t () -> EVM t ()
+accessLiteralMemoryRange offs sz continue =
+  case (,) <$> toWord64 offs <*> toWord64 sz of
+    Nothing -> vmError IllegalOverflow
+    Just (offs64, sz64) ->
+      if offs64 + sz64 < sz64
+        then vmError IllegalOverflow
+        else if offs64 >= memoryAccessLimit || sz64 >= memoryAccessLimit
+             then vmError IllegalOverflow
+             else accessUnboundedMemoryRange offs64 sz64 continue
+
 accessMemoryWord
   :: VMOps t => Expr EWord -> EVM t () -> EVM t ()
 accessMemoryWord x = accessMemoryRange x (Lit 32)
 
 copyBytesToMemory
-  :: Expr Buf -> Expr EWord -> Expr EWord -> Expr EWord -> EVM t ()
+  :: VMOps t => Expr Buf -> Expr EWord -> Expr EWord -> Expr EWord -> EVM t ()
 copyBytesToMemory bs size srcOffset memOffset
   -- source bytes past 2^256 read as zero, but CopySlice indices wrap around to the start of bs
   | Lit s <- srcOffset, Lit sz <- size, s /= 0, sz > 0 - s = do
@@ -3546,13 +3513,12 @@ copyBytesToMemory bs size srcOffset memOffset
               _ -> do
                 -- copy out and move to symbolic memory
                 buf <- freezeMemory mem
-                assign (#state % #memory) $
-                  SymbolicMemory $ copySlice off memOffset size bs buf
+                setMemoryExpression (copySlice off memOffset size bs buf)
           SymbolicMemory mem ->
             assign (#state % #memory) $ SymbolicMemory $ copySlice off memOffset size bs mem
 
 copyCallBytesToMemory
-  :: Expr Buf -> Expr EWord -> Expr EWord -> EVM t ()
+  :: VMOps t => Expr Buf -> Expr EWord -> Expr EWord -> EVM t ()
 copyCallBytesToMemory bs size yOffset =
   copyBytesToMemory bs (Expr.min size (bufLength bs)) (Lit 0) yOffset
 
@@ -3987,26 +3953,45 @@ log2 x = finiteBitSize x - 1 - countLeadingZeros x
 
 writeMemory :: MutableMemory -> Int -> ByteString -> EVM t ()
 writeMemory memory offset buf = do
-  memory' <- expandMemory (offset + BS.length buf)
+  memory' <- expandMemory memory (offset + BS.length buf)
   -- Memory snapshots use 'freeze', so the immutable source cannot alias memory'.
   VS.copy (VS.Mutable.slice offset (BS.length buf) memory') (byteStringToVector buf)
-  where
-  expandMemory requiredSize = do
-    let currentSize = VS.Mutable.length memory
-    let toAlloc = requiredSize - currentSize
-    if toAlloc > 0 then do
-      -- As grow does a larger *copy* of the vector on a new place,
-      -- we double the vector size to avoid the performance impact
-      -- that would happen with repeated small expansion operations.
-      let growthFactor = 2
-      let targetSize = requiredSize * growthFactor
-      -- Always grow at least 8k
-      let toGrow = max 8192 $ targetSize - currentSize
-      memory' <- VS.Mutable.grow memory toGrow
-      assign (#state % #memory) (ConcreteMemory memory')
-      pure memory'
-    else
-      pure memory
+
+-- Read past the backing buffer as zero without growing it.
+readConcreteMemoryWord :: MutableMemory -> W256 -> ST RealWorld W256
+readConcreteMemoryWord mem offset
+  | Just bytes <- Memory.wordSlice mem offset = Memory.readWord bytes
+  | offset >= fromIntegral (VS.Mutable.length mem) = pure 0
+  | otherwise = do
+      prefix <- VS.freeze (VS.Mutable.drop (unsafeInto offset) mem)
+      pure $ word $ padRight 32 $ vectorToByteString prefix
+
+-- The opcode has already checked and charged for this literal memory range.
+writeConcreteMemoryWord :: MutableMemory -> W256 -> W256 -> EVM t ()
+writeConcreteMemoryWord mem offset value
+  | Just bytes <- Memory.wordSlice mem offset = lift $ Memory.writeWord bytes value
+writeConcreteMemoryWord mem offset value = do
+  let off = unsafeInto offset
+  buf <- expandMemory mem (off + 32)
+  lift $ Memory.writeWord (VS.Mutable.slice off 32 buf) value
+
+expandMemory :: MutableMemory -> Int -> EVM t MutableMemory
+expandMemory memory requiredSize = do
+  let currentSize = VS.Mutable.length memory
+  let toAlloc = requiredSize - currentSize
+  if toAlloc > 0 then do
+    -- As grow does a larger *copy* of the vector on a new place,
+    -- we double the vector size to avoid the performance impact
+    -- that would happen with repeated small expansion operations.
+    let growthFactor = 2
+    let targetSize = requiredSize * growthFactor
+    -- Always grow at least 8k
+    let toGrow = max 8192 $ targetSize - currentSize
+    memory' <- VS.Mutable.grow memory toGrow
+    assign (#state % #memory) (ConcreteMemory memory')
+    pure memory'
+  else
+    pure memory
 
 freezeMemory :: MutableMemory -> EVM t (Expr Buf)
 freezeMemory memory = ConcreteBuf <$> lift (memoryBytes memory)
@@ -4023,6 +4008,31 @@ memoryBytes memory = do
 
 
 instance VMOps Symbolic where
+  accessStackMemory offset size = accessMemoryRange offset (Lit (into size))
+
+  loadMemoryWord offset = do
+    memory <- gets (.state.memory)
+    case (memory, offset) of
+      (ConcreteMemory mem, Lit i) -> Lit <$> lift (readConcreteMemoryWord mem i)
+      _ -> Expr.readWord (Lit 0) <$> readMemory offset (Lit 32)
+
+  storeMemoryWord offset value = gets (.state.memory) >>= \case
+    ConcreteMemory mem -> case value of
+      Lit w | Lit i <- offset -> writeConcreteMemoryWord mem i w
+      Lit w -> copyBytesToMemory (ConcreteBuf (word256Bytes w)) (Lit 32) (Lit 0) offset
+      _ -> freezeMemory mem >>= setMemoryExpression . writeWord offset value
+    SymbolicMemory buf -> setMemoryExpression (writeWord offset value buf)
+
+  storeMemoryByte offset value = do
+    let byte = indexWord (Lit 31) value
+    gets (.state.memory) >>= \case
+      ConcreteMemory mem -> case byte of
+        LitByte b -> copyBytesToMemory (ConcreteBuf (BS.singleton b)) (Lit 1) (Lit 0) offset
+        _ -> freezeMemory mem >>= setMemoryExpression . writeByte offset byte
+      SymbolicMemory buf -> setMemoryExpression (writeByte offset byte buf)
+
+  setMemoryExpression = assign (#state % #memory) . SymbolicMemory
+
   burn' _ continue = continue
   burnExp _ continue = continue
   burnSha3 _ continue = continue
@@ -4115,7 +4125,34 @@ instance VMOps Symbolic where
           Lit v -> continue $ Just v
           _ -> internalError "runAllPaths can only get concrete values here"
 
+concreteFrameMemory :: EVM Concrete MutableMemory
+concreteFrameMemory = gets $ \vm -> case vm.state.memory of
+  ConcreteMemory mem -> mem
+
 instance VMOps Concrete where
+  accessStackMemory offset size = accessLiteralMemoryRange offset (into size)
+
+  loadMemoryWord offset = do
+    mem <- concreteFrameMemory
+    lift $ readConcreteMemoryWord mem offset
+
+  storeMemoryWord offset value = do
+    mem <- concreteFrameMemory
+    writeConcreteMemoryWord mem offset value
+
+  storeMemoryByte offset value = do
+    mem <- concreteFrameMemory
+    -- accessStackMemory has already bounded the full offset.
+    let off = fromIntegral (lowLimb offset)
+    buf <- expandMemory mem (off + 1)
+    lift $ VS.Mutable.write buf off (fromIntegral (lowLimb value))
+    where
+      lowLimb (W256 (Word256 _ (Word128 _ low))) = low
+
+  setMemoryExpression buf = forceConcreteBuf (Expr.simplify buf) "symbolic buffer in concrete memory" $ \bytes -> do
+    mem <- lift $ VS.thaw (byteStringToVector bytes)
+    assign (#state % #memory) (ConcreteMemory mem)
+
   burn' n continue = do
     available <- use (#state % #gas)
     if n <= available
@@ -4265,7 +4302,8 @@ symbolify vm =
      }
 
 symbolifyFrameState :: FrameState Concrete -> FrameState Symbolic
-symbolifyFrameState state = state { gas = (), stack = map Lit state.stack }
+symbolifyFrameState state = case state.memory of
+  ConcreteMemory bytes -> state { gas = (), stack = map Lit state.stack, memory = ConcreteMemory bytes }
 
 symbolifyFrame :: Frame Concrete -> Frame Symbolic
 symbolifyFrame frame = frame { state = symbolifyFrameState frame.state }
