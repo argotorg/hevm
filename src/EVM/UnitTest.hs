@@ -14,7 +14,7 @@ import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Format
 import EVM.Solidity
-import EVM.SymExec (freezeVM, interpretVMAbortable, runExpr, Postcondition, defaultVeriOpts, verifyAbortable, verifyResult, extractCex, panicMsg, VeriOpts(..), groupIssues, groupPartials, IterConfig(..), LoopHeuristic, defaultIterConf)
+import EVM.SymExec (freezeVM, interpretVMAbortable, runExpr, Postcondition, defaultVeriOpts, verifyAbortable, verifyResult, extractCex, extractProps, panicMsg, VeriOpts(..), groupIssues, groupPartials, IterConfig(..), LoopHeuristic, defaultIterConf)
 import EVM.SymExec.Calldata (symAbiArgSupported, symCalldata)
 import EVM.SymExec.Cex (prettyCalldata, calldataFromCex, subModel)
 import EVM.Types
@@ -51,6 +51,7 @@ import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Maybe
+import Data.Set qualified as Set
 import Data.Text (isPrefixOf, stripSuffix, intercalate, Text, pack, unpack)
 import Data.Text qualified as Text
 import Data.Text.Encoding (encodeUtf8)
@@ -198,7 +199,7 @@ symbolicOutcomes opts entry vm program = do
   abort <- liftIO $ newTVarIO False
   let fetcher = Fetch.oracle opts.solvers opts.sess opts.rpcInfo
   ends <- interpretVMAbortable abort fetcher (makeVeriOpts opts).iterConf vm program $ \leaf end _ -> do
-    let constraints = end.constraints <> Preimages.recordedProps end.keccakPreImgs
+    let constraints = extractProps leaf <> Preimages.recordedProps end.keccakPreImgs
     let keep = case leaf of
           Success {} -> Just . Right <$> liftIO (stToIO (freezeVM end))
           _ -> do
@@ -785,6 +786,7 @@ data InvariantContext = InvariantContext
   { setupVm :: VM Symbolic
   , testContract :: SolcContract
   , targets :: Either Text [Target]
+  , unresolvedTargets :: [Text]
   -- | target functions whose arguments cannot be symbolic
   , skipped :: [Text]
   , exploration :: Invariant.Exploration
@@ -792,8 +794,8 @@ data InvariantContext = InvariantContext
 
 invariantContext :: App m => UnitTestOptions -> VM Symbolic -> SolcContract -> SourceCache -> m (Either Text InvariantContext)
 invariantContext opts vm testContract sourceCache = runExceptT $ do
-  targeted <- addrs <$> getter "targetContracts()" (AbiArrayDynamicType AbiAddressType)
-  excluded <- addrs <$> getter "excludeContracts()" (AbiArrayDynamicType AbiAddressType)
+  targeted <- map LitAddr . addrs <$> getter "targetContracts()" (AbiArrayDynamicType AbiAddressType)
+  excluded <- map LitAddr . addrs <$> getter "excludeContracts()" (AbiArrayDynamicType AbiAddressType)
   selected <- selectors <$> getter "targetSelectors()" selectorsType
   unselected <- selectors <$> getter "excludeSelectors()" selectorsType
   targetSenders <- addrs <$> getter "targetSenders()" (AbiArrayDynamicType AbiAddressType)
@@ -803,34 +805,37 @@ invariantContext opts vm testContract sourceCache = runExceptT $ do
            | otherwise -> NoneOf excludedSenders
         as -> OneOf as
   let testAddr = opts.testParams.address
-      deployed = [a | (LitAddr a, c) <- Map.toList vm.env.contracts, LitAddr a /= testAddr, isJust (sourceOf c)]
+      deployed = [a | (a, c) <- Map.toList vm.env.contracts, a /= testAddr, not (codeEmpty c)
+                    , Set.member a vm.tx.subState.createdContracts || isJust (sourceOf c)]
       picked = filter (`notElem` excluded) (if null targeted then deployed else targeted)
-      targetAddrs = List.nub (picked <> map fst selected)
-      targetsOf a = case Map.lookup (LitAddr a) vm.env.contracts >>= sourceOf of
+      targetAddrs = List.nub (picked <> map (LitAddr . fst) selected)
+      targetsOf addr@(LitAddr a) = case Map.lookup addr vm.env.contracts >>= sourceOf of
         Nothing -> Left $ "no source for target contract " <> Text.pack (show a)
         Just (c, name) -> Right
-          [ (Target { addr = LitAddr a, contractName = name, sig = mkSig m }
+          [ (Target { addr, contractName = name, sig = mkSig m }
             , all (symAbiArgSupported . snd) m.inputs)
           | m <- Map.elems c.abiMap
           -- as in Foundry, excludeSelector is ignored for a contract with targetSelector
           , case lookup a selected of
               Just sels -> selector m.methodSignature `elem` sels
-              Nothing -> m.mutability `notElem` [Pure, View] && not (LitAddr a == testAddr && reserved m.name)
+              Nothing -> m.mutability `notElem` [Pure, View] && not (addr == testAddr && reserved m.name)
                 && selector m.methodSignature `notElem` concat [sels | (a', sels) <- unselected, a' == a]
           ]
-      candidates = concat <$> mapM targetsOf targetAddrs
-      skipped = [t.contractName <> "." <> callSig t.sig | (t, False) <- either (const []) id candidates]
-      targets = case map fst . filter snd <$> candidates of
-        Right [] -> Left "no target functions to call"
-        r -> r
+      targetsOf addr = Left $ "cannot call invariant target at symbolic address " <> pack (show addr)
+      (unresolvedTargets, resolved) = partitionEithers (map targetsOf targetAddrs)
+      candidates = concat resolved
+      skipped = [t.contractName <> "." <> callSig t.sig | (t, False) <- candidates]
+      targets = case [t | (t, True) <- candidates] of
+        [] -> Left $ Text.intercalate "\n" ("no target functions to call" : unresolvedTargets)
+        ts -> Right ts
   conf <- lift readConfig
   when conf.debug $ liftIO $ putStrLn $ "Invariant targets: " <> either Text.unpack
     (unwords . map (\t -> show t.addr <> ":" <> Text.unpack (t.contractName <> "." <> callSig t.sig))) targets
   exploration <- Invariant.newExploration
     (Invariant.ExplorationConfig (fromRight [] targets) senders
       (defaultCallConfig opts.testParams.gasCall) (testPostcondition opts.checkFailBit False) True)
-    (vm & set #srcLookup (Just $ makeSrcLookup opts.dapp sourceCache))
-  pure InvariantContext { setupVm = vm, testContract, targets, skipped, exploration }
+    (vm & set #exploreDepth 0 & set #srcLookup (Just $ makeSrcLookup opts.dapp sourceCache))
+  pure InvariantContext { setupVm = vm, testContract, targets, unresolvedTargets, skipped, exploration }
   where
     getter sig ty
       | Map.notMember (abiKeccak (encodeUtf8 sig)) testContract.abiMap = pure Nothing
@@ -893,7 +898,7 @@ invariantRun opts ctx (nth, numTests) sig@(Sig testName types) = do
           (0, opts.invariantDepth) check
       (sizes, transitions) <- Invariant.explorationStatus ctx.exploration
       let found = result.counterexample
-          issues = result.issues <> transitions.issues
+          issues = ctx.unresolvedTargets <> result.issues <> transitions.issues
             <> result.partialMessages
           framePartials = transitions.partials
           probes = filter (\p -> length p.state.calls <= opts.invariantDepth) transitions.probes

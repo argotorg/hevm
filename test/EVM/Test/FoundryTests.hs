@@ -88,6 +88,12 @@ tests = testGroup "Foundry tests"
         assertRun "both outcomes of setUp must reach the proofs" expected
           (Map.fromList [(name, result) | ((_, name), result) <- methods], output)
         liftIO $ assertEqual (unpack output) 2 (count "[validated]" output)
+    , test "bounded setup loop" $ do
+        let run limit = runForgeTestResultsWith id "test/contracts/pass/boundedSetup.sol"
+              (\(TestMethodInfo _ (Sig name _)) -> name == "prove_sum") Nothing (Just limit) False Fetch.noRpc
+            proof = (("BoundedSetup", "prove_sum"), (True, True))
+        run 2 >>= assertRun "another iteration is infeasible" [proof]
+        run 1 >>= assertRun "another iteration is feasible" [(("BoundedSetup", "setUp"), (True, False)), proof]
     , test "Foundry" $ do
         -- quick smokecheck to make sure that we can parse ForgeStdLib style build outputs
         -- return is a pair of (No Cex, No Warnings)
