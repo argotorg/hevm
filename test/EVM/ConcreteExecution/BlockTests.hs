@@ -2,7 +2,7 @@
 {-# LANGUAGE GADTs #-}
 module EVM.ConcreteExecution.BlockTests (tests) where
 
-import Control.Monad (foldM, forM_, when)
+import Control.Monad (foldM, forM_, replicateM_, when)
 import Control.Monad.ST (stToIO)
 import Control.Monad.State.Strict (evalStateT, execStateT, runStateT)
 import Data.ByteString qualified as BS
@@ -140,6 +140,26 @@ tests = testGroup "Concrete stack blocks"
       assertEqual "original bytes" (EVM.ConcreteBuf (BS.pack [20,30])) snapshot
       assertEqual "extends past backing" (EVM.ConcreteBuf (BS.pack [99,0])) =<< readAt 1 2
       assertEqual "wide offset" (EVM.ConcreteBuf (BS.singleton 0)) =<< readAt (2^(64::Int)) 1
+  , testCase "replaying a fresh VM or a pre-write query starts with zeroed memory" $ do
+      execute <- newConcreteExec
+      -- Save word zero at offset 32, overwrite it with 42 and return the saved word.
+      let ops = [0x5f,0x51,0x60,32,0x52,0x60,42,0x5f,0x52,0x60,32,0x60,32,0xf3]
+          runtime = initialContract . EVM.RuntimeCode . EVM.ConcreteRuntimeCode . BS.pack
+          fresh prefix = stToIO $ makeVm (defaultVMOpts @EVM.Concrete)
+            { EVM.contract = runtime (prefix ++ ops) }
+          replay vm resume = replicateM_ 2 $ do
+            result <- stToIO $ evalStateT (resume >> execute defaultConfig) vm
+            case result of
+              EVM.VMSuccess buf -> assertEqual "original word" (EVM.ConcreteBuf (BS.replicate 32 0)) buf
+              other -> assertFailure (show other)
+      start <- fresh []
+      replay start (pure ())
+      query <- fresh [0x61,0xca,0xfe,0x31,0x50] -- BALANCE(0xcafe), POP
+      (pending, paused) <- stToIO $ runStateT (execute defaultConfig) query
+      case pending of
+        EVM.HandleEffect (EVM.Query (EVM.PleaseFetchContract _ _ supply)) ->
+          replay paused (supply (runtime []))
+        other -> assertFailure (show other)
   , testCase "literal MSTORE preserves sparse bytes across frame growth" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.singleton 0x52))
