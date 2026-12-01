@@ -35,6 +35,8 @@ tests = testGroup "Concrete stack blocks"
             , [0x60,0,0x60,0xff,0x57,0x5b,0]             -- false condition, invalid destination
             , [0x9f,0x8f,0x03,0x15,0x19,0x1b,0]
             , [0x62,0x11,0x22]                           -- truncated immediate
+            , replicate 63 0x50 ++ [0x9f,0]                 -- highest scratch input: 63 POPs then SWAP16
+            , replicate 64 0x19 ++ [0]                       -- sixty-four dependent temporaries
             , replicate 65 0x5f ++ replicate 65 0x50 ++ [0]
             ]
           single op = [op,0]
@@ -43,7 +45,7 @@ tests = testGroup "Concrete stack blocks"
       forM_ (programs ++ map single ([1,3,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
         let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack ops))
         plan <- prepareProgram cache code
-        forM_ [0,1,2,17,1023,1024] $ \depth -> forM_ [0,2,3,7,141] $ \gas -> do
+        forM_ [0,1,2,17,80,1023,1024] $ \depth -> forM_ [0,2,3,7,141,200] $ \gas -> do
           let stack = take depth (cycle [3,2^(255::Int),0])
               frame = base.state { EVM.code = code, EVM.stack = stack, EVM.gas = gas
                                  , EVM.callEnv = base.state.callEnv { EVM.calldata = EVM.ConcreteBuf (BS.pack [1..36])
@@ -66,6 +68,8 @@ tests = testGroup "Concrete stack blocks"
             assertEqual "taken jump reenters the destination" [0,1,3,0] (take 4 (reverse reversePCs))
           when (ops == [0x60,0x5b,0x60,1,0x56] && depth == 0 && gas == 141) $
             assertEqual "jump into PUSH data is handed to exec1" 4 got.state.pc
+          when (length ops == 65 && depth == 80 && gas == 200) $
+            assertEqual "full scratch-boundary block" [0..63] (reverse reversePCs)
           when (ops == straightLine && depth == 0 && gas == 141) $
             assertEqual "full affordable block" [0,2,3,4,5,6] (reverse reversePCs)
   , testCase "literal calldata offsets include partially padded and very large reads" $ do
