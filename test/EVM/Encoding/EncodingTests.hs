@@ -1,5 +1,6 @@
 module EVM.Encoding.EncodingTests (tests) where
 
+import Data.Word (Word64)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSLazy
@@ -9,7 +10,7 @@ import Data.Vector qualified as V
 import Test.Tasty
 import Test.Tasty.QuickCheck hiding (Failure, Success)
 import Text.ParserCombinators.ReadP (readP_to_S)
-import Witch (into, unsafeInto)
+import Witch (into, tryFrom, unsafeInto)
 
 import EVM.ABI
 import EVM.RLP
@@ -115,6 +116,13 @@ tests =
         assertEqualM "convert word to address" expected (unsafeInto input)
         assertEqualM "zero-extend address"
           (0xfedcba98765432100123456789abcdeffedcba98 :: W256) (into expected)
+    , test "machine integers widen without sign extension" $ do
+        let widen :: Int -> Maybe W256
+            widen n = either (const Nothing) Just (tryFrom n)
+        assertEqualM "negative" Nothing (widen (-1))
+        assertEqualM "zero" (Just 0) (widen 0)
+        assertEqualM "largest Int" (Just (into @Integer (maxBound :: Int))) (into @Integer <$> widen maxBound)
+        assertEqualM "all low bits" (0xffffffffffffffff :: W256) (into (maxBound :: Word64))
     , testProperty "padLeft-length" $ \n (Bytes bs) ->
         BS.length (padLeft n bs) == max n (BS.length bs)
     , testProperty "padLeft-identity" $ \(Bytes bs) ->
