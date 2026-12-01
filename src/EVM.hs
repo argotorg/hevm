@@ -3561,6 +3561,15 @@ copyBytesToMemory bs size srcOffset memOffset
 copyCallBytesToMemory
   :: VMOps t => Expr Buf -> Expr EWord -> Expr EWord -> EVM t ()
 copyCallBytesToMemory _ (Lit 0) _ = pure ()
+copyCallBytesToMemory bs@(ConcreteBuf bytes) (Lit capacity) yOffset@(Lit offset)
+  | Just dst <- toIntOffset offset = do
+      -- Only the returned prefix overwrites caller memory. A capacity wider
+      -- than Int necessarily fits the entire ByteString.
+      let output = BS.take (fromMaybe maxBound (toIntOffset capacity)) bytes
+      unless (BS.null output) $
+        gets (.state.memory) >>= \case
+          ConcreteMemory mem -> writeMemory mem dst output
+          SymbolicMemory _ -> copyBytesToMemory bs (Lit (unsafeInto (BS.length output))) (Lit 0) yOffset
 copyCallBytesToMemory bs size yOffset =
   copyBytesToMemory bs (Expr.min size (bufLength bs)) (Lit 0) yOffset
 
