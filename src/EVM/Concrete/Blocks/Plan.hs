@@ -4,17 +4,19 @@
 -- The input stack stays persistent across hevm frames. Only the slots that a
 -- block reads and its arithmetic intermediates need indexed scratch storage.
 module EVM.Concrete.Blocks.Plan
-  ( Entry(..), StackBlock(..), Program(..), ProgramCache, newProgramCache, prepareProgram
+  ( Entry(..), StackBlock(..), Program(..), entryAt, ProgramCache, newProgramCache, prepareProgram
   , FrameField(..), Source(..), Action(..), scratchInputs, maxBlockLength
   ) where
 
+import Control.Monad.ST (runST)
 import Data.ByteString qualified as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Data.List as List
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
-import Data.Word (Word64)
+import Data.Vector.Unboxed.Mutable qualified as UM
+import Data.Word (Word8, Word64)
 import Witch (into)
 
 import EVM.Expr qualified as Expr
@@ -50,7 +52,30 @@ data StackBlock = StackBlock
 data FrameField = Caller | CallValue | CallDataSize | ReturnDataSize | RemainingGas
 data Entry = Standard | StackRun !StackBlock | Jump | JumpIf | HashMemory | LoadWord | StoreWord | LoadStorage
            | LoadCallData | ReadField !FrameField
-data Program = Program !BS.ByteString !(V.Vector Entry)
+data Program = Program !BS.ByteString !(V.Vector Entry) !(U.Vector Word8)
+
+-- Only stack blocks need a boxed descriptor. Their tag is ADD (0x01),
+-- which the planner always collects. Other instruction starts retain their
+-- opcode. Interior bytes have the default tag, STOP (0x00).
+-- The caller bounds-checks the PC before indexing either vector.
+entryAt :: Program -> Int -> Entry
+entryAt (Program _ descriptors tags) pc = case U.unsafeIndex tags pc of
+  1 -> V.unsafeIndex descriptors pc
+  0x20 -> HashMemory
+  0x33 -> ReadField Caller
+  0x34 -> ReadField CallValue
+  0x35 -> LoadCallData
+  0x36 -> ReadField CallDataSize
+  0x3d -> ReadField ReturnDataSize
+  0x51 -> LoadWord
+  0x52 -> StoreWord
+  0x54 -> LoadStorage
+  0x56 -> Jump
+  0x57 -> JumpIf
+  0x5a -> ReadField RemainingGas
+  _ -> Standard
+{-# INLINE entryAt #-}
+
 -- | A bounded, shareable cache of analysed runtime bytecode.
 newtype ProgramCache = ProgramCache (IORef [(BS.ByteString, Program)])
 
@@ -162,27 +187,14 @@ apply state (fee, ins) =
     transform _ _ = internalError "finite stack during bytecode analysis"
 
 analyse :: BS.ByteString -> Program
-analyse bytes = Program bytes $ V.create $ do
+analyse bytes = runST $ do
   table <- MV.replicate (BS.length bytes) Standard
+  tags <- UM.replicate (BS.length bytes) 0
   let scan !pc
         | pc >= BS.length bytes = pure ()
         | otherwise = case collect pc 0 [] [] of
             (end, [], _) -> do
-              let entry = case getOp (BS.index bytes pc) of
-                    OpJump -> Jump
-                    OpJumpi -> JumpIf
-                    OpCalldataload -> LoadCallData
-                    OpCaller -> ReadField Caller
-                    OpCallvalue -> ReadField CallValue
-                    OpCalldatasize -> ReadField CallDataSize
-                    OpReturndatasize -> ReadField ReturnDataSize
-                    OpGas -> ReadField RemainingGas
-                    OpSha3 -> HashMemory
-                    OpSload -> LoadStorage
-                    OpMload -> LoadWord
-                    OpMstore -> StoreWord
-                    _ -> Standard
-              MV.write table pc entry
+              UM.write tags pc (BS.index bytes pc)
               scan end
             (end, operations, positions) -> do
               let a = List.foldl' apply initial (reverse operations)
@@ -191,6 +203,7 @@ analyse bytes = Program bytes $ V.create $ do
                             a.baseFees a.veryLowFees a.lowFees a.destFees (reverse a.reverseOps)
                             (reverse (take exposed a.stack))
               MV.write table pc (StackRun block)
+              UM.write tags pc 1
               scan end
       collect pc count ops positions
         | pc >= BS.length bytes || count == maxBlockLength = (pc, ops, positions)
@@ -200,4 +213,4 @@ analyse bytes = Program bytes $ V.create $ do
             Just (fee,op,next) -> collect next (count+1) ((fee,op):ops) (pc:positions)
             Nothing -> (if count == 0 then pc+1 else pc, ops, positions)
   scan 0
-  pure table
+  Program bytes <$> V.unsafeFreeze table <*> U.unsafeFreeze tags
