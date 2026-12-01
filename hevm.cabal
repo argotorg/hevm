@@ -108,6 +108,7 @@ library
     EVM.ABI,
     EVM.Assembler,
     EVM.Concrete,
+    EVM.Concrete.Blocks,
     EVM.Dapp,
     EVM.Debugger,
     EVM.Debugger.Server,
@@ -150,6 +151,7 @@ library
     EVM.SMT.ArithEncoding,
   other-modules:
     EVM.CheatsTH,
+    EVM.Concrete.Blocks.Plan,
     EVM.Concrete.Memory,
     EVM.SMT.Types,
     EVM.SMT.SMTLIB,
@@ -335,6 +337,7 @@ test-suite test
     EVM.Expr.Generator
     EVM.Expr.HashConsTests
     EVM.Expr.Probe
+    EVM.ConcreteExecution.BlockTests
     EVM.ConcreteExecution.ConcreteExecutionTests
     EVM.SymExec.SymExecTests
     EVM.Test.FuzzSymExec

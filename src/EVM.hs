@@ -110,7 +110,7 @@ defaultVMOpts = VMOpts
 
 blankState :: VMOps t => ST RealWorld (FrameState t)
 blankState = do
-  memory <- ConcreteMemory <$> VS.Mutable.new 0
+  memory <- newFrameMemory
   pure $ FrameState
     { callEnv = CallEnvironment
       { contract     = LitAddr 0
@@ -160,7 +160,7 @@ makeVm o = do
         ++ (Map.keys txaccessList)
       initialAccessedStorageKeys = fromList $ foldMap (uncurry (map . (,))) (Map.toList txaccessList)
       touched = if o.create then [txorigin] else [txorigin, txtoAddr]
-  memory <- ConcreteMemory <$> VS.Mutable.new 0
+  memory <- newFrameMemory
   pure $ setEIP2935Storage o $ setEIP4788Storage o $ VM
     { result = Nothing
     , frames = mempty
@@ -501,17 +501,17 @@ exec1 conf = do
               offset = vm.state.pc + 1
               !xs = case vm.state.code of
                 UnknownCode _ -> internalError "Cannot execute unknown code"
-                InitCode conc _ -> literalWord $ word $ padRight n $ BS.take n (BS.drop offset conc)
-                RuntimeCode (ConcreteRuntimeCode bs)
-                  | n == 2, offset < BS.length bs - 1 ->
-                      let highByte = into (BS.index bs offset)
-                          lowByte = into (BS.index bs (offset + 1))
-                          immediate = highByte * 256 + lowByte
-                      in literalWord (W256 (Word256 (Word128 0 0) (Word128 0 immediate)))
-                  | otherwise -> literalWord $ word $ BS.take n $ BS.drop offset bs
+                InitCode conc args
+                  | let available = BS.length conc - offset, available < n, args /= mempty ->
+                      let prefix = map LitByte (BS.unpack (BS.drop offset conc))
+                          suffix = [Expr.readByte (Lit (unsafeInto i)) args | i <- [0 .. n - available - 1]]
+                      in fromExprWord (Expr.joinBytes (prefix <> suffix))
+                  | otherwise -> literalWord (Concrete.pushImmediate conc offset n)
+                RuntimeCode (ConcreteRuntimeCode bs) -> literalWord (Concrete.pushImmediate bs offset n)
                 RuntimeCode (SymbolicRuntimeCode ops) ->
                   let bytes = V.take n $ V.drop offset ops
-                  in fromExprWord $ readWord (Lit 0) $ Expr.fromList $ padLeft' 32 bytes
+                      padded = bytes <> V.replicate (n - V.length bytes) (LitByte 0)
+                  in fromExprWord $ readWord (Lit 0) $ Expr.fromList $ padLeft' 32 padded
           limitStack 1 $
             burn g_verylow $ do
               next
@@ -662,11 +662,12 @@ exec1 conf = do
 
         OpCalldataload -> {-# SCC "OpCalldataload" #-}
           case (eqT @t @Concrete, vm.state.callEnv.calldata) of
-            (Just Refl, ConcreteBuf bs) -> stackOp1 g_verylow $ \offset ->
-              case toWord64 offset of
-                Just start | start < fromIntegral (BS.length bs) ->
-                  word $ padRight 32 $ BS.take 32 $ BS.drop (fromIntegral start) bs
-                _ -> 0
+            (Just Refl, ConcreteBuf bs) -> case stk of
+              offset:xs -> burn g_verylow $ do
+                !value <- lift (Memory.readCalldataWord bs offset)
+                next
+                assign' (#state % #stack) (value : xs)
+              [] -> underrun
             (_, calldata) -> exprStackOp1 g_verylow $ \ind ->
               -- Expr.readWord wraps near 2^256. Calldata reads past the end return zero.
               case (ind, calldata) of
@@ -2191,10 +2192,10 @@ cheat
   -> EVM t ()
 cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
   vm <- get
-  input <- readMemory (Expr.add inOffset (Lit 4)) (Expr.sub inSize (Lit 4))
   calldata <- readMemory inOffset inSize
-  abi <- readBytes 4 (Lit 0) <$> readMemory inOffset (Lit 4)
-  let newContext = CallContext cheatCode cheatCode outOffset outSize (Lit 0) (maybeLitWordSimp abi) calldata vm.env.contracts vm.tx.subState
+  let abi = readBytes 4 (Lit 0) calldata
+      newContext = CallContext cheatCode cheatCode outOffset outSize (Lit 0)
+                     (traceSelector inSize abi) calldata vm.env.contracts vm.tx.subState
 
   pushTrace $ FrameTrace newContext
   next
@@ -2206,13 +2207,26 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
                     , iterations = vm1.exploration.iterations
                     }
   assign (#exploration % #iterations) mempty
-  case maybeLitWordSimp abi of
-    -- 4-byte function selector
-    Nothing -> manySolutions (?conf).maxDepth (?conf).maxWidth abi 4 $ \case
-      Just concAbi -> runCheat concAbi input
-      Nothing -> unexpectedSymArg "symbolic cheatcode selector" [abi]
-    Just concAbi -> runCheat concAbi input
+  case Expr.lt inSize (Lit 4) of
+    Lit short -> dispatch calldata abi (short /= 0)
+    short -> branch (?conf).maxDepth short (dispatch calldata abi)
   where
+    dispatch _ _ True = vmError (BadCheatCode "Cheatcode calldata is shorter than four bytes." 0)
+    dispatch calldata abi False = do
+      (input, selectorWord) <- case calldata of
+        ConcreteBuf bytes -> pure (ConcreteBuf (BS.drop 4 bytes), abi)
+        -- The length guard makes both reads valid. Reading symbolic memory
+        -- directly keeps the selector and arguments out of a nested CopySlice.
+        _ -> do
+          args <- readMemory (Expr.add inOffset (Lit 4)) (Expr.sub inSize (Lit 4))
+          sel <- readBytes 4 (Lit 0) <$> readMemory inOffset (Lit 4)
+          pure (args, sel)
+      case maybeLitWordSimp selectorWord of
+        Nothing -> manySolutions (?conf).maxDepth (?conf).maxWidth selectorWord 4 $ \case
+          Just concAbi -> runCheat concAbi input
+          Nothing -> unexpectedSymArg "symbolic cheatcode selector" [selectorWord]
+        Just concAbi -> runCheat concAbi input
+
     runCheat :: W256 -> Expr 'Buf -> EVM t ()
     runCheat abi input =  do
       let abi' = unsafeInto abi
@@ -2956,8 +2970,8 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
     actualCall target addr xGas vm0 = do
         burn' xGas $ do
           calldata <- readMemory xInOffset xInSize
-          abi <- maybeLitWordSimp . readBytes 4 (Lit 0) <$> readMemory xInOffset (Lit 4)
-          let newContext = CallContext
+          let abi = traceSelector xInSize (readBytes 4 (Lit 0) calldata)
+              newContext = CallContext
                             { target    = addr
                             , context   = xContext
                             , offset    = xOutOffset
@@ -2983,7 +2997,7 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
                 (InitCode _ _) -> InitCode mempty mempty
                 a -> a
 
-          newMemory <- ConcreteMemory <$> VS.Mutable.new 0
+          newMemory <- lift newFrameMemory
           zoom #state $ do
             assign #gas xGas
             assign #pc 0
@@ -3550,12 +3564,23 @@ copyCallBytesToMemory _ (Lit 0) _ = pure ()
 copyCallBytesToMemory bs size yOffset =
   copyBytesToMemory bs (Expr.min size (bufLength bs)) (Lit 0) yOffset
 
+-- Only attach an ABI selector to a trace when the call supplied all four bytes.
+traceSelector :: Expr EWord -> Expr EWord -> Maybe W256
+traceSelector size selectorWord
+  | Expr.lowerBound size >= 4 = maybeLitWordSimp selectorWord
+  | otherwise = Nothing
+
 readMemory :: Expr EWord -> Expr EWord -> EVM t (Expr Buf)
 readMemory offset' size' = do
   vm <- get
   case vm.state.memory of
     ConcreteMemory mem -> do
       case (offset', size') of
+        (Lit offset, Lit size)
+          | Just off <- toIntOffset offset, Just len <- toIntOffset size
+          , let cap = min (VS.Mutable.length mem) (unsafeInto Expr.maxBytes)
+          , off <= cap, len <= cap - off ->
+              ConcreteBuf . vectorToByteString <$> VS.freeze (VS.Mutable.slice off len mem)
         (Lit offset, Lit size) -> do
           let memSize :: Word64 = unsafeInto (VS.Mutable.length mem)
           if size > Expr.maxBytes ||
@@ -3707,8 +3732,8 @@ stackOp3 cost f =
 -- * Bytecode data functions
 
 concreteJump :: W256 -> [W256] -> EVM Concrete ()
-concreteJump target xs = case toWord64 target of
-  Just n | n <= fromIntegral (maxBound :: Int) -> checkJump (fromIntegral n) xs
+concreteJump target xs = case toIntOffset target of
+  Just pc -> checkJump pc xs
   _ -> vmError BadJumpDestination
 
 checkJump :: VMOps t => Int -> [Operand t] -> EVM t ()
@@ -4018,8 +4043,10 @@ expandMemory memory requiredSize = do
     -- that would happen with repeated small expansion operations.
     let growthFactor = 2
     let targetSize = requiredSize * growthFactor
-    -- Always grow at least 8k
-    let toGrow = max 8192 $ targetSize - currentSize
+    let toGrow
+          | currentSize == 0 && requiredSize <= 512 = 512
+          | currentSize == 512 && requiredSize <= 8192 = 8192 - currentSize
+          | otherwise = max 8192 (targetSize - currentSize)
     memory' <- VS.Mutable.grow memory toGrow
     assign (#state % #memory) (ConcreteMemory memory')
     pure memory'
@@ -4041,6 +4068,8 @@ memoryBytes memory = do
 
 
 instance VMOps Symbolic where
+  newFrameMemory = ConcreteMemory <$> VS.Mutable.new 0
+
   accessStackMemory offset size = accessMemoryRange offset (Lit (into size))
 
   loadMemoryWord offset = do
@@ -4163,6 +4192,8 @@ concreteFrameMemory = gets $ \vm -> case vm.state.memory of
   ConcreteMemory mem -> mem
 
 instance VMOps Concrete where
+  newFrameMemory = ConcreteMemory <$> VS.Mutable.replicate 512 0
+
   accessStackMemory offset size = accessLiteralMemoryRange offset (into size)
 
   loadMemoryWord offset = do
