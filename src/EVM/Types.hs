@@ -61,6 +61,7 @@ import Foreign.Storable (poke)
 import Numeric (readHex, showHex)
 import Options.Generic
 import Optics.TH
+import EVM.Keccak.Digest qualified as Digest
 import EVM.FeeSchedule (FeeSchedule (..))
 import EVM.Types.TH (shortcutEq, shortcutCompare)
 import Data.Kind (Type)
@@ -1688,7 +1689,9 @@ keccak (ConcreteBuf bs) = Lit $ keccak' bs
 keccak buf = Keccak buf
 
 keccak' :: ByteString -> W256
-keccak' = keccakBytes >>> BS.take 32 >>> word
+keccak' bs
+  | targetByteOrder == LittleEndian && BS.length bs < 136, Just w <- Digest.singleBlockWord bs = W256 w
+  | otherwise = word (keccakBytes bs)
 
 abiKeccak :: ByteString -> FunctionSelector
 abiKeccak =

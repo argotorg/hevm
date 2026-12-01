@@ -121,7 +121,8 @@ static inline int hash(uint8_t* out, size_t outlen,
 	if ((out == NULL) || ((in == NULL) && inlen != 0) || (rate >= Plen)) {
 		return -1;
 	}
-	uint8_t a[Plen] = {0};
+	uint64_t lanes[Plen / sizeof(uint64_t)] = {0};
+	uint8_t *a = (uint8_t *)lanes;
 	// Absorb input.
 	foldP(in, inlen, xorin);
 	// Xor in the DS and pad frame.

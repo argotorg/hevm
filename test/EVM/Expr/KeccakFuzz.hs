@@ -42,7 +42,11 @@ data Case = Case
 tests :: TestTree
 tests = adjustOption (\(QuickCheckTests n) -> QuickCheckTests (if n == 100 then 10 else n)) $
   testGroup "keccak-slot-fuzz"
-  [ testProperty "keccak-slot-no-spurious-cex" $ forAllShrink genCase shrinkCase $ \c -> forAll arbitrary $ \simp -> ioProperty $ do
+  [ testProperty "Keccak word matches the digest at rate boundaries" $ once $
+      let input = BS.pack (take 520 (cycle [0..255]))
+          slices = [BS.take n (BS.drop off input) | off <- [0..7], n <- [0..272]]
+      in conjoin [keccak' bytes === word (keccakBytes bytes) | bytes <- slices]
+  , testProperty "keccak-slot-no-spurious-cex" $ forAllShrink genCase shrinkCase $ \c -> forAll arbitrary $ \simp -> ioProperty $ do
       let p = loaded c ./= expected c
       res <- checkSat ((if simp then Expr.simplifyProp p else p) : keyWitnesses c)
       pure $ classify simp "simplified" $ case res of
