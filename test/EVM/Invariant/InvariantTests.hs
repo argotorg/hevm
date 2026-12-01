@@ -14,15 +14,17 @@ import Data.List (sort)
 import Data.Text (Text, isPrefixOf, isInfixOf)
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Data.Vector qualified as V
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck hiding (Failure, Success, disjoin)
 
 import EVM.ABI (Sig(..))
-import EVM.Dapp (TestMethodInfo(..))
+import EVM.Dapp (Code(..), TestMethodInfo(..), matchesTemplate)
 import EVM.Effects
 import EVM.Fetch qualified as Fetch
 import EVM.Invariant (simplifyDisjunction)
+import EVM.Solidity (Reference(..))
 import EVM.Test.Utils (WithOutput, assertRun, runForgeTestResultsWith)
 import EVM.Expr (simplifyProp)
 import EVM.Traversals (mapProp)
@@ -90,6 +92,29 @@ tests = testGroup "invariant"
   , test "prank-from-list" $ do
       runInvariant 1 "actors.sol" "invariant_actor_from_list" >>= assertRun "one branch per actor" [(True, True)]
       runInvariant 1 "actors.sol" "invariant_not_third_actor" >>= assertRun "the third actor breaks it" [(False, True)]
+  , testCase "symbolic bytes in immutable references" $ do
+      let template = Code "\x01\x00\x00\x04" [Reference 1 2]
+          matches values = let bytes = V.fromList values in matchesTemplate (V.length bytes) (bytes V.!) template
+      assertBool "immutable bytes may be symbolic" (matches [Just 1, Nothing, Just 2, Just 4])
+      assertBool "unknown opcode after the immutable" (not (matches [Just 1, Nothing, Just 2, Nothing]))
+      assertBool "different opcode" (not (matches [Just 1, Nothing, Just 2, Just 3]))
+      assertBool "missing byte" (not (matches [Just 1, Nothing, Just 4]))
+  , test "targets deployed during symbolic setup" $ do
+      (results, out) <- runInvariants 1 "symbolic-setup.sol" (/= "invariant_depth")
+      let expected =
+            [ (("ImmutableTargetTest", "invariant_immutableCounter"), (False, True)) ]
+            <> [ ((contract, name), (noCex, complete))
+               | (contract, complete) <- [("UnresolvedTargetTest", False), ("ExplicitTargetTest", True), ("ExcludedTargetTest", False)]
+               , (name, noCex) <- [("invariant_hold", True), ("invariant_knownCounter", False)] ]
+      assertRun "resolved targets run and missing targets make the result incomplete" (sort expected) (sort results, out)
+      liftIO $ do
+        assertBool "immutable counterexample replays" ("calls:    ImmutableCounter.increment()" `isInfixOf` out && T.count "[validated]" out == 4)
+        assertEqual "only the default target set includes the unknown runtime" 2 (T.count "no source for target contract" out)
+        assertEqual "both automatic target sets include the prank deployment" 4 (T.count "symbolic address" out)
+  , testCase "invariant depth starts after setup" $ runEnv (Env defaultConfig { maxDepth = Just 1, mergeMaxBudget = 0 }) $ do
+      result <- runInvariant 0 "symbolic-setup.sol" "invariant_depth"
+      assertRun "each setup path gets a fresh branch budget" [(True, True)] result
+      liftIO $ assertBool "both setup paths ran" ("Setup path 2 of 2" `isInfixOf` snd result)
   , test "partial-warnings-short" $ do
       out <- runInvariant 1 "actors.sol" "invariant_named"
       assertRun "partially explored" [(True, False)] out
