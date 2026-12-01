@@ -59,8 +59,19 @@ tests = testGroup "Concrete stack blocks"
           when (ops == [0x62,0x11,0x22] && depth == 0 && gas == 141) $ do
             assertEqual "truncated PUSH3 executed" [0] reversePCs
             assertEqual "missing low byte is zero" [0x112200] got.state.stack
+          when (ops == [0x5b,0x60,0,0x56] && depth == 0 && gas == 141) $
+            assertEqual "taken jump reenters the destination" [0,1,3,0] (take 4 (reverse reversePCs))
+          when (ops == [0x60,0x5b,0x60,1,0x56] && depth == 0 && gas == 141) $
+            assertEqual "jump into PUSH data is handed to exec1" 4 got.state.pc
           when (ops == straightLine && depth == 0 && gas == 141) $
             assertEqual "full affordable block" [0,2,3,4,5,6] (reverse reversePCs)
+  , testCase "native offsets reject words outside the signed index range" $ do
+      let largest = maxBound :: Int
+          lastIndex = unsafeInto largest :: EVM.W256
+      assertEqual "zero" (Just 0) (EVM.toIntOffset 0)
+      assertEqual "last index" (Just largest) (EVM.toIntOffset lastIndex)
+      assertEqual "sign bit" Nothing (EVM.toIntOffset (lastIndex + 1))
+      assertEqual "high limb" Nothing (EVM.toIntOffset (2 ^ (64 :: Int)))
   , testCase "literal MSTORE preserves sparse bytes across frame growth" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.singleton 0x52))

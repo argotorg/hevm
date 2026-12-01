@@ -14,7 +14,7 @@ import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
 import Witch (unsafeInto)
 
-import EVM (isPrecompileAddr')
+import EVM (isValidJumpDest, isPrecompileAddr')
 import EVM.Concrete.Blocks.Plan
 import EVM.FeeSchedule (FeeSchedule(..))
 import EVM.Types (ContractCode(..), Expr(..), FrameState(..), RuntimeCode(..), VM(..), VMType(Concrete), W256)
@@ -68,7 +68,7 @@ applyBlock (Scratch scratch) block stack = do
 runConcreteBlocks
   :: Scratch -> Maybe Program -> (Int -> a -> IO a) -> (U.Vector Int -> a -> IO a)
   -> VM Concrete -> a -> IO (VM Concrete, a)
-runConcreteBlocks scratch (Just (Program bytes entries)) _visit visitBlock vm initialContext
+runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm initialContext
   | Nothing <- vm.result
   , RuntimeCode (ConcreteRuntimeCode current) <- frame.code
   , current == bytes
@@ -81,6 +81,10 @@ runConcreteBlocks scratch (Just (Program bytes entries)) _visit visitBlock vm in
   where
     frame = vm.state
     fees = vm.block.schedule
+    jumpTarget word = do
+      pc <- EVM.toIntOffset word
+      if isValidJumpDest vm pc then Just pc else Nothing
+
     -- A custom schedule could overflow Word64 when fees are added together.
     affordableSchedule = maximum [fees.g_base, fees.g_verylow, fees.g_jumpdest]
                          <= maxBound `div` unsafeInto maxBlockLength
@@ -91,6 +95,10 @@ runConcreteBlocks scratch (Just (Program bytes entries)) _visit visitBlock vm in
                 let next = frame { pc = pc, gas = gas, memorySize = memorySize, stack = stack }
                 in pure (vm { state = next, burned = vm.burned + (frame.gas - gas) }, context)
             | otherwise = pure (vm, context)
+
+          jump cost target consumed rest = do
+            context' <- visit pc context
+            loop True target (gas-cost) memorySize (height-consumed) rest context'
 
       in if pc < 0 || pc >= V.length entries then finish else
         case V.unsafeIndex entries pc of
@@ -104,5 +112,14 @@ runConcreteBlocks scratch (Just (Program bytes entries)) _visit visitBlock vm in
                 stack' <- applyBlock scratch block stack
                 context' <- visitBlock block.pcs context
                 loop True block.endPC (gas-cost) memorySize (height+block.heightChange) stack' context'
+          Jump -> case stack of
+            w:xs | gas >= fees.g_mid, Just target <- jumpTarget w ->
+              jump fees.g_mid target 1 xs
+            _ -> finish
+          JumpIf -> case stack of
+            _:0:xs | gas >= fees.g_high -> jump fees.g_high (pc+1) 2 xs
+            w:condition:xs | condition /= 0 && gas >= fees.g_high, Just target <- jumpTarget w ->
+              jump fees.g_high target 2 xs
+            _ -> finish
           _ -> finish
 runConcreteBlocks _ _ _ _ vm context = pure (vm, context)
