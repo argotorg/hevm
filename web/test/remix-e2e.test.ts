@@ -135,7 +135,7 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
     expect(made.filter(([p]) => p === "terminal").map((c) => c[2])).toEqual([
       "Running hevm on contracts/Counter.sol...",
       { type: "error", value: expect.stringMatching(/^hevm on contracts\/Counter.sol: 0 passed, 1 failed in \S+$/) as unknown },
-      "Done.",
+      "hevm done",
     ]);
 
     await card.locator("a").click();
@@ -220,6 +220,6 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
     await calls();
     await run();
     const lines = (await calls()).filter(([p]) => p === "terminal").map((c) => c[2]);
-    expect(lines).toEqual(["Running hevm on contracts/Counter.sol...", expect.stringMatching(/: 1 passed, 0 failed in /) as unknown, "Done."]);
+    expect(lines).toEqual(["Running hevm on contracts/Counter.sol...", expect.stringMatching(/: 1 passed, 0 failed in /) as unknown, "hevm done"]);
   }, 300_000);
 });
