@@ -67,6 +67,27 @@ tests = testGroup "Concrete stack blocks"
             assertEqual "jump into PUSH data is handed to exec1" 4 got.state.pc
           when (ops == straightLine && depth == 0 && gas == 141) $
             assertEqual "full affordable block" [0,2,3,4,5,6] (reverse reversePCs)
+  , testCase "literal calldata offsets include partially padded and very large reads" $ do
+      base <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
+      scratch <- newScratch
+      cache <- newProgramCache
+      let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack [0x35,0]))
+      plan <- prepareProgram cache code
+      forM_ [BS.empty, BS.pack [1..63]] $ \bytes ->
+        forM_ [0,1,31,32,62,63,64,maxBound-1,maxBound] $ \offset -> do
+          let start :: EVM.VM EVM.Concrete
+              start = base { EVM.state = base.state { EVM.code = code, EVM.gas = 10
+                           , EVM.stack = [offset], EVM.callEnv = base.state.callEnv { EVM.calldata = EVM.ConcreteBuf bytes } } }
+          (actual,seen) <- runConcreteBlocks scratch plan (\pc _ -> pure [pc]) (\_ xs -> pure xs) start []
+          reference <- stToIO (execStateT (exec1 defaultConfig) start)
+          assertEqual "executed calldata load" [0] seen
+          let suffix = if offset < unsafeInto (BS.length bytes)
+                       then BS.take 32 (BS.drop (unsafeInto offset) bytes)
+                       else BS.empty
+              expected = EVM.word (EVM.padRight 32 suffix)
+          assertEqual "zero-padded calldata word" [expected] actual.state.stack
+          assertEqual "calldata word" reference.state.stack actual.state.stack
+          assertEqual "calldata gas" reference.state.gas actual.state.gas
   , testCase "word loads and stores match hevm on independent memory slices" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       scratch <- newScratch
