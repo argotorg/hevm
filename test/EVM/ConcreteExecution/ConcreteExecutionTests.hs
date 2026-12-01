@@ -16,14 +16,14 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Tree (flatten)
 import Data.Vector qualified as V
-import Witch (into)
+import Witch (into, unsafeInto)
 
 import EVM.ABI
 import EVM.Assembler (assemble)
 import EVM.Concrete qualified as Concrete
 import EVM.ConsoleLog (formatConsoleLog)
 import EVM.Effects qualified as Effects
-import EVM.Exec (vmForEthrunCreation)
+import EVM.Exec (newConcreteExec, vmForEthrunCreation)
 import EVM.Expr (maybeLitByteSimp)
 import EVM.Fetch qualified as Fetch
 import EVM.Precompiled (execute)
@@ -73,6 +73,45 @@ executeSingleCallVM src name func args = setupAndRunCall src name func args EVM.
 tests :: TestTree
 tests = testGroup "Concrete execution tests"
   [ testCase "return-updated-input-argument" $ expectValue (AbiUInt 8 3) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 1]
+  , testCase "call output copies only the returned prefix" $ do
+      let initial = BS.pack [8,9,10,11,12]
+      forM_ [BS.empty, BS.pack [1,2]] $ \returned ->
+        forM_ [0,1,2,32,maxBound] $ \capacity -> do
+          let size = min capacity (unsafeInto (BS.length returned))
+              prefix = BS.take (unsafeInto size) returned
+              expected = BS.take 1 initial <> prefix <> BS.drop (1 + BS.length prefix) initial
+              copy = EVM.copyCallBytesToMemory (ConcreteBuf returned) (Lit capacity) (Lit 1)
+          vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (VM Concrete)
+          result <- stToIO $ execStateT (do
+            EVM.copyBytesToMemory (ConcreteBuf initial) (Lit 5) (Lit 0) (Lit 0)
+            copy) vm
+          case result.state.memory of
+            ConcreteMemory mem -> assertEqual "caller memory" expected . BS.take 5 =<< stToIO (EVM.memoryBytes mem)
+          symbolic <- stToIO (vmForEthrunCreation BS.empty) :: IO (VM Symbolic)
+          let start :: VM Symbolic
+              start = symbolic { state = symbolic.state { memory = SymbolicMemory (ConcreteBuf initial) } }
+              runCopy action = (.state.memory) <$> stToIO (execStateT action start)
+          direct <- runCopy (EVM.copyCallBytesToMemory (ConcreteBuf returned) (Lit capacity) (Lit 1))
+          scalar <- runCopy (EVM.copyBytesToMemory (ConcreteBuf returned) (Lit size) (Lit 0) (Lit 1))
+          case (direct, scalar) of
+            (SymbolicMemory got, SymbolicMemory wanted) -> assertEqual "symbolic caller memory" wanted got
+            _ -> assertFailure "expected symbolic caller memory"
+  , testCase "CALL preserves the full return buffer after a partial copy" $ do
+      let runtime = RuntimeCode . ConcreteRuntimeCode . BS.pack
+          returned = BS.pack [1,2]
+      forM_ [(0xf3,1),(0xfd,0)] $ \(halt,success) -> do
+        let child = initialContract (runtime [0x61,1,2,0x5f,0x52,0x60,2,0x60,30,halt])
+        vm <- stToIO (makeVm defaultVMOpts
+          { contract = initialContract (runtime [0xf1,0]), otherContracts = [(LitAddr 0xca11, child)] })
+        let frame = vm.state { stack = [10000,0xca11,0,0,0,1,1] }
+        runCall <- newConcreteExec
+        result <- stToIO $ execStateT (do
+          EVM.copyBytesToMemory (ConcreteBuf "abc") (Lit 3) (Lit 0) (Lit 0)
+          runCall Effects.defaultConfig) vm { state = frame }
+        assertEqual "CALL status" [success] result.state.stack
+        assertEqual "complete returndata" (ConcreteBuf returned) result.state.returndata
+        case result.state.memory of
+          ConcreteMemory mem -> assertEqual "one-byte output" (BS.pack [97,1,99]) . BS.take 3 =<< stToIO (EVM.memoryBytes mem)
   , testCase "silent-overflow-in-unchecked-arithmetic" $ expectValue (AbiUInt 8 245) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 250]
   , testCase "revert-on-arithmetic-overflow" $ expectRevert =<< executeSingleCall simpleCheckedArithmeticExample "C" "a" [AbiUInt 8 250]
   , testCase "unaligned-mload-survives-overwrite" $ do
