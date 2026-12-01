@@ -10,15 +10,16 @@ module EVM.Concrete.Blocks
   ) where
 
 import Control.Monad.ST (stToIO)
-import Data.ByteString qualified as BS
 import Data.Bits ((.&.), complement)
+import Data.ByteString qualified as BS
+import Data.ByteString.Unsafe qualified as BSUnsafe
 import Data.Maybe (isNothing)
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
 import Witch (into, unsafeInto)
 
-import EVM (isValidJumpDest, isPrecompileAddr', memoryCost)
+import EVM (currentContract, isOpStart, isPrecompileAddr', memoryCost)
 import EVM.Concrete.Blocks.Plan
 import EVM.Concrete.Memory qualified as Memory
 import EVM.FeeSchedule (FeeSchedule(..))
@@ -86,9 +87,14 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
   where
     frame = vm.state
     fees = vm.block.schedule
-    jumpTarget word = do
-      pc <- EVM.toIntOffset word
-      if isValidJumpDest vm pc then Just pc else Nothing
+    -- Contract lookup is invariant across the instructions in this run.
+    jumpMap = (.opIxMap) <$> currentContract vm
+    jumpTarget w
+      | Just pc <- EVM.toIntOffset w
+      , pc < BS.length bytes
+      , BSUnsafe.unsafeIndex bytes pc == 0x5b
+      , Just opMap <- jumpMap, isOpStart opMap pc = Just pc
+      | otherwise = Nothing
 
     -- A custom schedule could overflow Word64 when fees are added together.
     affordableSchedule = maximum [fees.g_base, fees.g_verylow, fees.g_jumpdest]
