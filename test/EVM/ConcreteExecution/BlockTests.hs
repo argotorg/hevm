@@ -32,6 +32,8 @@ tests = testGroup "Concrete stack blocks"
           division = [0x60,2,0x60,7,0x04,0]
           programs =
             [ straightLine
+            , [0x8f,0x50,0] -- DUP16 and POP reuse the entire entry stack
+            , [0x8f,0x01,0] -- keep the prefix result above a shared suffix
             , division
             , [0x60,0,0x60,7,0x04,0] -- zero divisor
             , [0x5b,0x60,0,0x56]                        -- backward jump until out of gas

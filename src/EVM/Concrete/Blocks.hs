@@ -46,13 +46,14 @@ newScratch = Scratch <$> MV.new (scratchInputs + maxBlockLength)
 -- temporary in the remaining maxBlockLength slots.
 applyBlock :: Scratch -> StackBlock -> [W256] -> IO [W256]
 applyBlock (Scratch scratch) block stack = do
-  tailStack <- loadInputs 0 stack
+  tailStack <- loadInputs block.tailDrop 0 stack
+  _ <- loadInputs block.required block.tailDrop tailStack
   runActions 0 block.actions
   buildOutput block.outputs tailStack
   where
-    loadInputs !i xs | i == block.required = pure xs
-    loadInputs i (x:xs) = MV.unsafeWrite scratch i x >> loadInputs (i+1) xs
-    loadInputs _ [] = EVM.internalError "validated stack is shorter than the block inputs"
+    loadInputs end !i xs | i == end = pure xs
+    loadInputs end i (x:xs) = MV.unsafeWrite scratch i x >> loadInputs end (i+1) xs
+    loadInputs _ _ [] = EVM.internalError "validated stack is shorter than the block inputs"
 
     readSource (Input i) = MV.unsafeRead scratch i
     readSource (Temporary i) = MV.unsafeRead scratch (scratchInputs + i)

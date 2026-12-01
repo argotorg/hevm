@@ -38,6 +38,7 @@ data Instruction
 data StackBlock = StackBlock
   { endPC        :: !Int
   , required     :: !Int
+  , tailDrop     :: !Int -- entry cells preceding the shared output tail
   , peakGrowth   :: !Int
   , heightChange :: !Int
   , pcs          :: !(U.Vector Int)
@@ -199,9 +200,14 @@ analyse bytes = runST $ do
             (end, operations, positions) -> do
               let a = List.foldl' apply initial (reverse operations)
                   exposed = a.need + a.change
-                  block = StackBlock end a.need a.peak a.change (U.fromList (reverse positions))
+                  -- Outputs are deepest first. The original list already holds
+                  -- the deepest unchanged input cells in the required order.
+                  share cut (Input i:rest) | i == cut - 1 = share (cut - 1) rest
+                  share cut rest = (cut, rest)
+                  (tailDrop, outputs) = share a.need (reverse (take exposed a.stack))
+                  block = StackBlock end a.need tailDrop a.peak a.change (U.fromList (reverse positions))
                             a.baseFees a.veryLowFees a.lowFees a.destFees (reverse a.reverseOps)
-                            (reverse (take exposed a.stack))
+                            outputs
               MV.write table pc (StackRun block)
               UM.write tags pc 1
               scan end
