@@ -17,19 +17,25 @@
       </header>
       <p id="target" class="small text-muted">Compile a Solidity file, then check it here.</p>
       <label class="form-label small" for="prefix">Check functions starting with</label>
-      <input id="prefix" class="form-control form-control-sm mb-1" value="prove_" spellcheck="false" />
-      <p class="small text-muted mb-2"><code>*</code> checks every function</p>
+      <input id="prefix" class="form-control form-control-sm mb-2" placeholder="empty: every function" value="prove_" spellcheck="false" />
       <div id="selection" class="small mb-2"></div>
+      <details id="settings" class="small mb-2">
+        <summary>Settings <span id="settings-changed" class="text-muted"></span></summary>
+        <fieldset id="settings-form" class="settings"></fieldset>
+        <button id="settings-reset" class="btn btn-link btn-sm p-0" type="button">Reset to hevm's defaults</button>
+      </details>
       <div class="d-flex gap-2 align-items-center mb-2">
-        <button id="run" class="btn btn-primary btn-sm" type="button">Run hevm</button>
-        <button id="stop" class="btn btn-secondary btn-sm" type="button" hidden>Stop</button>
-        <span id="status" class="small text-muted"></span>
+        <button id="run" class="btn btn-primary btn-sm" type="button">Run</button>
+        <button id="stop" class="btn btn-danger btn-sm" type="button" disabled>Stop</button>
+        <span id="state" class="state idle" role="status"><span class="dot"></span><span class="label">Idle</span></span>
       </div>
+      <p id="status" class="small text-muted mb-2"></p>
       <section id="results"></section>
       <details id="output-wrap" class="small mt-2" hidden>
         <summary>hevm output</summary>
         <pre id="output"></pre>
       </details>
+      <section id="stats" class="stats small mt-3" hidden></section>
     </main>
     <script type="module" src="../src/remix/main.ts"></script>
   </body>
