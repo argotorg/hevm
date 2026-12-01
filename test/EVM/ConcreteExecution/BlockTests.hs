@@ -28,8 +28,11 @@ tests = testGroup "Concrete stack blocks"
       scratch <- newScratch
       cache <- newProgramCache
       let straightLine = [0x60,0xa5,0x80,0x90,0x01,0x50,0x5b,0x00] -- PUSH, DUP, SWAP, ADD, POP
+          division = [0x60,2,0x60,7,0x04,0]
           programs =
             [ straightLine
+            , division
+            , [0x60,0,0x60,7,0x04,0] -- zero divisor
             , [0x5b,0x60,0,0x56]                        -- backward jump until out of gas
             , [0x60,0x5b,0x60,1,0x56]                    -- jump into PUSH data
             , [0x60,0,0x60,0xff,0x57,0x5b,0]             -- false condition, invalid destination
@@ -42,7 +45,7 @@ tests = testGroup "Concrete stack blocks"
           single op = [op,0]
           oneStep = stToIO . execStateT (exec1 defaultConfig)
           observe v = (v.state.pc, v.state.gas, v.burned, v.state.stack)
-      forM_ (programs ++ map single ([1,3,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
+      forM_ (programs ++ map single ([1,3,4,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
         let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack ops))
         plan <- prepareProgram cache code
         forM_ [0,1,2,17,80,1023,1024] $ \depth -> forM_ [0,2,3,7,141,200] $ \gas -> do
@@ -70,6 +73,8 @@ tests = testGroup "Concrete stack blocks"
             assertEqual "jump into PUSH data is handed to exec1" 4 got.state.pc
           when (length ops == 65 && depth == 80 && gas == 200) $
             assertEqual "full scratch-boundary block" [0..63] (reverse reversePCs)
+          when (ops == division && depth == 0 && gas == 141) $
+            assertEqual "division stays in the decoded loop" [0,2,4] (reverse reversePCs)
           when (ops == straightLine && depth == 0 && gas == 141) $
             assertEqual "full affordable block" [0,2,3,4,5,6] (reverse reversePCs)
   , testCase "literal calldata offsets include partially padded and very large reads" $ do
