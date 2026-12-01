@@ -498,12 +498,19 @@ exec1 conf = do
 
         OpPush n' -> {-# SCC "OpPushN" #-} do
           let n = into n'
+              offset = vm.state.pc + 1
               !xs = case vm.state.code of
                 UnknownCode _ -> internalError "Cannot execute unknown code"
-                InitCode conc _ -> literalWord $ word $ padRight n $ BS.take n (BS.drop (1 + vm.state.pc) conc)
-                RuntimeCode (ConcreteRuntimeCode bs) -> literalWord $ word $ BS.take n $ BS.drop (1 + vm.state.pc) bs
+                InitCode conc _ -> literalWord $ word $ padRight n $ BS.take n (BS.drop offset conc)
+                RuntimeCode (ConcreteRuntimeCode bs)
+                  | n == 2, offset < BS.length bs - 1 ->
+                      let highByte = into (BS.index bs offset)
+                          lowByte = into (BS.index bs (offset + 1))
+                          immediate = highByte * 256 + lowByte
+                      in literalWord (W256 (Word256 (Word128 0 0) (Word128 0 immediate)))
+                  | otherwise -> literalWord $ word $ BS.take n $ BS.drop offset bs
                 RuntimeCode (SymbolicRuntimeCode ops) ->
-                  let bytes = V.take n $ V.drop (1 + vm.state.pc) ops
+                  let bytes = V.take n $ V.drop offset ops
                   in fromExprWord $ readWord (Lit 0) $ Expr.fromList $ padLeft' 32 bytes
           limitStack 1 $
             burn g_verylow $ do
@@ -519,14 +526,26 @@ exec1 conf = do
                   next
                   pushOperand y
 
-        OpSwap i -> {-# SCC "OpSwap" #-}
-          let idx = into i in
-          case splitAt idx stk of
-          (e0:middle, ei:after) ->
-            burn g_verylow $ do
-              next
-              assign' (#state % #stack) $ ei : middle ++ (e0 : after)
-          _ -> underrun
+        OpSwap depth -> {-# SCC "OpSwap" #-}
+          let finish = maybe underrun $ \xs -> burn g_verylow $ next >> assign' (#state % #stack) xs
+          in finish $ case (depth, stk) of
+            ( 1, xA:                               xB:xs) -> Just (xB:                               xA:xs)
+            ( 2, xA: a:                            xB:xs) -> Just (xB: a:                            xA:xs)
+            ( 3, xA: a:b:                          xB:xs) -> Just (xB: a:b:                          xA:xs)
+            ( 4, xA: a:b:c:                        xB:xs) -> Just (xB: a:b:c:                        xA:xs)
+            ( 5, xA: a:b:c:d:                      xB:xs) -> Just (xB: a:b:c:d:                      xA:xs)
+            ( 6, xA: a:b:c:d:e:                    xB:xs) -> Just (xB: a:b:c:d:e:                    xA:xs)
+            ( 7, xA: a:b:c:d:e:f:                  xB:xs) -> Just (xB: a:b:c:d:e:f:                  xA:xs)
+            ( 8, xA: a:b:c:d:e:f:g:                xB:xs) -> Just (xB: a:b:c:d:e:f:g:                xA:xs)
+            ( 9, xA: a:b:c:d:e:f:g:h:              xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:              xA:xs)
+            (10, xA: a:b:c:d:e:f:g:h:i:            xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:            xA:xs)
+            (11, xA: a:b:c:d:e:f:g:h:i:j:          xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:          xA:xs)
+            (12, xA: a:b:c:d:e:f:g:h:i:j:k:        xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:        xA:xs)
+            (13, xA: a:b:c:d:e:f:g:h:i:j:k:l:      xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:l:      xA:xs)
+            (14, xA: a:b:c:d:e:f:g:h:i:j:k:l:m:    xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:l:m:    xA:xs)
+            (15, xA: a:b:c:d:e:f:g:h:i:j:k:l:m:n:  xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:l:m:n:  xA:xs)
+            (16, xA: a:b:c:d:e:f:g:h:i:j:k:l:m:n:o:xB:xs) -> Just (xB: a:b:c:d:e:f:g:h:i:j:k:l:m:n:o:xA:xs)
+            _ -> Nothing
 
         OpLog n -> {-# SCC "OpLog" #-}
           notStatic $
@@ -576,7 +595,9 @@ exec1 conf = do
         OpXor -> {-# SCC "OpXor" #-} stackOp2 g_verylow Expr.xor
         OpNot -> {-# SCC "OpNot" #-} stackOp1 g_verylow Expr.not
 
-        OpByte -> {-# SCC "OpByte" #-} stackOp2 g_verylow (\i w -> fromExprWord $ Expr.padByte $ Expr.indexWord (asExprWord i) (asExprWord w))
+        OpByte -> {-# SCC "OpByte" #-} case eqT @t @Concrete of
+          Just Refl -> stackOp2 g_verylow Concrete.byteAt
+          Nothing -> stackOp2 g_verylow (\i w -> fromExprWord $ Expr.padByte $ Expr.indexWord (asExprWord i) (asExprWord w))
 
         OpShl -> {-# SCC "OpShl" #-} stackOp2 g_verylow Expr.shl
         OpShr -> {-# SCC "OpShr" #-} stackOp2 g_verylow Expr.shr
@@ -639,13 +660,19 @@ exec1 conf = do
           limitStack 1 . burn g_base $
             next >> pushSym vm.state.callEnv.callvalue
 
-        OpCalldataload -> {-# SCC "OpCalldataload" #-} exprStackOp1 g_verylow $
-        -- Reading past call data length should always return 0, but `Expr.readWord` wraps
-        -- around: a word read from within 31 bytes of 2^256 would see the start of calldata
-          \ind -> case (ind, vm.state.callEnv.calldata) of
-            (Lit i, ConcreteBuf bs) | i > (fromIntegral $ BS.length bs) -> Lit 0
-            _ | Just u <- Expr.upperBound ind, u <= maxBound - 31 -> Expr.readWord ind vm.state.callEnv.calldata
-            _ -> Expr.mul (Expr.lt ind (Lit (maxBound - 30))) (Expr.readWord ind vm.state.callEnv.calldata)
+        OpCalldataload -> {-# SCC "OpCalldataload" #-}
+          case (eqT @t @Concrete, vm.state.callEnv.calldata) of
+            (Just Refl, ConcreteBuf bs) -> stackOp1 g_verylow $ \offset ->
+              case toWord64 offset of
+                Just start | start < fromIntegral (BS.length bs) ->
+                  word $ padRight 32 $ BS.take 32 $ BS.drop (fromIntegral start) bs
+                _ -> 0
+            (_, calldata) -> exprStackOp1 g_verylow $ \ind ->
+              -- Expr.readWord wraps near 2^256. Calldata reads past the end return zero.
+              case (ind, calldata) of
+                (Lit i, ConcreteBuf bs) | i > fromIntegral (BS.length bs) -> Lit 0
+                _ | Just u <- Expr.upperBound ind, u <= maxBound - 31 -> Expr.readWord ind calldata
+                _ -> Expr.mul (Expr.lt ind (Lit (maxBound - 30))) (Expr.readWord ind calldata)
 
         OpCalldatasize -> {-# SCC "OpCalldatasize" #-}
           limitStack 1 . burn g_base $
@@ -964,6 +991,8 @@ exec1 conf = do
 
         OpJump -> {-# SCC "OpJump" #-}
           case stk of
+            target:xs | Just Refl <- eqT @t @Concrete ->
+              burn g_mid $ concreteJump target xs
             AsExpr x:xs ->
               burn g_mid $ withJumpTargetInRange conf x (vmError BadJumpDestination) $
                 forceConcreteLimitSz x 2 "JUMP: symbolic jumpdest" $ \x' ->
@@ -974,6 +1003,11 @@ exec1 conf = do
 
         OpJumpi -> {-# SCC "OpJumpi" #-}
           case stk of
+            target:condition:xs | Just Refl <- eqT @t @Concrete ->
+              burn g_high $
+                if condition == 0
+                then assign' (#state % #stack) xs >> next
+                else concreteJump target xs
             AsExpr x:AsExpr cond:xs -> withJumpTargetInRange conf x
               (burn g_high $ branch conf.maxDepth cond $ \case
                 False -> assign' (#state % #stack) xs >> next
@@ -3419,14 +3453,18 @@ accessUnboundedMemoryRange
   -> EVM t ()
 accessUnboundedMemoryRange _ 0 continue = continue
 accessUnboundedMemoryRange f l continue = do
-  m0 <- use (#state % #memorySize)
-  fees <- gets (.block.schedule)
-  -- lazily, each memory access would keep the previous frame states alive
-  let !m1 = 32 * ceilDiv (max m0 (f + l)) 32
-  burn (memoryCost fees m1 - memoryCost fees m0) $ do
-    assign (#state % #memorySize) m1
-    modifying' (#state % #symMemorySize) (fmap (Expr.max (Lit (into m1))))
-    continue
+  frame <- gets (.state)
+  let m0 = frame.memorySize
+      -- Force the new size so later accesses don't retain this frame.
+      !m1 = 32 * ceilDiv (max m0 (f + l)) 32
+  if m1 == m0 && isNothing frame.symMemorySize
+    then continue
+    else do
+      fees <- gets (.block.schedule)
+      burn (memoryCost fees m1 - memoryCost fees m0) $ do
+        assign (#state % #memorySize) m1
+        modifying' (#state % #symMemorySize) (fmap (Expr.max (Lit (into m1))))
+        continue
 
 accessMemoryRange
   :: VMOps t
@@ -3508,6 +3546,7 @@ copyBytesToMemory bs size srcOffset memOffset
 
 copyCallBytesToMemory
   :: VMOps t => Expr Buf -> Expr EWord -> Expr EWord -> EVM t ()
+copyCallBytesToMemory _ (Lit 0) _ = pure ()
 copyCallBytesToMemory bs size yOffset =
   copyBytesToMemory bs (Expr.min size (bufLength bs)) (Lit 0) yOffset
 
@@ -3666,6 +3705,11 @@ stackOp3 cost f =
       underrun
 
 -- * Bytecode data functions
+
+concreteJump :: W256 -> [W256] -> EVM Concrete ()
+concreteJump target xs = case toWord64 target of
+  Just n | n <= fromIntegral (maxBound :: Int) -> checkJump (fromIntegral n) xs
+  _ -> vmError BadJumpDestination
 
 checkJump :: VMOps t => Int -> [Operand t] -> EVM t ()
 checkJump x xs = noJumpIntoInitData x $ do
