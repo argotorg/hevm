@@ -1,0 +1,29 @@
+/* Remix's theme supplies Bootstrap and its colours; this is only what it lacks */
+body {
+  font-family: var(--font-family, system-ui, sans-serif);
+  font-size: 0.9rem;
+}
+
+pre,
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.test.fail {
+  border-color: var(--danger, #dc3545);
+}
+
+dl dt {
+  font-weight: 600;
+}
+
+dl dd {
+  margin-bottom: 0.25rem;
+}
+
+[hidden] {
+  display: none !important;
+}

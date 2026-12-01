@@ -10,7 +10,7 @@ import { segments, tokens } from "./highlight";
 import { newStats, onProgress, onStdout, testsDone, type Stats } from "./progress";
 import { describeResult, parseTestOutput, readableNumbers, type TestResult } from "./results";
 import { solExamples } from "./solExamples";
-import type { CompileError, Project } from "./solc";
+import { artifactPath, type CompileError, type Project } from "./solc";
 import type { DebugSession } from "./debugger-page";
 import type { WorkerStream } from "./worker";
 
@@ -54,7 +54,7 @@ function openDebugger(project: Project, args: string[], title: string, caption: 
 /** The runtime code of a compiled contract, e.g. "src/Main.sol:Example" */
 function runtimeCode(contract: string): string | undefined {
   const [path, name] = contract.split(":");
-  const artifact = lastProject?.files[`out/${path!.split("/").pop()}/${name}.json`];
+  const artifact = lastProject?.files[artifactPath(path!, name!)];
   return artifact ? (JSON.parse(artifact) as { deployedBytecode: { object: string } }).deployedBytecode.object : undefined;
 }
 

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>hevm</title>
+  </head>
+  <body>
+    <main class="p-3">
+      <p id="target" class="small text-muted">Compile a Solidity file, then check it here.</p>
+      <label class="form-label small" for="prefix">Check functions starting with</label>
+      <input id="prefix" class="form-control form-control-sm mb-1" value="prove_" spellcheck="false" />
+      <p class="small text-muted mb-2"><code>*</code> checks every function</p>
+      <div id="selection" class="small mb-2"></div>
+      <div class="d-flex gap-2 align-items-center mb-2">
+        <button id="run" class="btn btn-primary btn-sm" type="button">Run hevm</button>
+        <button id="stop" class="btn btn-secondary btn-sm" type="button" hidden>Stop</button>
+        <span id="status" class="small text-muted"></span>
+      </div>
+      <section id="results"></section>
+      <details id="output-wrap" class="small mt-2" hidden>
+        <summary>hevm output</summary>
+        <pre id="output"></pre>
+      </details>
+    </main>
+    <script type="module" src="../src/remix/main.ts"></script>
+  </body>
+</html>

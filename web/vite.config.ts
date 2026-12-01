@@ -9,7 +9,7 @@ export default defineConfig({
   worker: { format: "es" },
   build: {
     rollupOptions: {
-      input: { main: "index.html", debugger: "debugger/index.html" },
+      input: { main: "index.html", debugger: "debugger/index.html", remix: "remix/index.html" },
     },
   },
   server: hevm ? { proxy: Object.fromEntries(apiPaths.map((p) => [p, hevm])) } : {},

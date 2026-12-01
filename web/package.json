@@ -12,6 +12,8 @@
     "typecheck": "tsc --noEmit && tsc -p debugger --noEmit"
   },
   "devDependencies": {
+    "@remixproject/engine": "^0.3.44",
+    "@remixproject/engine-web": "^0.3.44",
     "@types/node": "^26.6.6",
     "playwright-core": "^1.65.1",
     "solc": "0.8.39",
@@ -26,6 +28,8 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.15",
     "@lezer/highlight": "^1.2.5",
+    "@remixproject/plugin": "^0.3.44",
+    "@remixproject/plugin-webview": "^0.3.44",
     "@replit/codemirror-lang-solidity": "^6.0.2",
     "codemirror": "^6.0.2"
   },
