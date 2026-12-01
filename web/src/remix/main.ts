@@ -47,6 +47,11 @@ let running = false;
 
 type State = "idle" | "running" | "done" | "stopped" | "error";
 
+/** One line in Remix's terminal, red for counterexamples and errors */
+function log(text: string, red = false) {
+  void call("terminal", "log", red ? { type: "error", value: text } : text).catch(() => {});
+}
+
 function setState(kind: State, label: string) {
   state.className = `state ${kind}`;
   state.querySelector(".label")!.textContent = label;
@@ -307,6 +312,7 @@ async function run() {
   runButton.disabled = true;
   stopButton.disabled = false;
   setState("running", "Running");
+  log(`Running hevm on ${c.target}...`);
   prefixInput.disabled = true;
   settingsForm.disabled = true;
   results.replaceChildren();
@@ -360,13 +366,15 @@ async function run() {
     outputWrap.hidden = false;
     if (!parsed.length || res.exitCode !== 0 && !failed) outputWrap.open = true;
     await annotate(parsed);
-    await call("terminal", "log", `hevm on ${c.target}: ${summary}`);
+    log(`hevm on ${c.target}: ${summary}`, failed > 0 || !parsed.length);
+    log("Done.");
   } catch (err) {
     clearInterval(clock);
     cancelAnimationFrame(frame);
     const message = String(err instanceof Error ? err.message : err);
     status.textContent = message;
     setState(message === "Stopped" ? "stopped" : "error", message === "Stopped" ? "Stopped" : "Error");
+    log(message === "Stopped" ? "Stopped." : `hevm failed: ${message}`, message !== "Stopped");
     renderStats(stats, elapsed(), false);
   } finally {
     running = false;

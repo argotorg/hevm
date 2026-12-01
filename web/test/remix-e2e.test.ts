@@ -132,7 +132,11 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
       { row: 21, column: 8, text: expect.stringContaining("prove_bounded fails for prove_bounded(12345)") as unknown, type: "error" },
       "contracts/Counter.sol",
     ]);
-    expect(made.find(([p]) => p === "terminal")?.slice(2)).toEqual([expect.stringMatching(/^hevm on contracts\/Counter.sol: 0 passed, 1 failed in \S+$/)]);
+    expect(made.filter(([p]) => p === "terminal").map((c) => c[2])).toEqual([
+      "Running hevm on contracts/Counter.sol...",
+      { type: "error", value: expect.stringMatching(/^hevm on contracts\/Counter.sol: 0 passed, 1 failed in \S+$/) as unknown },
+      "Done.",
+    ]);
 
     await card.locator("a").click();
     await expect.poll(async () => (await calls()).find(([p, m]) => p === "editor" && m === "highlight")?.slice(2)).toEqual([
@@ -198,13 +202,24 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
     await expect.poll(() => plugin.locator("#status").textContent(), { timeout: 60_000 }).toMatch(/^prove_slow · 0 of 1/);
     expect(await stateLabel()).toBe("Running");
     expect(await plugin.locator("#run").isDisabled()).toBe(true);
+    await calls();
     await plugin.locator("#stop").click();
     expect(await stateLabel()).toBe("Stopped");
+    await expect.poll(async () => (await calls()).filter(([p]) => p === "terminal").map((c) => c[2])).toEqual(["Stopped."]);
     expect(await plugin.locator("#stop").isDisabled()).toBe(true);
     expect(await plugin.locator("#run").isEnabled()).toBe(true);
     await compile("contracts/Counter.sol", [counter]);
     await run();
     expect(await plugin.locator("#status").textContent()).toMatch(/^0 passed, 1 failed in /);
     expect(await stateLabel()).toBe("Finished");
+  }, 300_000);
+
+  it("logs a pass in the terminal's normal colour", async () => {
+    await setPrefix("prove_");
+    await compile("contracts/Counter.sol", [{ ...counter, content: counter.content.replace("assert(c.count() != 12345);", "assert(c.count() == x);") }]);
+    await calls();
+    await run();
+    const lines = (await calls()).filter(([p]) => p === "terminal").map((c) => c[2]);
+    expect(lines).toEqual(["Running hevm on contracts/Counter.sol...", expect.stringMatching(/: 1 passed, 0 failed in /) as unknown, "Done."]);
   }, 300_000);
 });
