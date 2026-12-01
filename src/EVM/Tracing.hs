@@ -156,7 +156,7 @@ vmTraceStep vm =
     -- increment to match geth format
     , depth = 1 + length (vm.frames)
     -- reverse to match geth format
-    , stack = reverse $ forceLit <$> vm.state.stack
+    , stack = reverse vm.state.stack
     , error = readoutError vm.result
     }
   where

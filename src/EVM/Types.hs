@@ -776,6 +776,11 @@ data ExpectedRevert = ExpectedRevert
 
 data VMType = Symbolic | Concrete
 
+-- | The stack holds native words throughout a concrete frame.
+type family Operand (t :: VMType) = w | w -> t where
+  Operand Concrete = W256
+  Operand Symbolic = Expr EWord
+
 type family Gas (t :: VMType) = r | r -> t where
   Gas Symbolic = ()
   Gas Concrete = Word64
@@ -907,8 +912,8 @@ data FrameState (t :: VMType) = FrameState
   , codeContract :: Expr EAddr
   , code         :: ContractCode
   , pc           :: {-# UNPACK #-} !Int -- program counter in BYTES (not ops). PUSH ops will increment pc by more than 1
-  , stack        :: [Expr EWord]
-  , memory       :: Memory
+  , stack        :: [Operand t]
+  , memory       :: Memory t
   , memorySize   :: Word64
   , symMemorySize :: Maybe (Expr EWord) -- ^ the memory size, once an access had a symbolic offset or size
   , calldata     :: Expr Buf
@@ -926,11 +931,13 @@ data FrameState (t :: VMType) = FrameState
 deriving instance Show (FrameState Symbolic)
 deriving instance Show (FrameState Concrete)
 
-data Memory
-  = ConcreteMemory (MutableMemory)
-  | SymbolicMemory !(Expr Buf)
+-- Symbolic execution starts with concrete bytes and can promote the buffer
+-- to an expression. Concrete execution always owns a mutable byte vector.
+data Memory (t :: VMType) where
+  ConcreteMemory :: MutableMemory -> Memory t
+  SymbolicMemory :: !(Expr Buf) -> Memory Symbolic
 
-instance Show (Memory) where
+instance Show (Memory t) where
   show (ConcreteMemory _) = "<can't show mutable memory>"
   show (SymbolicMemory m) = show m
 
@@ -995,16 +1002,34 @@ data Contract = Contract
   }
   deriving (Show)
 
-class VMOps (t :: VMType) where
+-- Expression evaluation builds a node for symbolic inputs. The concrete
+-- stack instantiates these same opcode definitions directly at W256.
+class StackWord w where
+  asExprWord :: w -> Expr EWord
+  fromExprWord :: Expr EWord -> w
+  literalWord :: W256 -> w
+  finishWord :: w -> w
+  unaryWord :: (Expr EWord -> Expr EWord) -> (W256 -> W256) -> w -> w
+  binaryWord :: (Expr EWord -> Expr EWord -> Expr EWord) -> (W256 -> W256 -> W256) -> w -> w -> w
+  commutativeWord :: (Expr EWord -> Expr EWord -> Expr EWord) -> (W256 -> W256 -> W256) -> w -> w -> w
+  ternaryWord :: (Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord) -> (W256 -> W256 -> W256 -> W256) -> w -> w -> w -> w
+
+class StackWord (Operand t) => VMOps (t :: VMType) where
   burn' :: Gas t -> EVM t () -> EVM t ()
-  -- TODO: change to EvmWord t
-  burnExp :: Expr EWord -> EVM t () -> EVM t ()
+  burnExp :: Operand t -> EVM t () -> EVM t ()
   burnSha3 :: Expr EWord -> EVM t () -> EVM t ()
   burnCalldatacopy :: Expr EWord -> EVM t () -> EVM t ()
   burnCodecopy :: Expr EWord -> EVM t () -> EVM t ()
   burnExtcodecopy :: Expr EAddr -> Expr EWord -> EVM t () -> EVM t ()
   burnReturndatacopy :: Expr EWord -> EVM t () -> EVM t ()
   burnLog :: Expr EWord -> Word8 -> EVM t () -> EVM t ()
+
+  accessStackMemory :: Operand t -> Word64 -> EVM t () -> EVM t ()
+  -- Word accesses are called after gas and EVM memory expansion checks.
+  loadMemoryWord :: Operand t -> EVM t (Operand t)
+  storeMemoryWord :: Operand t -> Operand t -> EVM t ()
+  storeMemoryByte :: Operand t -> Operand t -> EVM t ()
+  setMemoryExpression :: Expr Buf -> EVM t ()
 
   initialGas :: Gas t
   ensureGas :: Word64 -> EVM t () -> EVM t ()

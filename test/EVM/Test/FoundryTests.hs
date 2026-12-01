@@ -13,7 +13,7 @@ import Control.Monad.IO.Class
 import Control.Monad.Reader (ReaderT)
 import Data.Foldable (toList)
 import Data.Map qualified as Map
-import Data.Text (Text, isPrefixOf, unpack)
+import Data.Text (Text, count, isPrefixOf, unpack)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -26,7 +26,7 @@ import EVM.Dapp (TestMethodFilter, TestMethodInfo(..))
 import EVM.Effects
 import EVM.Fetch qualified as Fetch
 import EVM.Solidity (BuildOutput(..), Contracts(..), ProjectType(..), SolcContract(..), SourceCache(..), SrcMap(..), readBuildOutput)
-import EVM.Test.Utils (WithOutput, assertRun, runForgeTest, runForgeTestResults, runForgeTestResultsCustom)
+import EVM.Test.Utils (WithOutput, assertRun, runForgeTest, runForgeTestResults, runForgeTestResultsCustom, runForgeTestResultsWith)
 import EVM.Types (regexMatches)
 
 foundryTestConfig :: Config
@@ -61,6 +61,25 @@ tests = testGroup "Foundry tests"
     , test "Trivial-Pass" $ do
         let testFile = "test/contracts/pass/trivial.sol"
         executeSingleMethod testFile "prove_true" >>= assertRun "test result" (True, True)
+    , test "symbolic caller in constructor and setUp" $ do
+        let file = "test/contracts/fail/symbolicSetupCaller.sol"
+        (methods, output) <- runForgeTestResultsWith id file
+          (\(TestMethodInfo _ (Sig name _)) -> "prove_" `isPrefixOf` name) Nothing Nothing False Fetch.noRpc
+        let expected = Map.fromList
+              [ ("prove_context", (True, True))
+              , ("prove_neverOne", (False, True))
+              , ("prove_neverTwo", (False, True))
+              , ("prove_survivingBranch", (True, True))
+              , ("setUp", (True, False)) ]
+        assertRun "both outcomes of setUp must reach the proofs" expected
+          (Map.fromList [(name, result) | ((_, name), result) <- methods], output)
+        liftIO $ assertEqual (unpack output) 2 (count "[validated]" output)
+    , test "bounded setup loop" $ do
+        let run limit = runForgeTestResultsWith id "test/contracts/pass/boundedSetup.sol"
+              (\(TestMethodInfo _ (Sig name _)) -> name == "prove_sum") Nothing (Just limit) False Fetch.noRpc
+            proof = (("BoundedSetup", "prove_sum"), (True, True))
+        run 2 >>= assertRun "another iteration is infeasible" [proof]
+        run 1 >>= assertRun "another iteration is feasible" [(("BoundedSetup", "setUp"), (True, False)), proof]
     , test "Foundry" $ do
         -- quick smokecheck to make sure that we can parse ForgeStdLib style build outputs
         -- return is a pair of (No Cex, No Warnings)

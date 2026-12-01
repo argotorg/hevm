@@ -13,6 +13,10 @@ start with `prove_`, and [invariants](#invariant-tests). This command supports b
 [Dapptools-](https://dapp.tools/)based projects. For a full listing of options,
 see `hevm test --help`. For common options, see [here](./common-options.md).
 
+hevm runs the constructor and `setUp()` symbolically, including gas reads.
+Each proof starts from every feasible setup path. Counterexample validation
+replays setup and the test with the model's concrete addresses.
+
 ## Simple example usage
 
 If you are inside a forge project that has already been built via `forge build
