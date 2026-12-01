@@ -5,7 +5,7 @@ module EVM.ConcreteExecution.ConcreteExecutionTests (tests) where
 
 import Control.Monad (forM_)
 import Control.Monad.ST (stToIO)
-import Control.Monad.State.Strict (execStateT, liftIO)
+import Control.Monad.State.Strict (execStateT, liftIO, modify')
 import Data.Bits (bit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -112,6 +112,14 @@ tests = testGroup "Concrete execution tests"
         assertEqual "complete returndata" (ConcreteBuf returned) result.state.returndata
         case result.state.memory of
           ConcreteMemory mem -> assertEqual "one-byte output" (BS.pack [97,1,99]) . BS.take 3 =<< stToIO (EVM.memoryBytes mem)
+  , testCase "CALL charges for a new recipient only when transferring value" $ do
+      vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (VM Concrete)
+      forM_ [(0,False,3600,1000), (0,True,3600,1000),
+             (1,False,37600,3300), (1,True,12600,3300)] $ \(value,exists,cost,gas) -> do
+        let charge = costOfCall vm.block.schedule exists (Lit value) 100000 1000 (LitAddr 0xca11)
+        charged <- stToIO $ flip execStateT vm $ charge $ \total forwarded ->
+          modify' $ \v -> v { state = v.state { stack = [into total, into forwarded] } } :: VM Concrete
+        assertEqual "cold call cost and forwarded gas" [cost,gas] charged.state.stack
   , testCase "silent-overflow-in-unchecked-arithmetic" $ expectValue (AbiUInt 8 245) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 250]
   , testCase "revert-on-arithmetic-overflow" $ expectRevert =<< executeSingleCall simpleCheckedArithmeticExample "C" "a" [AbiUInt 8 250]
   , testCase "unaligned-mload-survives-overwrite" $ do
