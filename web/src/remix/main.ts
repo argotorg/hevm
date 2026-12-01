@@ -162,18 +162,25 @@ function renderTest(t: TestResult) {
   return card;
 }
 
-async function clearEditor() {
-  await call("editor", "discardHighlight");
-  for (const file of annotated) await call("editor", "clearAnnotations", file);
+// Remix keeps a plugin's annotations across its reloads, so every source is cleared, not only
+// those this page annotated; it throws for a file the editor has not opened
+async function clearEditor(c: Compilation) {
+  await call("editor", "discardHighlight").catch(() => {});
+  const files = new Set([...annotated, ...c.sources.map((s) => s.path)]);
+  for (const file of files) await call("editor", "clearAnnotations", file).catch(() => {});
   annotated = new Set();
 }
 
 async function annotate(tests: TestResult[]) {
+  const seen = new Set<string>();
   for (const t of tests) {
     for (const c of t.counterexamples) {
       if (!c.at) continue;
       const text = `hevm: ${t.name.split("(")[0]} fails for ${readableNumbers(c.calldata)}: ${describeResult(c.result)}`;
-      await call("editor", "addAnnotation", { row: c.at.line - 1, column: c.at.column - 1, text, type: "error" }, c.at.file);
+      const key = `${c.at.file}:${c.at.line}:${text}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      await call("editor", "addAnnotation", { row: c.at.line - 1, column: c.at.column - 1, text, type: "error" }, c.at.file).catch(() => {});
       annotated.add(c.at.file);
     }
   }
@@ -317,7 +324,7 @@ async function run() {
   settingsForm.disabled = true;
   results.replaceChildren();
   outputWrap.hidden = true;
-  await clearEditor();
+  await clearEditor(c);
   const stats = newStats();
   const stdout: string[] = [];
   const started = performance.now();
