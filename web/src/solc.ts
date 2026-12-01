@@ -53,7 +53,7 @@ abstract contract Test {
 `,
 };
 
-interface StandardOutput {
+export interface StandardOutput {
   errors?: {
     severity: string;
     message: string;
@@ -124,7 +124,15 @@ export interface Project {
 /** Compiles the sources, with the Test base, into a project for `hevm test --root` */
 export function compileProject(solc: Soljson, sources: Source[], settings?: CompileSettings): Project {
   const all = [...sources, testBase];
-  const out = compileStandard(solc, all, settings);
+  return forgeOut(compileStandard(solc, all, settings), all);
+}
+
+// by the full source path, not forge's basename, which two sources can share; hevm names
+// contracts by the AST's absolutePath anyway
+export const artifactPath = (source: string, contract: string) => `out/${source}/${contract}.json`;
+
+/** solc's standard-JSON output and its sources, laid out as a forge project */
+export function forgeOut(out: StandardOutput, sources: Source[]): Project {
   const errors: CompileError[] = (out.errors ?? []).map((e) => ({
     severity: e.severity,
     message: e.message,
@@ -133,13 +141,12 @@ export function compileProject(solc: Soljson, sources: Source[], settings?: Comp
     start: e.sourceLocation?.start,
     end: e.sourceLocation?.end,
   }));
-  const files: Record<string, string | null> = Object.fromEntries(all.map((s) => [s.path, s.content]));
+  const files: Record<string, string | null> = Object.fromEntries(sources.map((s) => [s.path, s.content]));
   files["out/build-info"] = null;
   for (const [path, contracts] of Object.entries(out.contracts ?? {})) {
     const src = out.sources![path]!;
-    const dir = `out/${path.split("/").pop()}`;
     for (const [name, c] of Object.entries(contracts)) {
-      files[`${dir}/${name}.json`] = JSON.stringify({
+      files[artifactPath(path, name)] = JSON.stringify({
         abi: c.abi,
         storageLayout: c.storageLayout,
         bytecode: { object: "0x" + c.evm.bytecode.object, sourceMap: c.evm.bytecode.sourceMap },

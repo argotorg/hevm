@@ -86,3 +86,13 @@ $ cd web && npm install && npm run dev
 `npm test` there runs the TypeScript tests: unit tests, `hevm.wasm` under Node, and,
 after `npm run build`, the site in headless Chromium (`$CHROME`, default
 `/usr/bin/chromium`).
+
+`web/remix/` is a plugin for the [Remix IDE](https://remix.ethereum.org). It runs
+`hevm test` on Remix's last Solidity compilation and shows each counterexample at
+its source line in Remix's editor. A contract is a test when it has
+`bool public IS_TEST = true;`, so forge-std is not needed. The plugin checks the
+functions whose names start with a prefix you set (`prove_` by default, `*` for
+all), and leaves out `invariant_` functions. To try it, run `npm run dev` (or serve
+`npm run build`'s `dist/`), then in Remix open Plugin Manager → "Connect to a Local
+Plugin", with any name (e.g. `hevm`), URL `http://localhost:5173/remix/index.html`,
+type Iframe, and location Side panel.
