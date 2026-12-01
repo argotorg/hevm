@@ -73,6 +73,11 @@ tests = testGroup "Concrete execution tests"
   [ testCase "return-updated-input-argument" $ expectValue (AbiUInt 8 3) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 1]
   , testCase "silent-overflow-in-unchecked-arithmetic" $ expectValue (AbiUInt 8 245) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 250]
   , testCase "revert-on-arithmetic-overflow" $ expectRevert =<< executeSingleCall simpleCheckedArithmeticExample "C" "a" [AbiUInt 8 250]
+  , testCase "unaligned-mload-survives-overwrite" $ do
+      let original = AbiBytes 32 (BS.pack [0..31])
+          replacement = AbiBytes 32 (BS.pack [32..63])
+      res <- executeSingleCall unalignedMemoryExample "C" "overwrite" [original, replacement]
+      expectValue (AbiTuple (V.fromList [replacement, original])) res
   , testCase "cheat-assume-satisfied" $ expectValue (AbiUInt 8 42) =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 42]
   , testCase "cheat-assume-failing" $ expectError AssumeCheatFailed =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 5]
   , testCase "console-log-does-not-revert" $ do
@@ -270,6 +275,21 @@ simpleCheckedArithmeticExample = [here|
   contract C {
     function a(uint8 x) public returns (uint8 b) {
       b = x*2+1;
+    }
+  }
+|]
+
+unalignedMemoryExample :: Text
+unalignedMemoryExample = [here|
+  contract C {
+    function overwrite(bytes32 original, bytes32 replacement) public pure returns (bytes32, bytes32) {
+      assembly {
+        mstore(1, original)
+        let saved := mload(1)
+        mstore(1, replacement)
+        mstore(33, saved)
+        return(1, 64)
+      }
     }
   }
 |]
