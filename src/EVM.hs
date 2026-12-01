@@ -657,11 +657,12 @@ exec1 conf = do
 
         OpCalldataload -> {-# SCC "OpCalldataload" #-}
           case (eqT @t @Concrete, vm.state.callEnv.calldata) of
-            (Just Refl, ConcreteBuf bs) -> stackOp1 g_verylow $ \offset ->
-              case toWord64 offset of
-                Just start | start < fromIntegral (BS.length bs) ->
-                  word $ padRight 32 $ BS.take 32 $ BS.drop (fromIntegral start) bs
-                _ -> 0
+            (Just Refl, ConcreteBuf bs) -> case stk of
+              offset:xs -> burn g_verylow $ do
+                !value <- lift (Memory.readCalldataWord bs offset)
+                next
+                assign' (#state % #stack) (value : xs)
+              [] -> underrun
             (_, calldata) -> exprStackOp1 g_verylow $ \ind ->
               -- Expr.readWord wraps near 2^256. Calldata reads past the end return zero.
               case (ind, calldata) of

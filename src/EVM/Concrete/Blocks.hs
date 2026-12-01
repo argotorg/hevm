@@ -10,12 +10,13 @@ module EVM.Concrete.Blocks
   ) where
 
 import Control.Monad.ST (stToIO)
+import Data.ByteString qualified as BS
 import Data.Bits ((.&.), complement)
 import Data.Maybe (isNothing)
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
-import Witch (unsafeInto)
+import Witch (into, unsafeInto)
 
 import EVM (isValidJumpDest, isPrecompileAddr', memoryCost)
 import EVM.Concrete.Blocks.Plan
@@ -135,6 +136,29 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
                 stack' <- applyBlock scratch block stack
                 context' <- visitBlock block.pcs context
                 loop True block.endPC (gas-cost) memorySize (height+block.heightChange) stack' context'
+          ReadField field | height < 1024 && gas >= fees.g_base ->
+            let remaining = gas - fees.g_base
+                pushField !value = do
+                  context' <- visit pc context
+                  loop True (pc+1) remaining memorySize (height+1) (value:stack) context'
+                pushSize (ConcreteBuf bytes') = pushField (unsafeInto (BS.length bytes'))
+                pushSize _ = finish
+            in case field of
+              Caller -> case frame.callEnv.caller of
+                LitAddr addr -> pushField (into addr)
+                _ -> finish
+              CallValue -> case frame.callEnv.callvalue of
+                Lit value -> pushField value
+                _ -> finish
+              CallDataSize -> pushSize frame.callEnv.calldata
+              ReturnDataSize -> pushSize frame.returndata
+              RemainingGas -> pushField (into remaining)
+          LoadCallData -> case (stack, frame.callEnv.calldata) of
+            (offset:rest, ConcreteBuf calldata) | gas >= fees.g_verylow -> do
+              value <- stToIO (Memory.readCalldataWord calldata offset)
+              context' <- visit pc context
+              loop True (pc+1) (gas-fees.g_verylow) memorySize height (value:rest) context'
+            _ -> finish
           LoadWord -> case stack of
             offset:xs -> wordAccess offset $ \slice size remaining -> do
               value <- stToIO (Memory.readWord slice)
