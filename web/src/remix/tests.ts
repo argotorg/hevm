@@ -30,10 +30,7 @@ const notTests = new Set([
   "excludeArtifacts",
 ]);
 
-/** "*" for every function */
-export const allFunctions = "*";
-
-/** The deployable contracts with IS_TEST(), and their functions whose names start with the prefix */
+/** The deployable contracts with IS_TEST(), and their functions whose names start with the prefix, all for "" */
 export function testContracts(out: StandardOutput, prefix: string): TestContract[] {
   const found: TestContract[] = [];
   for (const [file, contracts] of Object.entries(out.contracts ?? {})) {
@@ -41,7 +38,7 @@ export function testContracts(out: StandardOutput, prefix: string): TestContract
       const fns = (c.abi as AbiEntry[]).filter((e) => e.type === "function" && e.name !== undefined).map((e) => e.name!);
       if (!fns.includes("IS_TEST") || !c.evm.bytecode.object) continue;
       const functions = [...new Set(fns)].filter(
-        (f) => !notTests.has(f) && !f.startsWith("invariant_") && (prefix === allFunctions || f.startsWith(prefix)),
+        (f) => !notTests.has(f) && !f.startsWith("invariant_") && f.startsWith(prefix),
       );
       found.push({ file, contract, functions });
     }

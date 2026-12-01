@@ -108,12 +108,16 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
     await plugin.locator("#prefix").fill(prefix);
   }
 
+  const stateLabel = () => plugin.locator("#state .label").textContent();
+
   async function run() {
     await plugin.locator("#run").click();
-    await plugin.locator("#run").waitFor({ state: "visible", timeout: 300_000 });
+    await expect.poll(() => plugin.locator("#stop").isDisabled(), { timeout: 300_000 }).toBe(true);
   }
 
   it("shows the functions it will check, and the counterexample where it fails", async () => {
+    expect(await stateLabel()).toBe("Idle");
+    expect(await plugin.locator("#stop").isDisabled()).toBe(true);
     await compile("contracts/Counter.sol", [counter]);
     await expect.poll(() => plugin.locator("#selection").textContent()).toContain("Checks 1 function:CounterTest: prove_bounded");
     await calls();
@@ -128,7 +132,7 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
       { row: 21, column: 8, text: expect.stringContaining("prove_bounded fails for prove_bounded(12345)") as unknown, type: "error" },
       "contracts/Counter.sol",
     ]);
-    expect(made.find(([p]) => p === "terminal")?.[2]).toMatchObject({ type: "error", value: expect.stringContaining("0 passed, 1 failed") as unknown });
+    expect(made.find(([p]) => p === "terminal")?.slice(2)).toEqual([expect.stringMatching(/^hevm on contracts\/Counter.sol: 0 passed, 1 failed in \S+$/)]);
 
     await card.locator("a").click();
     await expect.poll(async () => (await calls()).find(([p, m]) => p === "editor" && m === "highlight")?.slice(2)).toEqual([
@@ -139,8 +143,8 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
     ]);
   }, 300_000);
 
-  it("checks every function for *, and clears its old annotations", async () => {
-    await setPrefix("*");
+  it("checks every function for an empty prefix, and clears its old annotations", async () => {
+    await setPrefix("");
     expect(await plugin.locator("#selection").textContent()).toContain("CounterTest: check_other, prove_bounded");
     await run();
     expect(await plugin.locator(".test.fail").count()).toBe(2);
@@ -160,16 +164,47 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
     expect(await plugin.locator("#run").isDisabled()).toBe(true);
   });
 
+  it("passes changed settings to hevm, refuses bad ones, and shows statistics", async () => {
+    await compile("contracts/Counter.sol", [counter]);
+    await setPrefix("prove_");
+    await plugin.locator("#settings summary").click();
+    const loop = plugin.locator(".setting", { hasText: "Loop limit" }).locator("input");
+    await loop.fill("x");
+    expect(await plugin.locator("#settings-changed").textContent()).toBe("(invalid)");
+    await plugin.locator("#run").click();
+    expect(await plugin.locator("#status").textContent()).toBe("Loop limit: a whole number, at least -1");
+    await loop.fill("3");
+    await plugin.locator(".setting", { hasText: "Find all counterexamples" }).locator("input").check();
+    expect(await plugin.locator("#settings-changed").textContent()).toBe("(2 changed)");
+    await run();
+    expect(await plugin.locator("#output").textContent()).toContain(
+      "$ hevm test --prefix '' --match '^(prove_bounded)$' --max-iterations 3 --no-early-abort\n",
+    );
+    const stats = plugin.locator("#stats");
+    expect(await stats.locator("h2").textContent()).toBe("Statistics");
+    expect(await stats.locator(".counters").textContent()).toContain("Functions1 / 1");
+    const row = stats.locator("tr", { hasText: "prove_bounded" });
+    expect(await row.locator("td").last().textContent()).toBe("1");
+    expect(Number(await stats.locator("tr", { hasText: "prove_bounded" }).locator("td").nth(3).textContent())).toBeGreaterThan(0);
+    await plugin.locator("#settings-reset").click();
+    expect(await plugin.locator("#settings-changed").textContent()).toBe("");
+    expect(await loop.inputValue()).toBe("5");
+  }, 300_000);
+
   it("stops a run, and runs again after", async () => {
     await compile("contracts/Slow.sol", [slow]);
     await setPrefix("prove_");
     await plugin.locator("#run").click();
     await expect.poll(() => plugin.locator("#status").textContent(), { timeout: 60_000 }).toMatch(/^prove_slow · 0 of 1/);
+    expect(await stateLabel()).toBe("Running");
+    expect(await plugin.locator("#run").isDisabled()).toBe(true);
     await plugin.locator("#stop").click();
-    expect(await plugin.locator("#status").textContent()).toBe("Stopped");
-    expect(await plugin.locator("#run").isVisible()).toBe(true);
+    expect(await stateLabel()).toBe("Stopped");
+    expect(await plugin.locator("#stop").isDisabled()).toBe(true);
+    expect(await plugin.locator("#run").isEnabled()).toBe(true);
     await compile("contracts/Counter.sol", [counter]);
     await run();
     expect(await plugin.locator("#status").textContent()).toMatch(/^0 passed, 1 failed in /);
+    expect(await stateLabel()).toBe("Finished");
   }, 300_000);
 });

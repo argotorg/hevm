@@ -3,12 +3,13 @@ import { PluginClient } from "@remixproject/plugin";
 import { createClient } from "@remixproject/plugin-webview";
 import { $, el } from "../dom";
 import { progressPath, stripAnsi } from "../hevm";
-import { newStats, onProgress, onStdout, testsDone } from "../progress";
+import { newStats, onProgress, onStdout, testsDone, type Stats } from "../progress";
 import { describeResult, parseTestOutput, readableNumbers, type Counterexample, type TestResult } from "../results";
 import { forgeOut, type Source, type StandardOutput } from "../solc";
 import type { WorkerStream } from "../worker";
 import { Runner } from "./runner";
-import { allFunctions, selectArgs, testContracts, type TestContract } from "./tests";
+import { defaults, invalid, restore, settings, settingsArgs, type Values } from "./settings";
+import { selectArgs, testContracts, type TestContract } from "./tests";
 
 interface Compilation {
   target: string;
@@ -33,11 +34,23 @@ const selection = $<HTMLElement>("selection");
 const runButton = $<HTMLButtonElement>("run");
 const stopButton = $<HTMLButtonElement>("stop");
 const status = $<HTMLElement>("status");
+const state = $<HTMLElement>("state");
 const results = $<HTMLElement>("results");
 const outputWrap = $<HTMLDetailsElement>("output-wrap");
 const output = $<HTMLElement>("output");
+const settingsForm = $<HTMLFieldSetElement>("settings-form");
+const settingsChanged = $<HTMLElement>("settings-changed");
+const statsSection = $<HTMLElement>("stats");
 
 let compilation: Compilation | undefined;
+let running = false;
+
+type State = "idle" | "running" | "done" | "stopped" | "error";
+
+function setState(kind: State, label: string) {
+  state.className = `state ${kind}`;
+  state.querySelector(".label")!.textContent = label;
+}
 let annotated = new Set<string>();
 
 function compilationOf(target: string, output: StandardOutput, remix: RemixSources, input?: string): Compilation {
@@ -53,7 +66,7 @@ function compilationOf(target: string, output: StandardOutput, remix: RemixSourc
   };
 }
 
-const prefix = () => prefixInput.value.trim() || allFunctions;
+const prefix = () => prefixInput.value.trim();
 
 function selected(): TestContract[] {
   return compilation ? testContracts(compilation.output, prefix()) : [];
@@ -95,7 +108,7 @@ function showSelection() {
     }
     selection.append(el("p", "mb-1", `Checks ${count} function${count === 1 ? "" : "s"}:`), list);
   }
-  runButton.disabled = !count;
+  runButton.disabled = running || !count;
 }
 
 function setCompilation(c: Compilation) {
@@ -117,7 +130,7 @@ function renderTest(t: TestResult) {
   const body = el("div", "card-body p-2");
   const head = el("div", "d-flex gap-2 align-items-center");
   const badge = { pass: "bg-success", fail: "bg-danger", running: "bg-secondary" }[t.status];
-  head.append(el("span", `badge ${badge}`, t.status === "running" ? "…" : t.status.toUpperCase()), el("code", "name", t.name));
+  head.append(el("span", `badge ${badge}`, t.status === "running" ? "…" : t.status.toUpperCase()), el("span", "name mono", t.name));
   body.append(head);
   if (t.status === "pass" && !t.counterexamples.length) body.append(el("p", "small text-muted mb-0 mt-1", "No input breaks it."));
   for (const c of t.counterexamples) {
@@ -163,6 +176,108 @@ async function annotate(tests: TestResult[]) {
 
 const fmt = (secs: number) => (secs < 10 ? secs.toFixed(1) : secs.toFixed(0)) + "s";
 
+const settingsKey = "hevm-remix-settings";
+let values: Values = defaults();
+try {
+  values = restore(JSON.parse(localStorage.getItem(settingsKey) ?? "null"));
+} catch {}
+
+function settingsErrors(): string[] {
+  return settings.map((s) => invalid(s, values[s.key]!)).filter((e) => e !== undefined);
+}
+
+function showSettingsState() {
+  const changed = settingsArgs(values).filter((a) => a.startsWith("--")).length;
+  const errors = settingsErrors();
+  settingsChanged.textContent = errors.length ? "(invalid)" : changed ? `(${changed} changed)` : "";
+  try {
+    localStorage.setItem(settingsKey, JSON.stringify(values));
+  } catch {}
+}
+
+function renderSettings() {
+  settingsForm.replaceChildren();
+  for (const s of settings) {
+    const row = el("label", s.kind === "bool" ? "setting check" : "setting");
+    row.title = s.help;
+    const name = el("span", undefined, s.label);
+    if (s.kind === "bool") {
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = values[s.key] === true;
+      box.addEventListener("change", () => {
+        values[s.key] = box.checked;
+        showSettingsState();
+      });
+      row.append(box, name);
+    } else if (s.kind === "choice") {
+      const select = el("select", "form-select form-select-sm");
+      for (const c of s.choices) select.append(new Option(c, c, false, values[s.key] === c));
+      select.addEventListener("change", () => {
+        values[s.key] = select.value;
+        showSettingsState();
+      });
+      row.append(name, select);
+    } else {
+      const input = el("input", "form-control form-control-sm");
+      input.inputMode = "numeric";
+      input.value = values[s.key] as string;
+      input.placeholder = s.optional ? "no limit" : s.def;
+      input.addEventListener("input", () => {
+        values[s.key] = input.value;
+        input.classList.toggle("is-invalid", invalid(s, input.value) !== undefined);
+        showSettingsState();
+      });
+      row.append(name, input);
+    }
+    settingsForm.append(row);
+  }
+  showSettingsState();
+}
+
+/** The run as a command line, to repeat it with hevm in a forge project */
+function commandLine(args: string[]): string {
+  const quote = (a: string) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", "'\\''")}'`);
+  return ["hevm", ...args].map(quote).join(" ");
+}
+
+function renderStats(stats: Stats, elapsed: number, running: boolean) {
+  const counters = el("dl", "counters");
+  const add = (k: string, v: string) => {
+    const item = el("div");
+    item.append(el("dt", undefined, k), el("dd", undefined, v));
+    counters.append(item);
+  };
+  add("Functions", `${testsDone(stats)} / ${stats.total || "?"}`);
+  add("Paths", String(stats.paths));
+  add("Branches", String(stats.forks));
+  add("SMT queries", stats.queriesDone + (stats.queriesInFlight ? ` (+${stats.queriesInFlight})` : ""));
+  add("Solver time", fmt(stats.solveSecs));
+  add("Elapsed", fmt(elapsed));
+  const parts: HTMLElement[] = [el("h2", undefined, running ? "Statistics (running)" : "Statistics"), counters];
+  if (stats.tests.length) {
+    const table = el("table");
+    const row = (cells: string[], tag: "th" | "td" = "td") => {
+      const tr = el("tr");
+      cells.forEach((c, i) => tr.append(el(tag, i ? "num" : undefined, c)));
+      return tr;
+    };
+    table.append(row(["Function", "Paths", "Branches", "Queries", "Solver", "Time", "Cex"], "th"));
+    for (const t of stats.tests) {
+      const tr = row([t.name.split("(")[0]!, String(t.paths), String(t.forks), String(t.queries), fmt(t.solveSecs), t.secs === undefined ? "…" : fmt(t.secs), String(t.cex)]);
+      tr.firstElementChild!.setAttribute("title", t.name);
+      table.append(tr);
+    }
+    const wrap = el("div", "table-wrap");
+    wrap.append(table);
+    parts.push(wrap);
+  }
+  const results = Object.entries(stats.results).map(([r, n]) => `${n} ${r}`).join(", ");
+  if (results) parts.push(el("p", "text-muted mb-0", `Solver answers: ${results}`));
+  statsSection.replaceChildren(...parts);
+  statsSection.hidden = false;
+}
+
 async function lastCompilation(): Promise<Compilation | undefined> {
   const last = (await call("solidity", "getCompilationResult")) as { data?: StandardOutput; source?: RemixSources } | null;
   if (!last?.data || !last.source) return undefined;
@@ -179,11 +294,21 @@ async function run() {
     setCompilation(last);
     if (runButton.disabled) return;
   }
+  const errors = settingsErrors();
+  if (errors.length) {
+    status.textContent = errors.join("; ");
+    $<HTMLDetailsElement>("settings").open = true;
+    return;
+  }
   const c = compilation!;
   const tests = selected();
-  runButton.hidden = true;
-  stopButton.hidden = false;
+  const args = ["test", ...selectArgs(tests), ...settingsArgs(values)];
+  running = true;
+  runButton.disabled = true;
+  stopButton.disabled = false;
+  setState("running", "Running");
   prefixInput.disabled = true;
+  settingsForm.disabled = true;
   results.replaceChildren();
   outputWrap.hidden = true;
   await clearEditor();
@@ -195,6 +320,7 @@ async function run() {
     const current = stats.tests.at(-1);
     const name = current && current.secs === undefined ? `${current.name.split("(")[0]} · ` : "";
     status.textContent = `${name}${testsDone(stats)} of ${stats.total || "?"} · ${stats.queriesDone} SMT queries · ${fmt(elapsed())}`;
+    renderStats(stats, elapsed(), true);
   };
   const showTests = () => {
     const parsed = parseTestOutput(stdout.join("\n"));
@@ -218,8 +344,7 @@ async function run() {
   };
   try {
     const project = forgeOut(c.output, c.sources);
-    const args = ["test", "--root", "/", "--progress-log", progressPath, ...selectArgs(tests)];
-    const res = await runner.run(args, project.files, onStream);
+    const res = await runner.run([...args, "--root", "/", "--progress-log", progressPath], project.files, onStream);
     clearInterval(clock);
     cancelAnimationFrame(frame);
     stdout.splice(0, stdout.length, ...res.stdout.split("\n"));
@@ -229,23 +354,36 @@ async function run() {
       ? `${parsed.length - failed} passed, ${failed} failed in ${fmt(elapsed())}`
       : `hevm checked nothing (exit code ${res.exitCode})`;
     status.textContent = summary;
-    output.textContent = stripAnsi([res.stdout, res.stderr].filter(Boolean).join("\n"));
+    setState(parsed.length ? "done" : "error", parsed.length ? "Finished" : "Error");
+    renderStats(stats, elapsed(), false);
+    output.textContent = stripAnsi([`$ ${commandLine(args)}`, res.stdout, res.stderr].filter(Boolean).join("\n"));
     outputWrap.hidden = false;
     if (!parsed.length || res.exitCode !== 0 && !failed) outputWrap.open = true;
     await annotate(parsed);
-    await call("terminal", "log", { type: failed ? "error" : "info", value: `hevm on ${c.target}: ${summary}` });
+    await call("terminal", "log", `hevm on ${c.target}: ${summary}`);
   } catch (err) {
     clearInterval(clock);
     cancelAnimationFrame(frame);
-    status.textContent = String(err instanceof Error ? err.message : err);
+    const message = String(err instanceof Error ? err.message : err);
+    status.textContent = message;
+    setState(message === "Stopped" ? "stopped" : "error", message === "Stopped" ? "Stopped" : "Error");
+    renderStats(stats, elapsed(), false);
   } finally {
-    runButton.hidden = false;
-    stopButton.hidden = true;
+    running = false;
+    stopButton.disabled = true;
+    runButton.disabled = false;
+    showSelection();
     prefixInput.disabled = false;
+    settingsForm.disabled = false;
   }
 }
 
 prefixInput.addEventListener("input", showSelection);
+$("settings-reset").addEventListener("click", () => {
+  values = defaults();
+  renderSettings();
+});
+renderSettings();
 runButton.addEventListener("click", () => void run());
 stopButton.addEventListener("click", () => runner.stop());
 

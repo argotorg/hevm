@@ -6,7 +6,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { runHevm } from "../src/hevm";
 import { parseTestOutput } from "../src/results";
 import { compileStandard, forgeOut, type Soljson, type Source } from "../src/solc";
-import { allFunctions, selectArgs, testContracts } from "../src/remix/tests";
+import { selectArgs, testContracts } from "../src/remix/tests";
+import { defaults, invalid, restore, settings, settingsArgs } from "../src/remix/settings";
 
 const wasmPath = fileURLToPath(new URL("../../dist-wasm/hevm.wasm", import.meta.url));
 const solc = createRequire(import.meta.url)("solc/soljson.js") as Soljson;
@@ -72,8 +73,8 @@ contract CounterTest {
 const sources = [counter, counterTest];
 const output = compileStandard(solc, sources);
 
-async function hevmTest(prefix: string) {
-  const args = ["test", "--root", "/", ...selectArgs(testContracts(output, prefix))];
+async function hevmTest(prefix: string, extra: string[] = []) {
+  const args = ["test", "--root", "/", ...selectArgs(testContracts(output, prefix)), ...extra];
   const run = await runHevm(module, args, { files: forgeOut(output, sources).files });
   return Object.fromEntries(parseTestOutput(run.stdout).map((t) => [t.name.split("(")[0], t]));
 }
@@ -86,8 +87,8 @@ describe("choosing the functions to check", () => {
     ]);
   });
 
-  it("takes every function for *, but never setUp, IS_TEST or invariants", () => {
-    expect(testContracts(output, allFunctions)[0]!.functions.sort()).toEqual(["check_other", "prove_bounded", "prove_small"]);
+  it("takes every function for an empty prefix, but never setUp, IS_TEST or invariants", () => {
+    expect(testContracts(output, "")[0]!.functions.sort()).toEqual(["check_other", "prove_bounded", "prove_small"]);
   });
 
   it("matches the names exactly", () => {
@@ -107,9 +108,9 @@ describe("hevm test on the plugin's selection", () => {
     });
   });
 
-  it("checks other prefixes, and all functions for *", async () => {
+  it("checks other prefixes, and all functions for an empty one", async () => {
     expect(Object.keys(await hevmTest("check_"))).toEqual(["check_other"]);
-    const all = await hevmTest(allFunctions);
+    const all = await hevmTest("");
     expect(Object.keys(all).sort()).toEqual(["check_other", "prove_bounded", "prove_small"]);
     expect(all.check_other!.counterexamples[0]!.calldata).toBe("check_other(7)");
   });
@@ -126,5 +127,50 @@ describe("hevm test on the plugin's selection", () => {
       "out/other/Counter.sol/Counter.json",
       "out/tests/Counter.sol/CounterTest.json",
     ]);
+  });
+});
+
+const changed = {
+  smtTimeout: "60",
+  branchTimeout: "5",
+  maxIterations: "3",
+  askSmtIterations: "2",
+  loopHeuristic: "Naive",
+  maxDepth: "50",
+  maxDynSize: "16",
+  maxWidth: "50",
+  noEarlyAbort: true,
+  promiseNoReent: true,
+  noAbstractArith: true,
+};
+
+describe("settings", () => {
+  it("passes nothing for hevm's defaults", () => {
+    expect(settingsArgs(defaults())).toEqual([]);
+    expect(settings.every((s) => invalid(s, s.def) === undefined)).toBe(true);
+  });
+
+  it("passes what changed", () => {
+    expect(settingsArgs({ ...defaults(), maxIterations: " -1 ", noEarlyAbort: true })).toEqual(["--max-iterations", "-1", "--no-early-abort"]);
+    expect(Object.keys(changed).sort()).toEqual(settings.map((s) => s.key).sort());
+  });
+
+  it("finds bad values", () => {
+    const loop = settings.find((s) => s.key === "maxIterations")!;
+    expect(invalid(loop, "-2")).toBe("Loop limit: a whole number, at least -1");
+    expect(invalid(loop, "2.5")).toBeDefined();
+    expect(invalid(loop, "")).toBeDefined();
+    expect(invalid(settings.find((s) => s.key === "maxDepth")!, "")).toBeUndefined();
+  });
+
+  it("restores saved values, keeping only known keys of the right type", () => {
+    expect(restore({ maxIterations: "7", noEarlyAbort: "yes", other: 1 })).toEqual({ ...defaults(), maxIterations: "7" });
+    expect(restore(null)).toEqual(defaults());
+  });
+
+  it("are all flags hevm.wasm accepts", async () => {
+    const res = await hevmTest("prove_", settingsArgs({ ...defaults(), ...changed }));
+    expect(res.prove_bounded!.status).toBe("fail");
+    expect(res.prove_small!.status).toBe("pass");
   });
 });
