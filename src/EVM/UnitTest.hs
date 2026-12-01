@@ -14,7 +14,7 @@ import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Format
 import EVM.Solidity
-import EVM.SymExec (Postcondition, defaultVeriOpts, verify, verifyResult, extractCex, panicMsg, VeriOpts(..), groupIssues, groupPartials, IterConfig(..), LoopHeuristic, defaultIterConf)
+import EVM.SymExec (freezeVM, interpretVMAbortable, runExpr, Postcondition, defaultVeriOpts, verifyAbortable, verifyResult, extractCex, panicMsg, VeriOpts(..), groupIssues, groupPartials, IterConfig(..), LoopHeuristic, defaultIterConf)
 import EVM.SymExec.Calldata (symAbiArgSupported, symCalldata)
 import EVM.SymExec.Cex (prettyCalldata, calldataFromCex, subModel)
 import EVM.Types
@@ -27,10 +27,14 @@ import EVM.Progress qualified as Progress
 import EVM.Invariant
 import EVM.Invariant.Driver (concreteAddr)
 import EVM.Invariant.Driver qualified as Invariant
+import EVM.Keccak.Preimages qualified as Preimages
 
-import Control.Monad (void, when, unless, forM, forM_, mfilter)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
+import Control.Concurrent.STM.TVar (newTVarIO, readTVarIO)
+import Control.Monad (when, unless, forM, forM_, mfilter)
 import Control.Monad.ST (RealWorld, ST, stToIO)
-import Control.Monad.State.Strict (execState, get, put, liftIO, runStateT)
+import Control.Monad.State.Strict (execState, execStateT, get, put, liftIO, runStateT)
 import Optics.Core
 import Optics.State
 import Optics.State.Operators
@@ -41,7 +45,7 @@ import Data.ByteString.Char8 qualified as BS
 import Data.ByteString.Internal (c2w)
 import Data.ByteString.Lazy qualified as BSLazy
 import Data.Decimal (DecimalRaw(..))
-import Data.Either (fromRight)
+import Data.Either (fromRight, partitionEithers)
 import Data.Foldable (Foldable(..), toList)
 import Data.List qualified as List
 import Data.Map (Map)
@@ -154,7 +158,7 @@ unitTestResultsNamed opts bo@(BuildOutput (Contracts cs) _) = do
 
 -- | Assuming a constructor is loaded, this stepper will run the constructor
 -- to create the test contract, give it an initial balance, and run `setUp()'.
-initializeUnitTest :: UnitTestOptions -> SolcContract -> Stepper Concrete ()
+initializeUnitTest :: VMOps t => UnitTestOptions -> SolcContract -> Stepper t ()
 initializeUnitTest opts theContract = do
   let addr = opts.testParams.address
 
@@ -163,9 +167,12 @@ initializeUnitTest opts theContract = do
     pushTrace (EntryTrace "constructor")
 
   -- Constructor is loaded; run until it returns code
-  void Stepper.execFully
+  vm <- Stepper.runFully
+  let deployed = case vm.result of
+        Just (VMSuccess _) -> True
+        _ -> False
 
-  Stepper.evm $ do
+  Stepper.evm $ when deployed $ do
     -- Give a balance to the test target
     #env % #contracts % ix addr % #balance %= (`Expr.add` (Lit opts.testParams.balanceCreate))
 
@@ -178,10 +185,68 @@ initializeUnitTest opts theContract = do
       pushTrace (EntryTrace "setUp()")
 
   -- Let `setUp()' run to completion
-  res <- Stepper.execFully
-  Stepper.evm $ case res of
-    Left e -> pushTrace (ErrorTrace e)
+  res <- Stepper.runFully
+  Stepper.evm $ case res.result of
+    Just (VMFailure e) -> pushTrace (ErrorTrace e)
     _ -> popTrace
+
+-- Keep the final VM and its path conditions together. A failed or incomplete
+-- setup must be reported even when another path reached the test successfully.
+symbolicOutcomes :: App m => UnitTestOptions -> Text -> VM Symbolic -> Stepper Symbolic (Expr End)
+  -> m ([Text], [VM Symbolic])
+symbolicOutcomes opts entry vm program = do
+  abort <- liftIO $ newTVarIO False
+  let fetcher = Fetch.oracle opts.solvers opts.sess opts.rpcInfo
+  ends <- interpretVMAbortable abort fetcher (makeVeriOpts opts).iterConf vm program $ \leaf end _ -> do
+    let constraints = end.constraints <> Preimages.recordedProps end.keccakPreImgs
+    let keep = case leaf of
+          Success {} -> Just . Right <$> liftIO (stToIO (freezeVM end))
+          _ -> do
+            detail <- failOutput end opts entry
+            pure $ Just $ Left (pack (prettyvmresult leaf) <> "\n" <> detail)
+    if null constraints then keep else checkBranchSat opts.solvers constraints >>= \case
+      Qed -> pure Nothing
+      Cex _ -> keep
+      Unknown why -> pure $ Just $ Left ("solver returned unknown: " <> pack why)
+      Error why -> pure $ Just $ Left (pack why)
+  pure $ partitionEithers (catMaybes ends)
+
+symbolicSetup :: App m => UnitTestOptions -> SolcContract -> m ([Text], [VM Symbolic])
+symbolicSetup opts contract = do
+  vm <- liftIO $ stToIO $ initialUnitTestVm opts contract
+  (errors, vms) <- symbolicOutcomes opts "setUp()" vm $ do
+    Stepper.enter contract.contractName
+    initializeUnitTest opts contract
+    runExpr
+  let failures = errors <> ["no feasible setup path" | null errors && null vms]
+  forM_ failures $ \failOut ->
+    liftIO $ opts.printOut $ "   \x1b[31m[BAIL]\x1b[0m setUp() \n" <> indentLines 3 failOut
+  pure (failures, vms)
+
+-- Replay initialization as well as the test with the addresses chosen by the
+-- model. Setup can store those addresses or branch on them before the test.
+replaySetup :: App m => UnitTestOptions -> SolcContract -> SMTCex -> m (Err (VM Concrete))
+replaySetup opts contract cex = do
+  let concrete = replayOptions opts cex.addrs
+  vm <- liftIO $ stToIO $ initialUnitTestVm concrete contract
+  done <- Stepper.interpret (Fetch.concreteOracle opts.sess opts.rpcInfo) vm $ do
+    Stepper.enter contract.contractName
+    initializeUnitTest concrete contract
+    Stepper.evm get
+  pure $ case done.result of
+    Just (VMSuccess _) -> Right done
+    result -> Left $ "concrete test initialization failed: " <> show result
+
+replayOptions :: UnitTestOptions -> Map (Expr EAddr) Addr -> UnitTestOptions
+replayOptions opts addrs = opts { testParams = params
+  { caller = resolveAddr addrs 0xdeadbeef params.caller
+  , origin = resolveAddr addrs 0xdeadbeef params.origin
+  , coinbase = resolveAddr addrs 0 params.coinbase } }
+  where params = opts.testParams
+
+resolveAddr :: Map (Expr EAddr) Addr -> Addr -> Expr EAddr -> Expr EAddr
+resolveAddr addrs fallback a@(SymAddr _) = LitAddr $ Map.findWithDefault fallback a addrs
+resolveAddr _ _ a = a
 
 validateCex :: forall m . App m
   => UnitTestOptions
@@ -191,14 +256,9 @@ validateCex :: forall m . App m
   -> ReproducibleCex
   -> m (Bool, Either EvmError (Expr Buf))
 validateCex uTestOpts fetcher vm0 cexAddrs repCex = do
-  let concAddr dflt a = case a of
-        SymAddr _ -> LitAddr $ Map.findWithDefault dflt a cexAddrs
-        _ -> a
-      params = uTestOpts.testParams
-      utoConc = uTestOpts { testParams = params { caller = concAddr 0xdeadbeef params.caller
-                                                , origin = concAddr 0xdeadbeef params.origin }}
+  let utoConc = replayOptions uTestOpts cexAddrs
       vm = vm0 & set (#tx % #origin) utoConc.testParams.origin
-               & over (#block % #coinbase) (concAddr 0)
+               & over (#block % #coinbase) (resolveAddr cexAddrs 0)
   conf <- readConfig
   when conf.debug $ liftIO $ putStrLn $ "Repro running function: " <> show utoConc.testParams.address <>
     " with caller: " <> show utoConc.testParams.caller <> ", gas: " <> show utoConc.testParams.gasCall <>
@@ -242,26 +302,29 @@ runUnitTestContract
   unless (Map.member contract.contractName (getContractsMap buildOut.contracts)) $ internalError $ "Contract " ++ unpack contract.contractName ++ " not found"
   liftIO $ printOut $ "Checking " <> Text.pack (show (length testSigs)) <> " function(s) in contract " <> contract.contractName <> "\n"
   -- Construct the initial VM and begin the contract's constructor
-  vm0 :: VM Concrete <- liftIO $ stToIO $ initialUnitTestVm opts contract
-  vm1 <- Stepper.interpret (Fetch.concreteOracle sess rpcInfo) vm0 $ do
-    Stepper.enter contract.contractName
-    initializeUnitTest opts contract
-    Stepper.evm get
+  (failures, vms) <- symbolicSetup opts contract
 
-  writeTraceDapp dapp vm1
-  failOut <- failOutput vm1 opts "setUp()"
-  case vm1.result of
-    Just (VMFailure _) -> do
-      liftIO $ printOut $ "   \x1b[31m[BAIL]\x1b[0m setUp() \n" <> indentLines 3 failOut
-      pure [(named "setUp", (True, False))]
-    Just (VMSuccess _) -> do
-      inv <- if any isInvariant testSigs then Just <$> invariantContext opts vm1 contract buildOut.sources else pure Nothing
+  mapM_ (writeTraceDapp dapp) vms
+  results <- case vms of
+    [] -> pure []
+    _ -> do
+      inv <- if any isInvariant testSigs then Just <$> mapM (\vm -> invariantContext opts vm contract buildOut.sources) vms else pure Nothing
       forM (zip [1..] testSigs) $ \(i, s@(Sig name _)) -> fmap (named name,) $ case inv of
-        Just ctx | isInvariant s -> invariantRun opts ctx (i, length testSigs) s
-        _ -> symRun opts vm1 (i, length testSigs) s buildOut.sources
-    _ -> internalError "setUp() did not end with a result"
+        Just ctxs | isInvariant s -> checkInvariantPaths ctxs (i, length testSigs) s
+        _ -> symRun opts contract vms (i, length testSigs) s buildOut.sources
+  pure $ [(named "setUp", (True, False)) | not (null failures)] <> results
   where
     named name = (Text.takeWhileEnd (/= ':') contract.contractName, name)
+    checkInvariantPaths ctxs count sig@(Sig name _) = do
+      let numPaths = length ctxs
+      paths <- forM (zip [1 :: Int ..] ctxs) $ \(i, setup) -> do
+        when (numPaths > 1) $ liftIO $ printOut $ "Setup path " <> pack (show i) <> " of " <> pack (show numPaths) <> "\n"
+        case setup of
+          Right ctx -> invariantRun opts ctx count sig
+          Left why -> do
+            liftIO $ printOut $ "   [FAIL] " <> name <> ": " <> why <> "\n"
+            pure (True, False)
+      pure (all fst paths, all snd paths)
 
 -- | The VM of the single test matching the filter, after setUp(), about to
 -- call the test with symbolic arguments
@@ -269,21 +332,18 @@ debugTestVm :: App m => UnitTestOptions -> BuildOutput -> m (Either Text (VM Sym
 debugTestVm opts buildOut@(BuildOutput (Contracts cs) _) =
   case [ (c, s) | c <- Map.elems cs, s <- findUnitTests opts.methodFilter c ] of
     [(contract, sig@(Sig testName types))] -> do
-      vm0 :: VM Concrete <- liftIO $ stToIO $ initialUnitTestVm opts contract
-      vm1 <- Stepper.interpret (Fetch.concreteOracle opts.sess opts.rpcInfo) vm0 $ do
-        Stepper.enter contract.contractName
-        initializeUnitTest opts contract
-        Stepper.evm get
-      case vm1.result of
-        Just (VMSuccess _) -> do
-          (cdBuf, cdProps, _) <- symCalldata (callSig sig) types [] (AbstractBuf "txdata")
-          vm2 <- Stepper.interpret (Fetch.concreteOracle opts.sess opts.rpcInfo) vm1 $
-            Stepper.evm $ do
-              pushTrace (EntryTrace testName)
-              makeTxCall opts.testParams (cdBuf, cdProps)
-              get
-          pure $ Right $ symbolify vm2 & set #srcLookup (Just $ makeSrcLookup opts.dapp buildOut.sources)
-        _ -> Left . ("setUp() failed:\n" <>) <$> failOutput vm1 opts "setUp()"
+      (failures, vms) <- symbolicSetup opts contract
+      (cdBuf, cdProps, _) <- symCalldata (callSig sig) types [] (AbstractBuf "txdata")
+      starts <- forM vms $ \vm -> do
+        vm' <- prepareTestCall opts.testParams vm testName (cdBuf, cdProps)
+        pure $ vm' & set #srcLookup (Just $ makeSrcLookup opts.dapp buildOut.sources)
+      pure $ case starts of
+        [] -> Left $ "setUp() failed:\n" <> Text.unlines failures
+        [vm] -> Right vm
+        vm:_ ->
+          let paths = Map.fromList (zip (map Lit [0..]) starts)
+              choosePath i = put (paths Map.! i)
+          in Right vm { result = Just (HandleEffect (Branch (PleaseRunAll (Map.keys paths) choosePath))) }
     [] -> pure $ Left "No test matches; use --match to select exactly one test to debug"
     many -> pure $ Left $ "Several tests match, use --match to select exactly one to debug:\n"
       <> Text.unlines [ "  " <> c.contractName <> "." <> n | (c, Sig n _) <- many ]
@@ -300,10 +360,17 @@ dsTestFailedConc store = case Map.lookup cheatCode store of
   Just cheatContract -> Expr.readStorage' (Lit 0x6661696c65640000000000000000000000000000000000000000000000000000) cheatContract.storage == Lit 1
   Nothing -> False
 
+prepareTestCall :: App m => TestVMParams -> VM Symbolic -> Text -> (Expr Buf, [Prop]) -> m (VM Symbolic)
+prepareTestCall params vm testName cd = liftIO $ stToIO $ do
+  vm' <- flip execStateT vm $ do
+    pushTrace (EntryTrace testName)
+    makeTxCall params cd
+  freezeVM vm'
+
 -- Define the thread spawner for symbolic tests
 -- Returns tuple of (No Cex, No warnings)
-symRun :: forall m . App m => UnitTestOptions -> VM Concrete -> (Int, Int) -> Sig -> SourceCache -> m (Bool, Bool)
-symRun opts@UnitTestOptions{..} vm (nth, numTests) sig@(Sig testName types) sourceCache = do
+symRun :: forall m . App m => UnitTestOptions -> SolcContract -> [VM Symbolic] -> (Int, Int) -> Sig -> SourceCache -> m (Bool, Bool)
+symRun opts@UnitTestOptions{..} contract setups (nth, numTests) sig@(Sig testName types) sourceCache = do
     let cs = callSig sig
     liftIO $ printOut $ "\x1b[96m[RUNNING]\x1b[0m " <> cs <> "\n"
     (cdBuf, cdProps, caveats) <- symCalldata cs types [] (AbstractBuf "txdata")
@@ -312,16 +379,11 @@ symRun opts@UnitTestOptions{..} vm (nth, numTests) sig@(Sig testName types) sour
         postcondition = testPostcondition opts.checkFailBit shouldFail
 
     let fetcherConc = Fetch.concreteOracle sess rpcInfo
-    vm' <- Stepper.interpret fetcherConc vm $
-      Stepper.evm $ do
-        pushTrace (EntryTrace testName)
-        makeTxCall testParams cd
-        get
-    writeTraceDapp dapp vm'
+    vms <- forM setups $ \vm -> prepareTestCall testParams vm testName cd
+    mapM_ (writeTraceDapp dapp) vms
 
     -- check postconditions against vm
     let fetcherSym = Fetch.oracle solvers sess rpcInfo
-    let symVm = symbolify vm' & set #srcLookup (Just $ makeSrcLookup dapp sourceCache)
     let summary (ends, results) =
           ("paths" JSON..= length ends) : [k JSON..= n | (k, n) <-
             [ ("partial", length (filter Expr.isPartial ends)), ("cex", length (filter isCex results))
@@ -329,7 +391,12 @@ symRun opts@UnitTestOptions{..} vm (nth, numTests) sig@(Sig testName types) sour
     (ends, results) <- Progress.withPhase "test" ["test" JSON..= cs] summary $ do
       Progress.phaseTotal numTests
       Progress.phaseAt nth
-      verify solvers fetcherSym (makeVeriOpts opts) symVm postcondition (Just $ cexHandler cd fetcherConc)
+      abort <- liftIO $ newTVarIO False
+      fmap mconcat $ forM vms $ \vm -> do
+        stopped <- liftIO $ readTVarIO abort
+        let symVm = vm & set #srcLookup (Just $ makeSrcLookup dapp sourceCache)
+        if stopped then pure mempty else
+          verifyAbortable abort solvers fetcherSym (makeVeriOpts opts) symVm postcondition (Just $ cexHandler cd fetcherConc)
     conf <- readConfig
     when (conf.debug) $ liftIO $ do
       putStrLn $ "   \x1b[94m[EXPLORATION COMPLETE]\x1b[0m " <> Text.unpack testName <> " -- explored " <> show (length ends) <> " paths."
@@ -370,7 +437,7 @@ symRun opts@UnitTestOptions{..} vm (nth, numTests) sig@(Sig testName types) sour
       -- if we display a FAILED due to Cex/warnings, we should also mention everything reverted
       liftIO $ printOut $ "   \x1b[33m[WARNING]\x1b[0m " <> testName <> " all branches reverted\n\n"
     let sl = Just $ makeSrcLookup dapp sourceCache
-    liftIO $ printWarnings printOut sl vm'.env.contracts ends results $ "the test " <> Text.unpack testName
+    liftIO $ printWarnings printOut sl (Map.unions $ map (.env.contracts) vms) ends results $ "the test " <> Text.unpack testName
     liftIO $ printCaveats printOut caveats
     pure (not (any isCex results), not (warnings || unexpectedAllRevert))
     where
@@ -385,8 +452,10 @@ symRun opts@UnitTestOptions{..} vm (nth, numTests) sig@(Sig testName types) sour
           case extractCex verifRes of
             Nothing -> internalError "cexHandler: expected a cex"
             Just (cexEnd, smtCex) -> do
-              failsToRepro <- getReproFailure (Sig testName types) (fst cd) smtCex
-              validation <- traverse (validateCex opts fetcherConc vm smtCex.addrs) failsToRepro
+              validation <- runExceptT $ do
+                repro <- ExceptT $ getReproFailure (Sig testName types) (fst cd) smtCex
+                vm <- ExceptT $ replaySetup opts contract smtCex
+                lift $ validateCex opts fetcherConc vm smtCex.addrs repro
               txtFail <- symFailure opts testName (Just (fst cd, types)) [] (cexEnd, smtCex, validation)
               liftIO $ printOut txtFail
 
@@ -601,6 +670,9 @@ abiCall params args =
 makeTxCall :: VMOps t => TestVMParams -> (Expr Buf, [Prop]) -> EVM t ()
 makeTxCall params (cd, cdProps) = do
   resetState
+  assign #iterations mempty
+  assign #pathsVisited mempty
+  assign #exploreDepth 0
   assign (#tx % #isCreate) False
   execState (loadContract params.address) <$> get >>= put
   assign (#state % #calldata) cd
@@ -669,8 +741,6 @@ paramsFromRpc rpcInfo preSess = do
     Just (Fetch.BlockNumber block, url) -> fetch (Fetch.BlockNumber block) url
   let ts' = fromMaybe (internalError "received unexpected symbolic timestamp via rpc") (maybeLitWordSimp ts)
   pure $ TestVMParams
-    -- TODO: make this symbolic! It needs some tweaking to the way that our
-    -- symbolic interpreters work to allow us to symbolically exec constructor initialization
     { address = LitAddr 0xacab
     , caller = SymAddr "caller"
     , origin = SymAddr "origin"
@@ -712,15 +782,16 @@ isInvariant (Sig name _) = "invariant_" `isPrefixOf` name
 -- | What the invariants of a test contract share: the functions to call, and
 -- the states reached so far, by the number of calls
 data InvariantContext = InvariantContext
-  { setupVm :: VM Concrete
+  { setupVm :: VM Symbolic
+  , testContract :: SolcContract
   , targets :: Either Text [Target]
   -- | target functions whose arguments cannot be symbolic
   , skipped :: [Text]
   , exploration :: Invariant.Exploration
   }
 
-invariantContext :: App m => UnitTestOptions -> VM Concrete -> SolcContract -> SourceCache -> m InvariantContext
-invariantContext opts vm testContract sourceCache = do
+invariantContext :: App m => UnitTestOptions -> VM Symbolic -> SolcContract -> SourceCache -> m (Either Text InvariantContext)
+invariantContext opts vm testContract sourceCache = runExceptT $ do
   targeted <- addrs <$> getter "targetContracts()" (AbiArrayDynamicType AbiAddressType)
   excluded <- addrs <$> getter "excludeContracts()" (AbiArrayDynamicType AbiAddressType)
   selected <- selectors <$> getter "targetSelectors()" selectorsType
@@ -752,26 +823,28 @@ invariantContext opts vm testContract sourceCache = do
       targets = case map fst . filter snd <$> candidates of
         Right [] -> Left "no target functions to call"
         r -> r
-  conf <- readConfig
+  conf <- lift readConfig
   when conf.debug $ liftIO $ putStrLn $ "Invariant targets: " <> either Text.unpack
     (unwords . map (\t -> show t.addr <> ":" <> Text.unpack (t.contractName <> "." <> callSig t.sig))) targets
   exploration <- Invariant.newExploration
     (Invariant.ExplorationConfig (fromRight [] targets) senders
       (defaultCallConfig opts.testParams.gasCall) (testPostcondition opts.checkFailBit False) True)
-    (symbolify vm & set #srcLookup (Just $ makeSrcLookup opts.dapp sourceCache))
-  pure InvariantContext { setupVm = vm, targets, skipped, exploration }
+    (vm & set #srcLookup (Just $ makeSrcLookup opts.dapp sourceCache))
+  pure InvariantContext { setupVm = vm, testContract, targets, skipped, exploration }
   where
     getter sig ty
       | Map.notMember (abiKeccak (encodeUtf8 sig)) testContract.abiMap = pure Nothing
-      | otherwise = do
-          res <- Stepper.interpret (Fetch.concreteOracle opts.sess opts.rpcInfo) vm $ do
-            Stepper.evm $ abiCall opts.testParams (Left (sig, emptyAbi))
-            Stepper.execFully
-          pure $ case res of
-            Right (ConcreteBuf bs) -> case decodeAbiValue (AbiTupleType (V.singleton ty)) (BSLazy.fromStrict bs) of
-              AbiTuple v | [x] <- V.toList v -> Just x
-              _ -> Nothing
-            _ -> Nothing
+      | otherwise = ExceptT $ do
+          (issues, states) <- symbolicOutcomes opts sig vm (Stepper.evm (abiCall opts.testParams (Left (sig, emptyAbi))) >> runExpr)
+          let decode st = case st.result of
+                Just (VMSuccess (Expr.concKeccakSimpExpr -> ConcreteBuf bs)) ->
+                  case decodeAbiValue (AbiTupleType (V.singleton ty)) (BSLazy.fromStrict bs) of
+                    AbiTuple v | [x] <- V.toList v -> Just x
+                    _ -> Nothing
+                _ -> Nothing
+          pure $ case (issues, List.nub (map decode states)) of
+            ([], [Just value]) -> Right (Just value)
+            _ -> Left $ "Could not resolve " <> sig <> " after setup. " <> Text.intercalate "\n" issues
     addrs = \case
       Just (AbiArrayDynamic _ v) -> [a | AbiAddress a <- V.toList v]
       _ -> []
@@ -875,11 +948,13 @@ replayCall opts cex vm call = Invariant.concretizeCalls vm.block cex [call] >>= 
     (Fetch.concreteOracle opts.sess opts.rpcInfo) opts.testParams.gasCall vm concrete
   Right _ -> pure $ Left "expected one invariant call"
 
--- | The state after the given calls of a counterexample, run concretely after setUp()
+-- | The state after the given calls of a counterexample, run concretely after
+-- replaying the constructor and setUp() with the model's addresses
 replayCalls :: App m => UnitTestOptions -> InvariantContext -> SMTCex -> [Call] -> m (Err (VM Concrete))
-replayCalls opts ctx cex calls = Invariant.replayCalls
-  (Fetch.concreteOracle opts.sess opts.rpcInfo) opts.testParams.gasCall
-  (ctx.setupVm & set (#tx % #origin) (concreteAddr cex opts.testParams.origin)) cex calls
+replayCalls opts ctx cex calls = replaySetup opts ctx.testContract cex >>= \case
+  Left e -> pure $ Left e
+  Right vm -> Invariant.replayCalls (Fetch.concreteOracle opts.sess opts.rpcInfo) opts.testParams.gasCall
+    (vm & set (#tx % #origin) (concreteAddr cex opts.testParams.origin)) cex calls
 
 -- | Replays the calls of a counterexample concretely, then checks the invariant
 validateInvariantCex :: App m

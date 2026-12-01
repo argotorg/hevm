@@ -8,6 +8,7 @@ import Control.Concurrent.MVar
 import Control.Exception (bracket)
 import Control.Monad.IO.Unlift (MonadUnliftIO, liftIO)
 import Control.Monad.ST (stToIO)
+import Control.Monad.State.Strict (put)
 import Data.Aeson qualified as JSON
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
@@ -97,6 +98,24 @@ tests = testGroup "Debugger"
         assertEqual "same path conditions" v1.pathConditions v2.pathConditions
       v3 <- run "branch true" s1 >>= run "step" >>= run "back" >>= run "branch false" >>= run "continue" >>= liftIO . mkView
       liftIO $ assertEqual "the other side can be taken" branchStopElse v3.pc
+  , testCase "choose-and-rewind-setup-path" $ runEnv testEnv $ withSolvers Bitwuzla 1 Nothing defMemLimit $ \solvers -> do
+      vm <- liftIO $ stToIO $ abstractVM (mempty, []) (asm [I (OpDup 1), I (OpDup 1), I OpStop]) Nothing False
+      let chooseSetup n = put (vm :: VM Symbolic) { state = vm.state { stack = [n] } }
+          choices = Branch (PleaseRunAll [Lit 0, Lit 1] chooseSetup)
+          run = runCommandText (Fetch.oracle solvers Nothing Fetch.noRpc)
+      s0 <- liftIO $ newSession emptyDapp vm { result = Just (HandleEffect choices) }
+      chosen <- run "branch 1" s0
+      first <- run "step" chosen
+      back <- run "continue" first >>= run "back 2"
+      expected <- snap first
+      liftIO . assertEqual "rewind stays on the chosen setup path" expected =<< snap back
+      restart <- run "restart" back
+      other <- run "branch 0" restart
+      liftIO $ do
+        assertBool "restart offers the initial choice again" (hasPendingBranch restart)
+        a <- mkView chosen
+        b <- mkView other
+        assertBool "the other setup state is available" (a.stack /= b.stack)
   , testCase "does-not-merge-branches" $ runEnv testEnv $ withSymbolic mergeCode $ \run s0 -> do
       v <- run "continue" s0 >>= liftIO . mkView
       liftIO $ assertEqual "stops at the branch exploration would merge" "branch" v.status
