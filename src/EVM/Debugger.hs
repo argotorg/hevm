@@ -150,6 +150,7 @@ data Session t = Session
   -- | step -> VM after that step. Taken every 'snapEvery' steps and after
   -- every step that needed a query, so replaying from one never re-queries.
   , snapshots   :: Map Int (VM t)
+  , initialVm   :: VM t
   , pending     :: Maybe (Pending t)
   , lastCond    :: Maybe (Expr EWord)
   , taken       :: [(Int, Text)]
@@ -250,11 +251,16 @@ sessionStep s = s.curStep
 hasPendingBranch :: Session t -> Bool
 hasPendingBranch s = isJust s.pending
 
+pendingAtStart :: Debuggable t => VM t -> Maybe (Pending t)
+pendingAtStart vm = case vm.result of
+  Just (HandleEffect e) -> either (const Nothing) Just (splitEffect Nothing e)
+  _ -> Nothing
+
 newSession :: Debuggable t => DappInfo -> VM t -> IO (Session t)
 newSession dapp vm0 = do
   snap <- stToIO $ cloneVM vm0
   pure Session
-    { vm = vm0, curStep = 0, snapshots = Map.singleton 0 snap, pending = Nothing
+    { vm = vm0, curStep = 0, initialVm = snap, snapshots = Map.singleton 0 snap, pending = pendingAtStart vm0
     , lastCond = Nothing, taken = [], bps = [], dapp = dapp
     , note = "Started. Type 'help' for commands.", out = Nothing, stepLimit = maxRunSteps, snapEvery = snapshotInterval
     , stats = emptyStats, simp = True, branchMode = SolverBranches, warnings = [] }
@@ -422,9 +428,9 @@ backTo fetcher target s = do
   -- it would skip the branch: replay that step to offer the branch again
   let chosenAt = target `elem` map fst s.taken
       snaps = Map.filterWithKey (\i _ -> i < target || (i == target && not chosenAt)) s.snapshots
-      (k, snap) = fromMaybe (internalError "no initial snapshot") (Map.lookupMax snaps)
+      (k, snap) = fromMaybe (0, s.initialVm) (Map.lookupMax snaps)
   vm <- liftIO $ stToIO $ cloneVM snap
-  let s0 = s { vm = vm, curStep = k, snapshots = snaps, pending = Nothing, lastCond = Nothing
+  let s0 = s { vm = vm, curStep = k, snapshots = snaps, pending = pendingAtStart vm, lastCond = Nothing
              , taken = filter ((< target) . fst) s.taken }
   s' <- replay (target - k) s0
   Progress.emit "debug-back" ["from" .= s.curStep, "to" .= target, "snapshot" .= k, "replayed" .= (target - k), "branchAgain" .= chosenAt]
