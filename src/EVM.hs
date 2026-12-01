@@ -2187,10 +2187,10 @@ cheat
   -> EVM t ()
 cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
   vm <- get
-  input <- readMemory (Expr.add inOffset (Lit 4)) (Expr.sub inSize (Lit 4))
   calldata <- readMemory inOffset inSize
-  abi <- readBytes 4 (Lit 0) <$> readMemory inOffset (Lit 4)
-  let newContext = CallContext cheatCode cheatCode outOffset outSize (Lit 0) (maybeLitWordSimp abi) calldata vm.env.contracts vm.tx.subState
+  let abi = readBytes 4 (Lit 0) calldata
+      newContext = CallContext cheatCode cheatCode outOffset outSize (Lit 0)
+                     (traceSelector inSize abi) calldata vm.env.contracts vm.tx.subState
 
   pushTrace $ FrameTrace newContext
   next
@@ -2202,13 +2202,26 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
                     , iterations = vm1.exploration.iterations
                     }
   assign (#exploration % #iterations) mempty
-  case maybeLitWordSimp abi of
-    -- 4-byte function selector
-    Nothing -> manySolutions (?conf).maxDepth (?conf).maxWidth abi 4 $ \case
-      Just concAbi -> runCheat concAbi input
-      Nothing -> unexpectedSymArg "symbolic cheatcode selector" [abi]
-    Just concAbi -> runCheat concAbi input
+  case Expr.lt inSize (Lit 4) of
+    Lit short -> dispatch calldata abi (short /= 0)
+    short -> branch (?conf).maxDepth short (dispatch calldata abi)
   where
+    dispatch _ _ True = vmError (BadCheatCode "Cheatcode calldata is shorter than four bytes." 0)
+    dispatch calldata abi False = do
+      (input, selectorWord) <- case calldata of
+        ConcreteBuf bytes -> pure (ConcreteBuf (BS.drop 4 bytes), abi)
+        -- The length guard makes both reads valid. Reading symbolic memory
+        -- directly keeps the selector and arguments out of a nested CopySlice.
+        _ -> do
+          args <- readMemory (Expr.add inOffset (Lit 4)) (Expr.sub inSize (Lit 4))
+          sel <- readBytes 4 (Lit 0) <$> readMemory inOffset (Lit 4)
+          pure (args, sel)
+      case maybeLitWordSimp selectorWord of
+        Nothing -> manySolutions (?conf).maxDepth (?conf).maxWidth selectorWord 4 $ \case
+          Just concAbi -> runCheat concAbi input
+          Nothing -> unexpectedSymArg "symbolic cheatcode selector" [selectorWord]
+        Just concAbi -> runCheat concAbi input
+
     runCheat :: W256 -> Expr 'Buf -> EVM t ()
     runCheat abi input =  do
       let abi' = unsafeInto abi
@@ -2952,8 +2965,8 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
     actualCall target addr xGas vm0 = do
         burn' xGas $ do
           calldata <- readMemory xInOffset xInSize
-          abi <- maybeLitWordSimp . readBytes 4 (Lit 0) <$> readMemory xInOffset (Lit 4)
-          let newContext = CallContext
+          let abi = traceSelector xInSize (readBytes 4 (Lit 0) calldata)
+              newContext = CallContext
                             { target    = addr
                             , context   = xContext
                             , offset    = xOutOffset
@@ -3545,6 +3558,12 @@ copyCallBytesToMemory
 copyCallBytesToMemory _ (Lit 0) _ = pure ()
 copyCallBytesToMemory bs size yOffset =
   copyBytesToMemory bs (Expr.min size (bufLength bs)) (Lit 0) yOffset
+
+-- Only attach an ABI selector to a trace when the call supplied all four bytes.
+traceSelector :: Expr EWord -> Expr EWord -> Maybe W256
+traceSelector size selectorWord
+  | Expr.lowerBound size >= 4 = maybeLitWordSimp selectorWord
+  | otherwise = Nothing
 
 readMemory :: Expr EWord -> Expr EWord -> EVM t (Expr Buf)
 readMemory offset' size' = do

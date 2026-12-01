@@ -14,7 +14,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Witch (unsafeInto)
 
-import EVM (defaultVMOpts, exec1, initialContract, makeVm, readMemory)
+import EVM (cheatCode, defaultVMOpts, exec1, initialContract, makeVm, readMemory)
 import EVM.Concrete.Blocks (newProgramCache, newScratch, prepareProgram, runConcreteBlocks)
 import EVM.Effects (defaultConfig)
 import EVM.Exec (newConcreteExec, vmForEthrunCreation)
@@ -121,6 +121,26 @@ tests = testGroup "Concrete stack blocks"
               assertEqual (show (ops,offset,size,gas,shift)) wanted actual
               when (offset == 0 && size == 128 && gas >= 3) $
                 assertBool "covered direct memory access" (0 `elem` pcs)
+  , testCase "call frames and cheatcodes respect the supplied selector length" $ do
+      let runtime = EVM.RuntimeCode . EVM.ConcreteRuntimeCode . BS.pack
+          child = EVM.LitAddr 0xca11
+          selector = BS.take 4 (EVM.keccakBytes "activeFork()")
+          call target size = do
+            vm <- stToIO (makeVm defaultVMOpts { EVM.contract = initialContract (runtime [0xf1])
+                     , EVM.otherContracts = [(child, initialContract (runtime [0]))] })
+            memory <- VS.thaw (VS.fromList (BS.unpack selector))
+            let frame = vm.state { EVM.memory = EVM.ConcreteMemory memory
+                                 , EVM.stack = [10000, target, 0, 0, size, 0, 0] }
+            stToIO (execStateT (exec1 defaultConfig) (vm { EVM.state = frame } :: EVM.VM EVM.Concrete))
+      forM_ [0..4] $ \size -> do
+        ordinary <- call 0xca11 size
+        case ordinary.frames of
+          EVM.Frame { EVM.context = EVM.CallContext { EVM.abi = abi } } : _ -> do
+            assertEqual "callee input" (EVM.ConcreteBuf (BS.take (unsafeInto size) selector)) ordinary.state.callEnv.calldata
+            assertEqual "trace selector" (if size == 4 then Just (EVM.word selector) else Nothing) abi
+          _ -> assertFailure "ordinary call did not enter its callee"
+        cheat <- call (EVM.forceLit (EVM.forceEAddrToEWord cheatCode)) size
+        assertEqual "cheatcode call success flag" [if size == 4 then 1 else 0] cheat.state.stack
   , testCase "native offsets reject words outside the signed index range" $ do
       let largest = maxBound :: Int
           lastIndex = unsafeInto largest :: EVM.W256
