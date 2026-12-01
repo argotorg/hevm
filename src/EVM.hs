@@ -3552,6 +3552,11 @@ readMemory offset' size' = do
   case vm.state.memory of
     ConcreteMemory mem -> do
       case (offset', size') of
+        (Lit offset, Lit size)
+          | Just off <- toIntOffset offset, Just len <- toIntOffset size
+          , let cap = min (VS.Mutable.length mem) (unsafeInto Expr.maxBytes)
+          , off <= cap, len <= cap - off ->
+              ConcreteBuf . vectorToByteString <$> VS.freeze (VS.Mutable.slice off len mem)
         (Lit offset, Lit size) -> do
           let memSize :: Word64 = unsafeInto (VS.Mutable.length mem)
           if size > Expr.maxBytes ||
