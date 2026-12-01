@@ -122,14 +122,14 @@ startCall :: VMOps t => Expr EAddr -> Expr EAddr -> Word64 -> Text -> (Expr Buf,
 startCall target caller gas entry (cd, props) = do
   resetState
   -- loop bounds count visits within one transaction
-  assign #iterations mempty
-  assign #pathsVisited mempty
+  assign (#exploration % #iterations) mempty
+  assign (#exploration % #pathsVisited) mempty
   assign (#tx % #subState) (SubState mempty mempty mempty mempty mempty mempty)
   assign (#tx % #isCreate) False
   execState (loadContract target) <$> get >>= put
-  assign (#state % #calldata) cd
+  assign (#state % #callEnv % #calldata) cd
   #constraints %= (<> props)
-  assign (#state % #caller) caller
+  assign (#state % #callEnv % #caller) caller
   assign (#state % #gas) (toGas gas)
   pushTrace (EntryTrace entry)
   modify initTx
@@ -143,8 +143,8 @@ endState vm = vm
   & set (#state % #stack) []
   & set (#state % #returndata) mempty
   & set #traces (Zipper.fromForest [])
-  & set #iterations mempty
-  & set #pathsVisited mempty
+  & set (#exploration % #iterations) mempty
+  & set (#exploration % #pathsVisited) mempty
   & set #logs []
 
 -- | Merges the end states of paths that differ only in their path conditions,
@@ -154,7 +154,7 @@ mergeStates vms = map (merge . snd) $ sortOn fst $ Map.elems $
   Map.fromListWith (\(_, new) (i, old) -> (i, old <> new)) [(sameAs vm, (i, [vm])) | (i, vm) <- zip [0 :: Int ..] vms]
   where
     sameAs vm = (accountsOf vm, vm.block.timestamp, vm.block.number, vm.env.callWorld,
-                 vm.env.callCounts, vm.env.freshAddresses, vm.freshVar)
+                 vm.env.callCounts, vm.env.freshAddresses, vm.exploration.freshVar)
     merge [vm] = vm
     merge group@(vm:_) =
       let conds = map (Set.fromList . (.constraints)) group

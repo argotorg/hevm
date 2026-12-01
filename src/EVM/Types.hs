@@ -44,6 +44,7 @@ import Data.DoubleWord
 import Data.DoubleWord.TH
 import Data.Foldable (Foldable(..))
 import Data.Map (Map)
+import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Sequence (Seq)
@@ -795,29 +796,59 @@ data VM (t :: VMType) = VM
   , tx             :: TxState
   , logs           :: [Expr Log]
   , traces         :: Zipper.TreePos Zipper.Empty Trace
-  , pathsVisited   :: PathsVisited
   , burned         :: !(Gas t)
-  , iterations     :: Map CodeLocation (Int, [Expr EWord])
-  -- ^ how many times we've visited a loc, and what the contents of the stack were when we were there last
+  , exploration    :: ExplorationState
   , constraints    :: [Prop]
-  , simpConstraints :: ([Prop], [Prop])
-  -- ^ earlier constraints, and them simplified, so a branch only simplifies what was added since
   , config         :: RuntimeConfig
-  , forks          :: Seq ForkState
-  , currentFork    :: Int
+  , cheats         :: CheatState
   , srcLookup      :: Maybe SrcLookup
   , labels         :: Map Addr Text
+  , keccakPreImgs  :: Set (ByteString, W256)
+  }
+  deriving (Generic)
+
+-- | State maintained by Foundry cheatcodes across calls.
+data CheatState = CheatState
+  { forks          :: Seq ForkState
+  , currentFork    :: Int
   , osEnv          :: Map String String
+  , expectedRevert :: Maybe ExpectedRevert
+  -- ^ Active expectRevert/expectPartialRevert expectation, if any.
+  }
+  deriving (Generic, Show)
+
+-- | Bookkeeping for exploring symbolic paths. Ordinary concrete steps share
+-- this record as they update the running frame and gas counters.
+data ExplorationState = ExplorationState
+  { pathsVisited   :: PathsVisited
+  , iterations     :: Map CodeLocation (Int, [Expr EWord])
+  -- ^ how many times we've visited a loc, and what the contents of the stack were when we were there last
+  , simpConstraints :: ([Prop], [Prop])
+  -- ^ earlier constraints, and them simplified, so a branch only simplifies what was added since
   , freshVar       :: Int
   -- ^ used to generate fresh symbolic variable names for overapproximations
   --   during symbolic execution. See e.g. OpStaticcall
   , exploreDepth   :: Int
-  , keccakPreImgs  :: Set (ByteString, W256)
   , mergeState     :: MergeState
-  , expectedRevert :: Maybe ExpectedRevert
-  -- ^ Active expectRevert/expectPartialRevert expectation, if any.
   }
-  deriving (Generic)
+  deriving (Generic, Show)
+
+emptyExploration :: ExplorationState
+emptyExploration = ExplorationState
+  { pathsVisited = Map.empty
+  , iterations = Map.empty
+  , simpConstraints = ([], [])
+  , freshVar = 0
+  , exploreDepth = 0
+  , mergeState = defaultMergeState
+  }
+
+-- | Resume a suspended symbolic VM on one of its successor paths.
+enterBranch :: VM Symbolic -> VM Symbolic
+enterBranch vm = vm
+  { result = Nothing
+  , exploration = vm.exploration { exploreDepth = vm.exploration.exploreDepth + 1 }
+  }
 
 data ForkState = ForkState
   { env :: Env
@@ -908,25 +939,41 @@ data SubState = SubState
 
 -- | The "registers" of the VM along with memory and data stack
 data FrameState (t :: VMType) = FrameState
-  { contract     :: Expr EAddr
-  , codeContract :: Expr EAddr
+  { callEnv      :: CallEnvironment
   , code         :: ContractCode
   , pc           :: {-# UNPACK #-} !Int -- program counter in BYTES (not ops). PUSH ops will increment pc by more than 1
   , stack        :: [Operand t]
   , memory       :: Memory t
   , memorySize   :: Word64
   , symMemorySize :: Maybe (Expr EWord) -- ^ the memory size, once an access had a symbolic offset or size
-  , calldata     :: Expr Buf
-  , callvalue    :: Expr EWord
-  , caller       :: Expr EAddr
   , gas          :: !(Gas t)
   , returndata   :: Expr Buf
-  , static       :: Bool
-  , overrideCaller :: Maybe (Expr EAddr)
-  , resetCaller  :: Bool
+  , prank        :: PrankState
   , lastGasReading :: Maybe (Expr EWord) -- ^ previous symbolic GAS reading in this frame
   }
   deriving (Generic)
+
+-- | Caller override for an outgoing call, and whether to clear it after use.
+data PrankState = PrankState
+  { overrideCaller :: Maybe (Expr EAddr)
+  , resetCaller    :: Bool
+  }
+  deriving (Generic, Show)
+
+noPrank :: PrankState
+noPrank = PrankState Nothing False
+
+-- | Inputs and execution context of a message call. Most opcodes retain
+-- the same environment for the lifetime of the frame.
+data CallEnvironment = CallEnvironment
+  { contract     :: Expr EAddr
+  , codeContract :: Expr EAddr
+  , calldata     :: Expr Buf
+  , callvalue    :: Expr EWord
+  , caller       :: Expr EAddr
+  , static       :: Bool
+  }
+  deriving (Generic, Show)
 
 deriving instance Show (FrameState Symbolic)
 deriving instance Show (FrameState Concrete)
@@ -1814,7 +1861,11 @@ forceLit x = internalError $ "concrete vm, shouldn't ever happen: " <> show x
 
 
 makeFieldLabelsNoPrefix ''VM
+makeFieldLabelsNoPrefix ''CheatState
+makeFieldLabelsNoPrefix ''ExplorationState
+makeFieldLabelsNoPrefix ''PrankState
 makeFieldLabelsNoPrefix ''FrameState
+makeFieldLabelsNoPrefix ''CallEnvironment
 makeFieldLabelsNoPrefix ''TxState
 makeFieldLabelsNoPrefix ''SubState
 makeFieldLabelsNoPrefix ''Trace
