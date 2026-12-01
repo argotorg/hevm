@@ -7,12 +7,13 @@ import Control.Monad.ST (stToIO)
 import Control.Monad.State.Strict (evalStateT, execStateT, runStateT)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as U
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
-import Witch (unsafeInto)
+import Witch (into, unsafeInto)
 
 import EVM (cheatCode, defaultVMOpts, exec1, initialContract, makeVm, readMemory)
 import EVM.Concrete.Blocks (newProgramCache, newScratch, prepareProgram, runConcreteBlocks)
@@ -211,6 +212,47 @@ tests = testGroup "Concrete stack blocks"
         \(args, wanted) -> run (EVM.ConcreteBuf args) >>= assertEqual "constructor bytes and padding" [EVM.Lit wanted]
       actual <- run (Expr.writeByte (EVM.Lit 0) arg mempty)
       assertEqual "symbolic byte followed by zero padding" [Expr.joinBytes [EVM.LitByte 0x11, arg, EVM.LitByte 0]] actual
+  , testCase "warm SLOAD under DELEGATECALL reads the caller's storage" $ do
+      let runtime = EVM.RuntimeCode . EVM.ConcreteRuntimeCode . BS.pack
+          target = EVM.LitAddr 0xca11
+          account code value = (initialContract code)
+            { EVM.storage = EVM.ConcreteStore (Map.singleton 7 value) } :: EVM.Contract
+          snapshot (v :: EVM.VM EVM.Concrete) =
+            (v.state.pc, v.state.gas, v.burned, v.state.stack, v.tx.subState.accessedStorageKeys)
+          step = stToIO . execStateT (exec1 defaultConfig)
+      scratch <- newScratch
+      cache <- newProgramCache
+      forM_ [7,8] $ \slot -> do
+        let code = runtime [0x60,slot,0x54,0]
+        vm <- stToIO (makeVm defaultVMOpts
+          { EVM.contract = account (runtime [0xf4,0]) 42
+          , EVM.otherContracts = [(target, account code 99)] }) :: IO (EVM.VM EVM.Concrete)
+        let owner = vm.state.callEnv.contract
+        delegated <- step vm { EVM.state = vm.state { EVM.stack = [10000,0xca11,0,0,0,0] } }
+        assertEqual "delegated code" target delegated.state.callEnv.codeContract
+        assertEqual "storage owner" owner delegated.state.callEnv.contract
+        loaded <- step delegated -- PUSH the slot
+        plan <- prepareProgram cache code
+        forM_ [False,True] $ \warm ->
+          forM_ [False,True] $ \external ->
+            forM_ [99,100,101] $ \gas -> do
+              let keys = Set.fromList $ (target, into slot) : [(owner, into slot) | warm]
+                  sub = loaded.tx.subState { EVM.accessedStorageKeys = keys }
+                  accounts = Map.adjust (\a -> a { EVM.external = external }) owner loaded.env.contracts
+                  start = loaded { EVM.state = loaded.state { EVM.gas = gas }
+                                 , EVM.env = loaded.env { EVM.contracts = accounts }
+                                 , EVM.tx = loaded.tx { EVM.subState = sub } } :: EVM.VM EVM.Concrete
+              (after, pcs) <- runConcreteBlocks scratch plan (\pc seen -> pure (pc:seen))
+                                (\positions seen -> pure (U.toList positions ++ seen)) start []
+              if warm && not external && gas >= 100
+                then do
+                  reference <- step start
+                  assertEqual "covered SLOAD" [2] pcs
+                  assertEqual "scalar state" (snapshot reference) (snapshot after)
+                  assertEqual "caller slot or zero" [if slot == 7 then 42 else 0] after.state.stack
+                else do
+                  assertEqual "fallback covers its own PC" [] pcs
+                  assertEqual "before scalar dispatch" (snapshot start) (snapshot after)
   , testCase "a plan for other runtime bytecode falls back" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       scratch <- newScratch

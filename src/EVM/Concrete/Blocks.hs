@@ -13,13 +13,15 @@ import Control.Monad.ST (stToIO)
 import Data.Bits ((.&.), complement)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe qualified as BSUnsafe
+import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
+import Data.Set qualified as Set
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
 import Witch (into, unsafeInto)
 
-import EVM (currentContract, isOpStart, isPrecompileAddr', memoryCost)
+import EVM (accessConcreteStorage, currentContract, isOpStart, isPrecompileAddr', memoryCost)
 import EVM.Concrete.Blocks.Plan
 import EVM.Concrete.Memory qualified as Memory
 import EVM.FeeSchedule (FeeSchedule(..))
@@ -93,6 +95,9 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
     fees = vm.block.schedule
     -- Contract lookup is invariant across the instructions in this run.
     jumpMap = (.opIxMap) <$> currentContract vm
+    -- DELEGATECALL uses the caller's storage and the callee's jump map.
+    owner = frame.callEnv.contract
+    storageAccount = Map.lookup owner vm.env.contracts
     jumpTarget w
       | Just pc <- EVM.toIntOffset w
       , pc < BS.length bytes
@@ -168,6 +173,17 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
               value <- stToIO (Memory.readCalldataWord calldata offset)
               context' <- visit pc context
               loop True (pc+1) (gas-fees.g_verylow) memorySize height (value:rest) context'
+            _ -> finish
+          LoadStorage -> case stack of
+            slot:xs
+              | gas >= fees.g_warm_storage_read
+              , Set.member (owner, slot) vm.tx.subState.accessedStorageKeys
+              , Just account <- storageAccount
+              , not account.external
+              , store@(EVM.ConcreteStore _) <- account.storage -> do
+                  context' <- visit pc context
+                  let value = accessConcreteStorage store slot
+                  loop True (pc+1) (gas-fees.g_warm_storage_read) memorySize height (value:xs) context'
             _ -> finish
           LoadWord -> case stack of
             offset:xs -> wordAccess offset $ \slice size remaining -> do
