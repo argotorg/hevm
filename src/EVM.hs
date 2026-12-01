@@ -4019,8 +4019,10 @@ expandMemory memory requiredSize = do
     -- that would happen with repeated small expansion operations.
     let growthFactor = 2
     let targetSize = requiredSize * growthFactor
-    -- Always grow at least 8k
-    let toGrow = max 8192 $ targetSize - currentSize
+    let toGrow
+          | currentSize == 0 && requiredSize <= 512 = 512
+          | currentSize == 512 && requiredSize <= 8192 = 8192 - currentSize
+          | otherwise = max 8192 (targetSize - currentSize)
     memory' <- VS.Mutable.grow memory toGrow
     assign (#state % #memory) (ConcreteMemory memory')
     pure memory'
