@@ -367,7 +367,7 @@ async function run() {
     if (!parsed.length || res.exitCode !== 0 && !failed) outputWrap.open = true;
     await annotate(parsed);
     log(`hevm on ${c.target}: ${summary}`, failed > 0 || !parsed.length);
-    log("Done.");
+    log("hevm done");
   } catch (err) {
     clearInterval(clock);
     cancelAnimationFrame(frame);
