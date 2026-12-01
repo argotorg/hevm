@@ -4,9 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>hevm</title>
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   </head>
   <body>
     <main class="p-3">
+      <header>
+        <img src="./icon.svg" width="32" height="32" alt="" />
+        <div>
+          <h1>hevm</h1>
+          <div class="tagline">proves your tests for all inputs</div>
+        </div>
+      </header>
       <p id="target" class="small text-muted">Compile a Solidity file, then check it here.</p>
       <label class="form-label small" for="prefix">Check functions starting with</label>
       <input id="prefix" class="form-control form-control-sm mb-1" value="prove_" spellcheck="false" />
