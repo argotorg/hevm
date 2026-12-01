@@ -3702,8 +3702,8 @@ stackOp3 cost f =
 -- * Bytecode data functions
 
 concreteJump :: W256 -> [W256] -> EVM Concrete ()
-concreteJump target xs = case toWord64 target of
-  Just n | n <= fromIntegral (maxBound :: Int) -> checkJump (fromIntegral n) xs
+concreteJump target xs = case toIntOffset target of
+  Just pc -> checkJump pc xs
   _ -> vmError BadJumpDestination
 
 checkJump :: VMOps t => Int -> [Operand t] -> EVM t ()

@@ -7,17 +7,15 @@ import Control.Monad.ST (RealWorld, ST)
 import Data.DoubleWord (Word128(..), Word256(..))
 import Data.Vector.Storable.Mutable qualified as SM
 import Data.Word (Word8)
-import EVM.Types (MutableMemory, W256(..), hton64, toWord64)
+import EVM.Types (MutableMemory, W256(..), hton64, toIntOffset)
 import GHC.Exts (Int(I#), Ptr(..), readWord8OffAddrAsWord64#, writeWord8OffAddrAsWord64#)
 import GHC.IO (IO(..), ioToST)
 import GHC.Word (Word64(W64#))
-import Witch (tryFrom)
 
 -- Check the full EVM offset before narrowing it to a native index.
 wordSlice :: MutableMemory -> W256 -> Maybe MutableMemory
 wordSlice mem offset
-  | Just off64 <- toWord64 offset
-  , Right off <- tryFrom off64
+  | Just off <- toIntOffset offset
   , off <= SM.length mem - 32 = Just (SM.unsafeSlice off 32 mem)
   | otherwise = Nothing
 

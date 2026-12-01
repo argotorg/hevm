@@ -1724,6 +1724,11 @@ toWord64 :: W256 -> Maybe Word64
 toWord64 (W256 (Word256 (Word128 a b) (Word128 c d))) =
   if a .|. b .|. c == 0 then Just d else Nothing
 
+-- A byte offset must fit in the signed index type used by vectors and ByteStrings.
+toIntOffset :: W256 -> Maybe Int
+toIntOffset w = toWord64 w >>= toIntegralSized
+{-# INLINE toIntOffset #-}
+
 bssToBs :: ByteStringS -> ByteString
 bssToBs (ByteStringS bs) = bs
 
