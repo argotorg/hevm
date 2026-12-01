@@ -214,6 +214,19 @@ describe.skipIf(!ready)("Remix plugin in Chromium", () => {
     expect(await stateLabel()).toBe("Finished");
   }, 300_000);
 
+  it("clears the annotations of every source before a run, also those an earlier page made", async () => {
+    await setPrefix("prove_");
+    await compile("contracts/Counter.sol", [counter, noTests]);
+    await calls();
+    await run();
+    const made = await calls();
+    expect(made.filter(([p, m]) => p === "editor" && m === "clearAnnotations").map((c) => c[2]).sort()).toEqual([
+      "contracts/Counter.sol",
+      "contracts/Plain.sol",
+    ]);
+    expect(made.filter(([p, m]) => p === "editor" && m === "addAnnotation")).toHaveLength(1);
+  }, 300_000);
+
   it("logs a pass in the terminal's normal colour", async () => {
     await setPrefix("prove_");
     await compile("contracts/Counter.sol", [{ ...counter, content: counter.content.replace("assert(c.count() != 12345);", "assert(c.count() == x);") }]);
