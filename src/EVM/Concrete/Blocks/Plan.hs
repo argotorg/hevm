@@ -48,7 +48,7 @@ data StackBlock = StackBlock
   }
 
 data FrameField = Caller | CallValue | CallDataSize | ReturnDataSize | RemainingGas
-data Entry = Standard | StackRun !StackBlock | Jump | JumpIf | LoadWord | StoreWord | LoadStorage
+data Entry = Standard | StackRun !StackBlock | Jump | JumpIf | HashMemory | LoadWord | StoreWord | LoadStorage
            | LoadCallData | ReadField !FrameField
 data Program = Program !BS.ByteString !(V.Vector Entry)
 -- | A bounded, shareable cache of analysed runtime bytecode.
@@ -177,6 +177,7 @@ analyse bytes = Program bytes $ V.create $ do
                     OpCalldatasize -> ReadField CallDataSize
                     OpReturndatasize -> ReadField ReturnDataSize
                     OpGas -> ReadField RemainingGas
+                    OpSha3 -> HashMemory
                     OpSload -> LoadStorage
                     OpMload -> LoadWord
                     OpMstore -> StoreWord
