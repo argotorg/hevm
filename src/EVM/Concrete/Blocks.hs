@@ -9,13 +9,17 @@ module EVM.Concrete.Blocks
   , Scratch, newScratch, runConcreteBlocks
   ) where
 
+import Control.Monad.ST (stToIO)
+import Data.Bits ((.&.), complement)
+import Data.Maybe (isNothing)
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
 import Witch (unsafeInto)
 
-import EVM (isValidJumpDest, isPrecompileAddr')
+import EVM (isValidJumpDest, isPrecompileAddr', memoryCost)
 import EVM.Concrete.Blocks.Plan
+import EVM.Concrete.Memory qualified as Memory
 import EVM.FeeSchedule (FeeSchedule(..))
 import EVM.Types (ContractCode(..), Expr(..), FrameState(..), RuntimeCode(..), VM(..), VMType(Concrete), W256)
 import EVM.Types qualified as EVM
@@ -100,6 +104,25 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
             context' <- visit pc context
             loop True target (gas-cost) memorySize (height-consumed) rest context'
 
+          -- Stay on the fast path only while the backing vector still fits.
+          -- hevm handles allocation, symbolic accesses and every fault.
+          wordAccess offset action = case frame.memory of
+            EVM.ConcreteMemory mem
+              | isNothing frame.symMemorySize
+              , Just off <- EVM.toIntOffset offset
+              , off < unsafeInto EVM.memoryAccessLimit
+              , Just slice <- Memory.wordSliceAt mem off
+              , memorySize .&. 31 == 0
+              , gas >= fees.g_verylow ->
+                  let end = unsafeInto off + 32
+                      size = max memorySize ((end + 31) .&. complement 31)
+                      expansion = if size == memorySize then 0 else
+                        memoryCost fees size - memoryCost fees memorySize
+                  in if expansion <= gas - fees.g_verylow
+                    then action slice size (gas - fees.g_verylow - expansion)
+                    else finish
+            _ -> finish
+
       in if pc < 0 || pc >= V.length entries then finish else
         case V.unsafeIndex entries pc of
           StackRun block
@@ -112,6 +135,18 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
                 stack' <- applyBlock scratch block stack
                 context' <- visitBlock block.pcs context
                 loop True block.endPC (gas-cost) memorySize (height+block.heightChange) stack' context'
+          LoadWord -> case stack of
+            offset:xs -> wordAccess offset $ \slice size remaining -> do
+              value <- stToIO (Memory.readWord slice)
+              context' <- visit pc context
+              loop True (pc+1) remaining size height (value:xs) context'
+            _ -> finish
+          StoreWord -> case stack of
+            offset:value:xs -> wordAccess offset $ \slice size remaining -> do
+              stToIO (Memory.writeWord slice value)
+              context' <- visit pc context
+              loop True (pc+1) remaining size (height-2) xs context'
+            _ -> finish
           Jump -> case stack of
             w:xs | gas >= fees.g_mid, Just target <- jumpTarget w ->
               jump fees.g_mid target 1 xs

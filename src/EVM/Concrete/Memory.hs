@@ -1,7 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
-module EVM.Concrete.Memory (wordSlice, readWord, writeWord) where
+module EVM.Concrete.Memory (wordSlice, wordSliceAt, readWord, writeWord) where
 
 import Control.Monad.ST (RealWorld, ST)
 import Data.DoubleWord (Word128(..), Word256(..))
@@ -14,9 +14,11 @@ import GHC.Word (Word64(W64#))
 
 -- Check the full EVM offset before narrowing it to a native index.
 wordSlice :: MutableMemory -> W256 -> Maybe MutableMemory
-wordSlice mem offset
-  | Just off <- toIntOffset offset
-  , off <= SM.length mem - 32 = Just (SM.unsafeSlice off 32 mem)
+wordSlice mem offset = toIntOffset offset >>= wordSliceAt mem
+
+wordSliceAt :: MutableMemory -> Int -> Maybe MutableMemory
+wordSliceAt mem off
+  | off >= 0 && off <= SM.length mem - 32 = Just (SM.unsafeSlice off 32 mem)
   | otherwise = Nothing
 
 -- Both operations take a complete word slice. EVM memory is byte-addressed,
