@@ -171,6 +171,32 @@ tests = testGroup "Concrete stack blocks"
       assertEqual "original bytes" (EVM.ConcreteBuf (BS.pack [20,30])) snapshot
       assertEqual "extends past backing" (EVM.ConcreteBuf (BS.pack [99,0])) =<< readAt 1 2
       assertEqual "wide offset" (EVM.ConcreteBuf (BS.singleton 0)) =<< readAt (2^(64::Int)) 1
+  , testCase "short Keccak keeps its input snapshot and honors preimage recording" $ do
+      vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
+      scratch <- newScratch
+      cache <- newProgramCache
+      let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack [0x20,0]))
+          bytes = BS.pack [0..159]
+      plan <- prepareProgram cache code
+      forM_ [(1,135,60,False,True), (1,135,59,False,False), (0,136,60,False,False)
+            ,(127,33,42,False,True), (128,33,42,False,False), (0,64,42,True,False), (0,0,30,False,False)] $
+        \(off,len,gas,record,expectedVisit) -> do
+          mem <- VS.thaw (VS.fromList (BS.unpack bytes))
+          let frame = vm.state { EVM.code = code, EVM.pc = 0, EVM.gas = gas
+                               , EVM.stack = [unsafeInto off, unsafeInto len]
+                               , EVM.memory = EVM.ConcreteMemory mem, EVM.memorySize = 160 }
+              start = vm { EVM.state = frame, EVM.config = vm.config { EVM.recordKeccakPreImgs = record } }
+                      :: EVM.VM EVM.Concrete
+          (got, visited) <- runConcreteBlocks scratch plan (\pc _ -> pure [pc]) (\_ xs -> pure xs) start []
+          assertEqual "only complete short reads use the block" [0 | expectedVisit] visited
+          reference <- if expectedVisit then stToIO (execStateT (exec1 defaultConfig) start) else pure start
+          VSM.set mem 255
+          assertEqual "PC, gas, stack and preimages"
+            (reference.state.pc, reference.state.gas, reference.burned, reference.state.memorySize, reference.state.stack, reference.keccakPreImgs)
+            (got.state.pc, got.state.gas, got.burned, got.state.memorySize, got.state.stack, got.keccakPreImgs)
+          when expectedVisit $
+            assertEqual "hash of bytes before mutation"
+              [EVM.word (EVM.keccakBytes (BS.take len (BS.drop off bytes)))] got.state.stack
   , testCase "fresh frame backing is zeroed and isolated before memory expansion" $ do
       let fresh = stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       left <- fresh

@@ -18,6 +18,9 @@ import Data.Maybe (isNothing)
 import Data.Set qualified as Set
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
+import Data.Vector.Storable qualified as SV
+import Data.Vector.Storable.ByteString (vectorToByteString)
+import Data.Vector.Storable.Mutable qualified as SM
 import Data.Vector.Unboxed qualified as U
 import Witch (into, unsafeInto)
 
@@ -196,6 +199,24 @@ runConcreteBlocks scratch (Just (Program bytes entries)) visit visitBlock vm ini
               stToIO (Memory.writeWord slice value)
               context' <- visit pc context
               loop True (pc+1) remaining size (height-2) xs context'
+            _ -> finish
+          HashMemory -> case (stack, frame.memory) of
+            (offset:size:xs, EVM.ConcreteMemory mem)
+              | not vm.config.recordKeccakPreImgs
+              , isNothing frame.symMemorySize
+              , memorySize .&. 31 == 0
+              , Just off <- EVM.toIntOffset offset
+              , Just n <- EVM.toIntOffset size
+              , n > 0, n < 136
+              , off < unsafeInto EVM.memoryAccessLimit
+              , off <= SM.length mem - n
+              , unsafeInto (off + n) <= memorySize
+              , let cost = fees.g_sha3 + fees.g_sha3word * unsafeInto ((n + 31) `quot` 32)
+              , cost <= gas -> do
+                  -- The stack can retain the digest after this frame overwrites its input.
+                  bytes' <- vectorToByteString <$> SV.freeze (SM.slice off n mem)
+                  context' <- visit pc context
+                  loop True (pc+1) (gas-cost) memorySize (height-1) (EVM.keccak' bytes':xs) context'
             _ -> finish
           Jump -> case stack of
             w:xs | gas >= fees.g_mid, Just target <- jumpTarget w ->
