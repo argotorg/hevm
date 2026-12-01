@@ -501,7 +501,12 @@ exec1 conf = do
               offset = vm.state.pc + 1
               !xs = case vm.state.code of
                 UnknownCode _ -> internalError "Cannot execute unknown code"
-                InitCode conc _ -> literalWord (Concrete.pushImmediate conc offset n)
+                InitCode conc args
+                  | let available = BS.length conc - offset, available < n, args /= mempty ->
+                      let prefix = map LitByte (BS.unpack (BS.drop offset conc))
+                          suffix = [Expr.readByte (Lit (unsafeInto i)) args | i <- [0 .. n - available - 1]]
+                      in fromExprWord (Expr.joinBytes (prefix <> suffix))
+                  | otherwise -> literalWord (Concrete.pushImmediate conc offset n)
                 RuntimeCode (ConcreteRuntimeCode bs) -> literalWord (Concrete.pushImmediate bs offset n)
                 RuntimeCode (SymbolicRuntimeCode ops) ->
                   let bytes = V.take n $ V.drop offset ops

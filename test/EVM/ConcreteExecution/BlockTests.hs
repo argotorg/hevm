@@ -17,6 +17,7 @@ import Witch (unsafeInto)
 import EVM (cheatCode, defaultVMOpts, exec1, initialContract, makeVm, readMemory)
 import EVM.Concrete.Blocks (newProgramCache, newScratch, prepareProgram, runConcreteBlocks)
 import EVM.Effects (defaultConfig)
+import EVM.Expr qualified as Expr
 import EVM.Exec (newConcreteExec, vmForEthrunCreation)
 import EVM.Types qualified as EVM
 
@@ -189,6 +190,18 @@ tests = testGroup "Concrete stack blocks"
       assertEqual "logical size" (unsafeInto size) result.state.memorySize
       actual <- stToIO (evalStateT (readMemory (EVM.Lit 0) (EVM.Lit (unsafeInto size))) result)
       assertEqual "contents including unwritten gaps" (EVM.ConcreteBuf (foldl expected (BS.replicate size 0) writes)) actual
+  , testCase "PUSH immediates span an initcode prefix and its constructor data" $ do
+      let prefix = BS.pack [0x62, 0x11]
+          arg = EVM.IndexWord (EVM.Lit 31) (EVM.Var "constructorArg")
+          run args = do
+            let contract = initialContract (EVM.InitCode prefix args)
+            vm <- stToIO (makeVm defaultVMOpts { EVM.contract = contract }) :: IO (EVM.VM EVM.Symbolic)
+            result <- stToIO (execStateT (exec1 defaultConfig) vm)
+            pure result.state.stack
+      forM_ [(BS.empty, 0x110000), (BS.pack [0x22], 0x112200), (BS.pack [0x22,0x33,0x44], 0x112233)] $
+        \(args, wanted) -> run (EVM.ConcreteBuf args) >>= assertEqual "constructor bytes and padding" [EVM.Lit wanted]
+      actual <- run (Expr.writeByte (EVM.Lit 0) arg mempty)
+      assertEqual "symbolic byte followed by zero padding" [Expr.joinBytes [EVM.LitByte 0x11, arg, EVM.LitByte 0]] actual
   , testCase "a plan for other runtime bytecode falls back" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       scratch <- newScratch
