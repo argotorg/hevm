@@ -15,15 +15,19 @@ import Data.Maybe
 import Data.String.Here
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding (encodeUtf8)
+import Data.Tree (Tree(..))
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.ExpectedFailure
 import Witch (into)
 
+import EVM (cheatCode, copyBytesToMemory, defaultVMOpts, exec1, initialContract, makeVm, traceForest)
 import EVM.ABI
+import EVM.Dapp qualified as Dapp
 import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
-import EVM.Format (hexByteString)
+import EVM.Format (hexByteString, showTraceTree)
 import EVM.Solidity
 import EVM.Stepper qualified as Stepper
 import EVM.SymExec
@@ -33,9 +37,46 @@ import EVM.Effects
 
 import EVM.Test.Helpers
 
+traceTests :: TestTree
+traceTests = testGroup "Call trace selectors"
+  [ testCase "known prefix at a nonzero offset with symbolic length" $ do
+      let size = Sub (Lit 259) (And (Lit 255) (Var "n"))
+      forM_ [LitAddr 0xca11, cheatCode] $ \target -> do
+        check target size (Just 0x12345678)
+        check target (Var "len") Nothing
+        forM_ [0..3] $ \n -> check target (Lit n) Nothing
+  , testCase "missing selectors do not resolve to selector zero" $ do
+      let name = "blockHashAddendsInexpansible"
+          sig = name <> "(uint256)"
+          method = Method [] [] name sig Pure
+          dapp = Dapp.emptyDapp { Dapp.abiMap = Map.singleton (abiKeccak (encodeUtf8 sig)) method }
+      short <- call (LitAddr 0xca11) (Lit 1) [0xaa,0,0,0] Nothing
+      zero <- call (LitAddr 0xca11) (Lit 4) [0,0,0,0] (Just 0)
+      let raw = showTraceTree dapp short
+      assertBool "raw input" ("::0xaa" `T.isInfixOf` raw && not (name `T.isInfixOf` raw))
+      assertBool "zero selector" (name `T.isInfixOf` showTraceTree dapp zero)
+  ]
+  where
+    check target size expected = void $ call target size [0x12,0x34,0x56,0x78] expected
+    call target size bytes expected = do
+      let runtime = initialContract . RuntimeCode . ConcreteRuntimeCode . BS.pack
+          offset = Lit 7
+      vm <- stToIO $ makeVm (defaultVMOpts @Symbolic)
+        { contract = runtime [0xfa,0], otherContracts = [(LitAddr 0xca11, runtime [0])] }
+      let frame = vm.state { stack = [Lit 10000,forceEAddrToEWord target,offset,size,Lit 0,Lit 0] }
+      called <- stToIO $ flip execStateT (vm { state = frame } :: VM Symbolic) $ do
+        copyBytesToMemory (ConcreteBuf (BS.pack bytes)) (Lit 4) (Lit 0) offset
+        exec1 defaultConfig
+      case traceForest called of
+        Node Trace { tracedata = FrameTrace CallContext { abi } } _ : _ ->
+          assertEqual (show (target, size)) expected abi
+        _ -> assertFailure "missing call trace"
+      pure called
+
 tests :: [TestTree]
 tests =
-  [ testGroup "Symbolic Addresses"
+  [ traceTests
+  , testGroup "Symbolic Addresses"
     -- TODO ignore only because Martin has a fix for this-- it should not be using `verify`
     [ test "symbolic-address-create" $ do
         let src = [i|
