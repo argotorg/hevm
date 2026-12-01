@@ -110,7 +110,7 @@ defaultVMOpts = VMOpts
 
 blankState :: VMOps t => ST RealWorld (FrameState t)
 blankState = do
-  memory <- ConcreteMemory <$> VS.Mutable.new 0
+  memory <- newFrameMemory
   pure $ FrameState
     { callEnv = CallEnvironment
       { contract     = LitAddr 0
@@ -160,7 +160,7 @@ makeVm o = do
         ++ (Map.keys txaccessList)
       initialAccessedStorageKeys = fromList $ foldMap (uncurry (map . (,))) (Map.toList txaccessList)
       touched = if o.create then [txorigin] else [txorigin, txtoAddr]
-  memory <- ConcreteMemory <$> VS.Mutable.new 0
+  memory <- newFrameMemory
   pure $ setEIP2935Storage o $ setEIP4788Storage o $ VM
     { result = Nothing
     , frames = mempty
@@ -2979,7 +2979,7 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
                 (InitCode _ _) -> InitCode mempty mempty
                 a -> a
 
-          newMemory <- ConcreteMemory <$> VS.Mutable.new 0
+          newMemory <- lift newFrameMemory
           zoom #state $ do
             assign #gas xGas
             assign #pc 0
@@ -4044,6 +4044,8 @@ memoryBytes memory = do
 
 
 instance VMOps Symbolic where
+  newFrameMemory = ConcreteMemory <$> VS.Mutable.new 0
+
   accessStackMemory offset size = accessMemoryRange offset (Lit (into size))
 
   loadMemoryWord offset = do
@@ -4166,6 +4168,8 @@ concreteFrameMemory = gets $ \vm -> case vm.state.memory of
   ConcreteMemory mem -> mem
 
 instance VMOps Concrete where
+  newFrameMemory = ConcreteMemory <$> VS.Mutable.replicate 512 0
+
   accessStackMemory offset size = accessLiteralMemoryRange offset (into size)
 
   loadMemoryWord offset = do
