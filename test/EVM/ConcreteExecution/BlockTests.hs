@@ -48,7 +48,7 @@ tests = testGroup "Concrete stack blocks"
           single op = [op,0]
           oneStep = stToIO . execStateT (exec1 defaultConfig)
           observe v = (v.state.pc, v.state.gas, v.burned, v.state.stack)
-      forM_ (programs ++ map single ([1,3,4,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
+      forM_ (programs ++ map single ([1,3,4,0x53,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
         let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack ops))
         plan <- prepareProgram cache code
         forM_ [0,1,2,17,80,1023,1024] $ \depth -> forM_ [0,2,3,7,141,200] $ \gas -> do
@@ -101,16 +101,16 @@ tests = testGroup "Concrete stack blocks"
           assertEqual "zero-padded calldata word" [expected] actual.state.stack
           assertEqual "calldata word" reference.state.stack actual.state.stack
           assertEqual "calldata gas" reference.state.gas actual.state.gas
-  , testCase "word loads and stores match hevm on independent memory slices" $ do
+  , testCase "word and byte accesses match scalar execution on independent memory slices" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       scratch <- newScratch
       cache <- newProgramCache
       let value = 2^(255::Int) + 2^(150::Int) + 2^(65::Int) + 0x1234
-      forM_ [[0x51,0], [0x52,0], [0x52,0x51,0]] $ \ops -> do
+      forM_ [[0x51,0], [0x52,0], [0x52,0x51,0], [0x53,0], [0x53,0x51,0]] $ \ops -> do
         let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack ops))
         plan <- prepareProgram cache code
-        forM_ [0,1,8,32,65,96,97,maxBound] $ \offset ->
-          forM_ [(0,1000),(32,5),(128,3),(128,2)] $ \(size,gas) ->
+        forM_ [0,1,8,31,32,65,96,97,127,128,2^(64::Int),maxBound] $ \offset ->
+          forM_ [(0,1000),(31,100),(32,5),(128,6),(128,3),(128,2),(160,3)] $ \(size,gas) ->
             forM_ [0,1] $ \shift -> do
               let fresh = do
                     backing <- VS.thaw (VS.fromList (take (128 + shift) (iterate (+ 101) 0)))
@@ -134,6 +134,12 @@ tests = testGroup "Concrete stack blocks"
               assertEqual (show (ops,offset,size,gas,shift)) wanted actual
               when (offset == 0 && size == 128 && gas >= 3) $
                 assertBool "covered direct memory access" (0 `elem` pcs)
+              when (ops == [0x53,0]) $ do
+                let fits = offset < 128 && offset < into size && size `mod` 32 == 0 && gas >= 3
+                assertEqual "MSTORE8 observer and fallback" [0 | fits] pcs
+                when fits $ case got.state.memory of
+                  EVM.ConcreteMemory mem ->
+                    assertEqual "low byte of the stored word" 0x34 =<< VSM.read mem (unsafeInto offset)
   , testCase "call frames and cheatcodes respect the supplied selector length" $ do
       let runtime = EVM.RuntimeCode . EVM.ConcreteRuntimeCode . BS.pack
           child = EVM.LitAddr 0xca11

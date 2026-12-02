@@ -4218,7 +4218,7 @@ instance VMOps Concrete where
     -- accessStackMemory has already bounded the full offset.
     let off = fromIntegral (lowLimb offset)
     buf <- expandMemory mem (off + 1)
-    lift $ VS.Mutable.write buf off (fromIntegral (lowLimb value))
+    lift $ Memory.writeByte buf off value
     where
       lowLimb (W256 (Word256 _ (Word128 _ low))) = low
 

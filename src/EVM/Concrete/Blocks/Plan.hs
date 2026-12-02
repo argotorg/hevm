@@ -51,7 +51,7 @@ data StackBlock = StackBlock
   }
 
 data FrameField = Caller | CallValue | CallDataSize | ReturnDataSize | RemainingGas
-data Entry = Standard | StackRun !StackBlock | Jump | JumpIf | HashMemory | LoadWord | StoreWord | LoadStorage
+data Entry = Standard | StackRun !StackBlock | Jump | JumpIf | HashMemory | LoadWord | StoreWord | StoreByte | LoadStorage
            | LoadCallData | ReadField !FrameField
 data Program = Program !BS.ByteString !(V.Vector Entry) !(U.Vector Word8)
 
@@ -70,6 +70,7 @@ entryAt (Program _ descriptors tags) pc = case U.unsafeIndex tags pc of
   0x3d -> ReadField ReturnDataSize
   0x51 -> LoadWord
   0x52 -> StoreWord
+  0x53 -> StoreByte
   0x54 -> LoadStorage
   0x56 -> Jump
   0x57 -> JumpIf

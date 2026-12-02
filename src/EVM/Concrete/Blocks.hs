@@ -200,6 +200,19 @@ runConcreteBlocks scratch (Just program@(Program bytes entries _)) visit visitBl
               context' <- visit pc context
               loop True (pc+1) remaining size (height-2) xs context'
             _ -> finish
+          StoreByte -> case (stack, frame.memory) of
+            (offset:value:xs, EVM.ConcreteMemory mem)
+              | isNothing frame.symMemorySize
+              , Just off <- EVM.toIntOffset offset
+              , off < SM.length mem
+              , off < unsafeInto EVM.memoryAccessLimit
+              , unsafeInto off < memorySize
+              , memorySize .&. 31 == 0
+              , gas >= fees.g_verylow -> do
+                  stToIO (Memory.writeByte mem off value)
+                  context' <- visit pc context
+                  loop True (pc+1) (gas-fees.g_verylow) memorySize (height-2) xs context'
+            _ -> finish
           HashMemory -> case (stack, frame.memory) of
             (offset:size:xs, EVM.ConcreteMemory mem)
               | not vm.config.recordKeccakPreImgs
