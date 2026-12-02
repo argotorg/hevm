@@ -120,8 +120,10 @@ decode bytes pc = case getOp (BS.index bytes pc) of
   OpPop -> base Pop
   OpJumpdest -> Just (Destination, DestinationMarker, pc + 1)
   OpAdd -> binary Expr.add
+  OpMul -> lowBinary Expr.mul
   OpSub -> binary Expr.sub
-  OpDiv -> Just (Low, Binary Expr.div, pc + 1)
+  OpDiv -> lowBinary Expr.div
+  OpMod -> lowBinary Expr.mod
   OpLt -> binary Expr.lt
   OpGt -> binary Expr.gt
   OpSlt -> binary Expr.slt
@@ -139,6 +141,7 @@ decode bytes pc = case getOp (BS.index bytes pc) of
     base op = Just (Base, op, pc + 1)
     cheap op = Just (VeryLow, op, pc + 1)
     binary = cheap . Binary
+    lowBinary f = Just (Low, Binary f, pc + 1)
 
 data Analysis = Analysis
   { stack       :: [Source]
