@@ -1819,8 +1819,7 @@ finalize = do
       revertContracts
       revertSubstate
     Just (VMFailure _) -> do
-      -- burn remaining gas
-      assign (#state % #gas) initialGas
+      burnRemainingGas
       revertContracts
       revertSubstate
     Just (VMSuccess output) -> do
@@ -1837,7 +1836,7 @@ finalize = do
               UnknownCode _ -> internalError "cannot determine collision with unknown code"
             Nothing -> internalError "create transaction but no code found"
       -- For collision: burn all gas (failed CREATE consumes all gas)
-      when isCollision $ assign (#state % #gas) initialGas
+      when isCollision burnRemainingGas
       -- Only replace code if this is a creation tx, the contract exists,
       -- and it has InitCode (not RuntimeCode from a collision)
       let shouldReplaceCode = creation && not isCollision
@@ -2211,20 +2210,24 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
 
   pushTrace $ FrameTrace newContext
   next
-  vm1 <- get
-  burn' gas $ pushTo #frames $ Frame
-                    { state = vm1.state { stack = xs }
-                    , context = newContext
-                    , logs = vm1.logs
-                    , iterations = vm1.exploration.iterations
-                    }
-  assign (#exploration % #iterations) mempty
-  case maybeLitWordSimp abi of
-    -- 4-byte function selector
-    Nothing -> manySolutions (?conf).maxDepth (?conf).maxWidth abi 4 $ \case
+  available <- use (#state % #gas)
+  let allowance = capCallGas available gas
+  forwardGas allowance $ do
+    caller <- get
+    pushTo #frames $ Frame
+      { state = caller.state { stack = xs }
+      , context = newContext
+      , logs = caller.logs
+      , iterations = caller.exploration.iterations
+      }
+    assign (#state % #gas) allowance
+    assign (#exploration % #iterations) mempty
+    case maybeLitWordSimp abi of
+      -- 4-byte function selector
+      Nothing -> manySolutions (?conf).maxDepth (?conf).maxWidth abi 4 $ \case
+        Just concAbi -> runCheat concAbi input
+        Nothing -> unexpectedSymArg "symbolic cheatcode selector" [abi]
       Just concAbi -> runCheat concAbi input
-      Nothing -> unexpectedSymArg "symbolic cheatcode selector" [abi]
-    Just concAbi -> runCheat concAbi input
   where
     runCheat :: W256 -> Expr 'Buf -> EVM t ()
     runCheat abi input =  do
@@ -3036,7 +3039,7 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
         let target = fromJust $ Map.lookup a vm0.env.contracts
         actualCall target a xGas vm0
     actualCall target addr xGas vm0 = do
-        burn' xGas $ do
+        forwardGas xGas $ do
           calldata <- readMemory xInOffset xInSize
           abi <- maybeLitWordSimp . readBytes 4 (Lit 0) <$> readMemory xInOffset (Lit 4)
           let newContext = CallContext
@@ -3151,16 +3154,17 @@ create' self this xSize xGas xValue xs newAddr initCode = do
         next
         touchAccount self
         touchAccount newAddr
-      False -> burn' xGas $ do
+      False -> do
         _ <- accessAccountForGas newAddr
-        if collision (Map.lookup newAddr vm0.env.contracts) then do
+        -- A collision consumes the init code allowance without entering a frame.
+        if collision (Map.lookup newAddr vm0.env.contracts) then burn' xGas $ do
           assign' (#state % #stack) (literalWord 0 : xs)
           assign (#state % #returndata) mempty
           modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
           next
         else case parseInitCode initCode of
           Nothing -> unexpectedSymArg "initcode must have a concrete prefix" ([] :: [Expr EWord])
-          Just c -> do
+          Just c -> forwardGas xGas $ do
             -- The destination stays warm if the init code reverts.
             subStateBeforeInit <- use (#tx % #subState)
             let
@@ -3332,6 +3336,10 @@ finishAllFramesAndStop = do
 -- in this case, we set the final '_result' of the VM execution.
 finishFrame :: VMOps t => FrameResult -> EVM t ()
 finishFrame how = do
+  -- Charge the halt before expectRevert can change the result.
+  case how of
+    FrameErrored _ -> burnRemainingGas
+    _ -> pure ()
   oldVm <- get
   -- The cheat call itself counted as one frame when the expectation was set.
   let internal :: ExpectedRevert -> Bool
@@ -3394,10 +3402,7 @@ finishFrame how = do
             FrameReturned _ ->
               finishFrameNoExpectation
                 (FrameReverted (assertionFailedBuf "expected call did not revert"))
-            -- foundry treats an exceptional halt as a revert with empty data;
-            -- the halted frame keeps none of its gas
-            FrameErrored _ -> do
-              assign (#state % #gas) (toGas 0)
+            FrameErrored _ ->
               matchRevert mempty (fromMaybe oldVm.state.callEnv.contract e.actualReverter)
 
       -- we have popped out past the start depth of the expected revert (i.e. returned without a revert occuring)
@@ -4180,6 +4185,7 @@ instance VMOps Symbolic where
   setMemoryExpression = assign (#state % #memory) . SymbolicMemory
 
   burn' _ continue = continue
+  capCallGas _ _ = ()
   burnExp _ continue = continue
   burnSha3 _ continue = continue
   burnCalldatacopy _ continue = continue
@@ -4309,6 +4315,8 @@ instance VMOps Concrete where
       else
         vmError (OutOfGas available n)
 
+  capCallGas available requested = min requested (allButOne64th available)
+
   burnExp exponent continue = do
     FeeSchedule {..} <- gets (.block.schedule)
     let cost = if exponent == 0
@@ -4388,17 +4396,12 @@ instance VMOps Concrete where
     if availableGas < c_extra
       then vmError (OutOfGas availableGas c_extra)
       else do
-        let c_gascap = min xGas (allButOne64th (availableGas - c_extra))
+        let c_gascap = capCallGas (availableGas - c_extra) xGas
             c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
         continue (c_gascap + c_extra) c_callgas
 
-  -- When entering a call, the gas allowance is counted as burned
-  -- in advance; this unburns the remainder and adds it to the
-  -- parent frame.
-  reclaimRemainingGasAllowance oldVm = do
-    let remainingGas = oldVm.state.gas
-    modifying #burned (subtract remainingGas)
-    modifying' (#state % #gas) (+ remainingGas)
+  reclaimRemainingGasAllowance oldVm =
+    modifying' (#state % #gas) (+ oldVm.state.gas)
 
   payRefunds = do
     -- compute and pay the refund to the caller and the
@@ -4465,3 +4468,14 @@ symbolifyResult result =
 
 burn :: VMOps t => Word64 -> EVM t () -> EVM t ()
 burn = burn' . toGas
+
+forwardGas :: VMOps t => Gas t -> EVM t () -> EVM t ()
+forwardGas allowance continue = do
+  -- The child accounts for this gas as it spends it.
+  burnedBefore <- use #burned
+  burn' allowance $ assign #burned burnedBefore >> continue
+
+burnRemainingGas :: VMOps t => EVM t ()
+burnRemainingGas = do
+  remaining <- use (#state % #gas)
+  burn' remaining (pure ())
