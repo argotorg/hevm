@@ -792,6 +792,7 @@ data VM (t :: VMType) = VM
   , traces         :: Zipper.TreePos Zipper.Empty Trace
   , pathsVisited   :: PathsVisited
   , burned         :: !(Gas t)
+  -- ^ Gas consumed across all frames, before transaction refunds.
   , iterations     :: Map CodeLocation (Int, [Expr EWord])
   -- ^ how many times we've visited a loc, and what the contents of the stack were when we were there last
   , constraints    :: [Prop]
@@ -997,6 +998,7 @@ data Contract = Contract
 
 class VMOps (t :: VMType) where
   burn' :: Gas t -> EVM t () -> EVM t ()
+  capCallGas :: Gas t -> Gas t -> Gas t
   -- TODO: change to EvmWord t
   burnExp :: Expr EWord -> EVM t () -> EVM t ()
   burnSha3 :: Expr EWord -> EVM t () -> EVM t ()

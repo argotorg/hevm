@@ -59,6 +59,7 @@ data Block = Block
   , difficulty  :: W256
   , mixHash     :: W256
   , gasLimit    :: Word64
+  , gasUsed     :: Word64
   , baseFee     :: W256
   , number      :: W256
   , timestamp   :: W256
@@ -101,6 +102,7 @@ data Case = Case
   { vmOpts          :: VMOpts Concrete
   , checkContracts  :: BlockchainContracts
   , testExpectation :: BlockchainContracts
+  , expectedGasUsed :: Word64
   , caseWithdrawals :: [Withdrawal]
   } deriving Show
 
@@ -241,6 +243,15 @@ runVMTest fetcher x = do
   vm0 <- liftIO $ vmForCase x
   result <- EVM.Stepper.interpret fetcher vm0 EVM.Stepper.runFully
   writeTrace result
+  -- Each supported fixture has one transaction, so its billed gas is the block total.
+  liftIO $ do
+    assertEqual "execution gas burned"
+      (toInteger vm0.state.gas - toInteger result.state.gas)
+      (toInteger result.burned - toInteger vm0.burned)
+    let intrinsic = x.vmOpts.gaslimit - x.vmOpts.gas
+        gross = intrinsic + (result.burned - vm0.burned)
+        refund = min (gross `div` 5) (sum (map snd result.tx.subState.refunds))
+    assertEqual "block header gasUsed" x.expectedGasUsed (max result.tx.txdataFloorGas (gross - refund))
   -- Apply EIP-4895 withdrawals after transaction execution
   let resultWithWithdrawals = applyWithdrawals x.caseWithdrawals result
   let maybeReason = checkExpectation x resultWithWithdrawals
@@ -375,6 +386,7 @@ instance FromJSON Block where
     coinbase   <- addrField v' "coinbase"
     difficulty <- wordField v' "difficulty"
     gasLimit   <- word64Field v' "gasLimit"
+    gasUsed    <- word64Field v' "gasUsed"
     number     <- wordField v' "number"
     baseFee    <- fmap read <$> v' .:? "baseFeePerGas"
     timestamp  <- wordField v' "timestamp"
@@ -382,7 +394,7 @@ instance FromJSON Block where
     beaconRoot <- fmap read <$> v' .:? "parentBeaconBlockRoot"
     parentHash <- wordField v' "parentHash"
     ws         <- v .:? "withdrawals"
-    pure $ Block { coinbase, difficulty, mixHash, gasLimit
+    pure $ Block { coinbase, difficulty, mixHash, gasLimit, gasUsed
                  , baseFee = fromMaybe 0 baseFee, number, timestamp
                  , txs, beaconRoot = fromMaybe 0 beaconRoot
                  , parentHash, withdrawals = fromMaybe [] ws
@@ -483,6 +495,7 @@ fromBlockchainCase' block tx preState postState =
        })
       checkState
       postState
+      block.gasUsed
       block.withdrawals
         where
           toAddr = maybe (EVM.createAddress origin (fromJust senderNonce)) LitAddr (tx.toAddr)
