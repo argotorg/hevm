@@ -23,6 +23,7 @@ import EVM.Dapp (TestMethodInfo(..))
 import EVM.Effects
 import EVM.Fetch qualified as Fetch
 import EVM.Invariant (simplifyDisjunction)
+import EVM.Invariant.DriverTests qualified as Driver
 import EVM.Test.Utils (WithOutput, assertRun, runForgeTestResultsWith)
 import EVM.Expr (simplifyProp)
 import EVM.Traversals (mapProp)
@@ -44,7 +45,8 @@ runInvariant depth file name = first (map snd) <$> runInvariants depth file (== 
 
 tests :: TestTree
 tests = testGroup "invariant"
-  [ test "pass" $ do
+  [ Driver.tests
+  , test "pass" $ do
       (results, out) <- runInvariants 2 "pass.sol" (const True)
       liftIO $ assertBool "some invariants ran" (not (null results))
       assertRun "all pass" (map (const (True, True)) results) (map snd results, out)
@@ -95,6 +97,12 @@ tests = testGroup "invariant"
       assertRun "partially explored" [(True, False)] out
       liftIO $ assertBool "grouped by location" (" -> " `isInfixOf` snd out)
       liftIO $ assertBool "no expressions printed" (not ("ReadWord" `isInfixOf` snd out))
+  , test "partial-warnings-deployed-contracts" $ do
+      out <- runInvariant 1 "actors.sol" "invariant_deployed"
+      assertRun "partially explored" [(True, False)] out
+      liftIO $ assertBool "partial in a call" ("vm.addr(other)" `isInfixOf` snd out)
+      liftIO $ assertBool "partial in the check" ("vm.addr(key)" `isInfixOf` snd out)
+      liftIO $ assertBool "no bare pc" (not ("at pc:" `isInfixOf` snd out))
   , testGroup "halmos" [ test file $ do
       (results, out) <- runInvariants depth file (const True)
       let expect = [((c, n), outcome) | (c, cases) <- expected, (n, outcome) <- cases]
