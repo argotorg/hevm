@@ -34,7 +34,7 @@ import Data.ByteString qualified as BS
 import Data.IORef (IORef, newIORef, readIORef, modifyIORef')
 import Data.List qualified as List
 import Data.Map qualified as Map
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -50,7 +50,7 @@ import EVM.Invariant
 import EVM.Progress qualified as Progress
 import EVM.Solvers (SolverGroup)
 import EVM.Stepper qualified as Stepper
-import EVM.SymExec (IterConfig, Postcondition, VeriOpts(..), verify)
+import EVM.SymExec (IterConfig, Postcondition, VeriOpts(..), groupPartials, verify)
 import EVM.SymExec.Cex (calldataFromCex, subModel)
 import EVM.Types
 
@@ -229,12 +229,17 @@ data Counterexample = Counterexample
 data CheckResult = CheckResult
   { counterexample :: Maybe Counterexample
   , partials :: [Expr End]
+  -- | the partials described with the source locations and contracts of the checked state
+  , partialMessages :: [Text]
   , issues :: [Text]
   }
 
+noCheckResult :: CheckResult
+noCheckResult = CheckResult Nothing [] [] []
+
 checkInvariant :: App m => SolverGroup -> Fetcher Symbolic m -> VeriOpts -> Check -> InvState -> m CheckResult
 checkInvariant _ _ _ check st
-  | not (checksState check st) = pure $ CheckResult Nothing [] []
+  | not (checksState check st) = pure noCheckResult
 checkInvariant solvers fetcher opts check st = Progress.withActivity "invariant-check"
   (targetFields check.target <> ["depth" .= length st.calls, "caller" .= T.pack (show check.caller)]) $ do
   let initial = maybe st.vm (\a -> st.vm & set (#tx % #origin) a) check.origin
@@ -246,6 +251,7 @@ checkInvariant solvers fetcher opts check st = Progress.withActivity "invariant-
   pure CheckResult
     { counterexample = listToMaybe [Counterexample st call leaf model | Cex (leaf, model) <- results]
     , partials = [p | p@Partial {} <- ends]
+    , partialMessages = [T.pack str | (_, str) <- groupPartials vm.srcLookup vm.env.contracts ends]
     , issues = [T.pack (getUnknownStr u) | Unknown u <- results] <> [T.pack e | Error e <- results]
     }
 
@@ -262,24 +268,24 @@ searchInvariant :: App m
 searchInvariant solvers fetcher opts exploration (first, lastDepth) check =
   Progress.withActivity "invariant-search"
     ["firstDepth" .= max 0 first, "maxDepth" .= lastDepth, "invariant" .= callSig check.target.sig] $
-    go (max 0 first) [] []
+    go (max 0 first) noCheckResult
   where
-    go depth partials issues
-      | depth > lastDepth = pure $ CheckResult Nothing partials issues
+    go depth acc
+      | depth > lastDepth = pure acc
       | otherwise = exploreLevel solvers fetcher opts.iterConf exploration depth >>= \case
-          [] -> pure $ CheckResult Nothing partials issues
-          states -> visit depth (length states) 1 partials issues states
-    visit depth _ _ partials issues [] = go (depth + 1) partials issues
-    visit depth total index partials issues (st:rest) = do
+          [] -> pure acc
+          states -> visit depth (length states) 1 acc states
+    visit depth _ _ acc [] = go (depth + 1) acc
+    visit depth total index acc (st:rest) = do
       result <- if checksState check st
         then during exploration (CheckingInvariant depth index total (callTargets st) check.target) $
           checkInvariant solvers fetcher opts check st
-        else pure $ CheckResult Nothing [] []
-      let ps = partials <> result.partials
-          es = issues <> result.issues
-      case result.counterexample of
-        Just cex -> pure $ CheckResult (Just cex) ps es
-        Nothing -> visit depth total (index + 1) ps es rest
+        else pure noCheckResult
+      let merged = CheckResult result.counterexample (acc.partials <> result.partials)
+            (acc.partialMessages <> result.partialMessages) (acc.issues <> result.issues)
+      case merged.counterexample of
+        Just _ -> pure merged
+        Nothing -> visit depth total (index + 1) merged rest
 
 -- | A replayable transaction, including decoded ABI arguments, value and
 -- delays relative to the state before each call, including prior cheatcodes.
@@ -310,7 +316,9 @@ concreteAddr model = \case
 -- | Materialize every call using the same model. Clients can replay these
 -- through their own executor for coverage, shrinking and result validation.
 concretizeCalls :: App m => Block -> SMTCex -> [Call] -> m (Err [ConcreteCall])
-concretizeCalls block model = go (forceLit block.timestamp) (forceLit block.number)
+concretizeCalls block model calls = case (concreteWord block.timestamp, concreteWord block.number) of
+  (Just time, Just number) -> go time number calls
+  _ -> pure $ Left "could not concretize the starting block context"
   where
     go _ _ [] = pure $ Right []
     go time number (call@NoCall{}:rest) = do
@@ -342,9 +350,11 @@ concretizeCalls block model = go (forceLit block.timestamp) (forceLit block.numb
         Left err -> pure $ Left err
         Right concrete -> fmap (concrete :) <$> go timestamp blockNumber rest
     wordValue :: W256 -> Expr EWord -> W256
-    wordValue fallback expression = case Expr.simplify <$> subModel model expression of
-      Right (Lit value) -> value
-      _ -> fallback
+    wordValue fallback = fromMaybe fallback . concreteWord
+    concreteWord :: Expr EWord -> Maybe W256
+    concreteWord expression = case Expr.simplify <$> subModel model expression of
+      Right (Lit value) -> Just value
+      _ -> Nothing
 
 -- | Execute a materialized transaction. A failing last call is returned for
 -- the client to classify; intermediate calls must succeed in 'replayCalls'.

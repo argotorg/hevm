@@ -821,7 +821,7 @@ invariantRun opts ctx (nth, numTests) sig@(Sig testName types) = do
       (sizes, transitions) <- Invariant.explorationStatus ctx.exploration
       let found = result.counterexample
           issues = result.issues <> transitions.issues
-            <> [Text.pack str | (_, str) <- groupPartials ctx.setupVm.srcLookup ctx.setupVm.env.contracts result.partials]
+            <> result.partialMessages
           framePartials = transitions.partials
           probes = filter (\p -> length p.state.calls <= opts.invariantDepth) transitions.probes
           numStates = sum (take (opts.invariantDepth + 1) sizes)
@@ -846,8 +846,8 @@ invariantRun opts ctx (nth, numTests) sig@(Sig testName types) = do
           <> Text.unlines (List.nub [indentLines 5 ("- " <> i) | i <- issues])
         unless (null framePartials) $ opts.printOut $
           indentLines 3 "\x1b[33m[WARNING]\x1b[0m the calls before the invariant were only partially explored:"
-          <> Text.unlines [indentLines 5 ("- " <> Text.pack (show num) <> "x -> " <> Text.pack str)
-                          | (num, str) <- groupPartials ctx.setupVm.srcLookup ctx.setupVm.env.contracts framePartials]
+          <> Text.unlines [indentLines 5 ("- " <> Text.pack (show num) <> "x -> " <> str)
+                          | (str, num) <- Map.toList (Map.fromListWith (+) [(m, 1 :: Int) | m <- transitions.partialMessages])]
         unless (null ctx.skipped) $ opts.printOut $
           indentLines 3 "\x1b[33m[WARNING]\x1b[0m these functions were not called, their arguments cannot be symbolic:"
           <> Text.unlines [indentLines 5 ("- " <> f) | f <- ctx.skipped]

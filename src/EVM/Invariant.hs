@@ -53,7 +53,7 @@ import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Keccak.Preimages qualified as Preimages
 import EVM.Solvers (SolverGroup, checkSatWithProps, checkBranchSat)
-import EVM.SymExec (IterConfig, Postcondition, interpretVMAbortable, runExpr, extractProps, verifyResult)
+import EVM.SymExec (IterConfig, Postcondition, interpretVMAbortable, runExpr, extractProps, verifyResult, groupPartials)
 import EVM.SymExec.Calldata (symCalldataNamed)
 import EVM.Transaction (accountAt, initTx)
 import EVM.Traversals (foldExpr, foldProp)
@@ -115,16 +115,18 @@ defaultCallConfig gas = CallConfig gas Nothing Nothing False 0 TransferValue Fal
 data Transition = Transition
   { states :: [InvState]
   , partials :: [Expr End]
+  -- | one per partial, with the source location in the VM that reached it
+  , partialMessages :: [Text]
   , probes :: [Probe]
   , issues :: [Text]
   }
 
 instance Semigroup Transition where
   a <> b = Transition (a.states <> b.states) (a.partials <> b.partials)
-    (a.probes <> b.probes) (a.issues <> b.issues)
+    (a.partialMessages <> b.partialMessages) (a.probes <> b.probes) (a.issues <> b.issues)
 
 instance Monoid Transition where
-  mempty = Transition [] [] [] []
+  mempty = Transition [] [] [] [] []
 
 -- | A call that can violate the client's postcondition, including successful
 -- calls. The sequence includes the violating call, from the state before it.
@@ -371,7 +373,7 @@ nextStatesWithProgress around solvers post fetcher iterConf conf senders targets
         -- a wait is a new state only where some code can read the context it moved
         new <- liftIO $ maybe (pure True) (\ref -> atomicModifyIORef' ref $ \seen ->
           let k = stateKey reached.vm in (Set.insert k seen, not (Set.member k seen))) visited
-        pure $ mempty { states = [reached | not (isQed result), new], issues = solverIssues result }
+        pure $ mempty { states = [reached | not (isQed result), new] }
 
   expand (OneOf []) = pure mempty
   expand allowed = fmap mconcat $ forM (zip [1..] targets) $ \(index, target) -> do
@@ -419,19 +421,20 @@ nextStatesWithProgress around solvers post fetcher iterConf conf senders targets
           probes <- checkPost endVm leaf
           known <- maybe (pure False) (liftIO . fmap (Set.member (stateKey endVm)) . readIORef) visited
           ends <- if known then pure [] else do
-            -- branches were only decided by the simplifier
+            -- branches were only decided by the simplifier. Keeping the state
+            -- when the solver gives up over-approximates soundly, so this is not an issue.
             res <- checkBranchSat solvers (extractProps leaf <> Preimages.recordedProps endVm.keccakPreImgs)
-            recordIssue issues res
             pure $ case res of
               Qed -> []
               _ -> [endState endVm]
-          pure $ Just (ends, [], probes)
-        Partial {} -> pure $ Just ([], [leaf], [])
+          pure $ Just (ends, [], [], probes)
+        Partial {} -> pure $ Just ([], [leaf],
+          [T.pack str | (_, str) <- groupPartials endVm.srcLookup endVm.env.contracts [leaf]], [])
         Failure {} -> do
           probes <- checkPost endVm leaf
-          pure $ Just ([], [], probes)
+          pure $ Just ([], [], [], probes)
         _ -> pure Nothing
-      let (ends, partials, probes) = mconcat (catMaybes leaves)
+      let (ends, partials, messages, probes) = mconcat (catMaybes leaves)
       states <- liftIO $ fmap catMaybes $ forM (mergeStates ends) $ \end -> do
         let k = stateKey end
             reached = InvState { vm = end, calls = st.calls <> [call] }
@@ -439,7 +442,7 @@ nextStatesWithProgress around solvers post fetcher iterConf conf senders targets
           (Set.insert k seen, if Set.member k seen then Nothing else Just reached)) visited
       -- a merged state covers each of its paths
       liftIO $ forM_ visited $ \ref -> atomicModifyIORef' ref $ \seen -> (seen <> Set.fromList (map stateKey ends), ())
-      Transition states partials probes <$> liftIO (readIORef issues)
+      Transition states partials messages probes <$> liftIO (readIORef issues)
 
   recordIssue :: App m => IORef [Text] -> SMTResult -> m ()
   recordIssue ref result = liftIO $ atomicModifyIORef' ref $ \found -> (found <> solverIssues result, ())

@@ -81,3 +81,41 @@ contract NamedActorsTest is Test {
         assertTrue(box.last() == address(0) || box.last() != address(0));
     }
 }
+
+contract Deriver is Test {
+    function derive(uint256 key) public returns (address) {
+        return vm.addr(key);
+    }
+
+    function deriveOther(uint256 other) public returns (address) {
+        return vm.addr(other);
+    }
+}
+
+contract DeployingHandler {
+    Deriver public deriver;
+    uint256 public key;
+
+    function deploy(uint256 k) public {
+        deriver = new Deriver();
+        key = k;
+    }
+
+    function deriveNow(uint256 k) public {
+        new Deriver().deriveOther(k);
+    }
+}
+
+// the partial paths are in contracts that only the handler calls deploy
+contract DeployedPartialsTest is Test {
+    DeployingHandler handler;
+
+    function setUp() public {
+        handler = new DeployingHandler();
+        targetContract(address(handler));
+    }
+
+    function invariant_deployed() public {
+        if (address(handler.deriver()) != address(0)) handler.deriver().derive(handler.key());
+    }
+}
