@@ -11,7 +11,6 @@ import { newStats, onProgress, onStdout, testsDone, type Stats } from "./progres
 import { describeResult, parseTestOutput, readableNumbers, type TestResult } from "./results";
 import { solExamples } from "./solExamples";
 import { artifactPath, type CompileError, type Project } from "./solc";
-import type { DebugSession } from "./debugger-page";
 import type { WorkerStream } from "./worker";
 
 const log = $<HTMLElement>("log");
@@ -26,29 +25,6 @@ function showTab(name: string) {
 
 for (const tab of document.querySelectorAll<HTMLButtonElement>(".tabs button")) {
   tab.addEventListener("click", () => showTab(tab.dataset.tab!));
-}
-
-// --- debugging sessions, each in a window of its own ---
-
-// kept for a window that asks again, after a reload: the last few
-const debugSessions = new Map<string, DebugSession>();
-
-window.addEventListener("message", (e) => {
-  if (e.origin !== location.origin || e.data?.kind !== "hevm-debugger-ready" || !e.source) return;
-  const session = debugSessions.get(String(e.data.id));
-  if (session) (e.source as Window).postMessage(session, location.origin);
-});
-
-/** Opens the debugger on what a run compiled: a snapshot, which later edits do not change */
-function openDebugger(project: Project, args: string[], title: string, caption: string) {
-  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  debugSessions.set(id, { kind: "hevm-debug", id, files: project.files, args, title, caption: `${caption} The code as of ${at}.` });
-  while (debugSessions.size > 10) debugSessions.delete(debugSessions.keys().next().value!);
-  if (!window.open(`debugger/index.html?session=${id}`, "_blank")) {
-    debugSessions.delete(id);
-    alert("The browser blocked the debugger's window: allow this page to open windows, then try again.");
-  }
 }
 
 /** The runtime code of a compiled contract, e.g. "src/Main.sol:Example" */
@@ -137,8 +113,6 @@ function renderTest(t: TestResult) {
       ? `No sequence of calls breaks it${t.detail ? `: ${t.detail}` : ""}.`
       : "No input breaks it."));
   }
-  const debugArgs = ["test", "--root", "/", "--match", `^${t.name.split("(")[0]}$`, "--interactive"];
-  const project = lastProject!;
   for (const c of t.counterexamples) {
     const dl = el("dl");
     if (c.calls) {
@@ -161,25 +135,17 @@ function renderTest(t: TestResult) {
       card.append(el("p", "where", `Fails at ${c.at.file}:${c.at.line}: ${c.at.code}`));
     }
     const raw = c.raw;
-    // the debugger and the Bytecode tab run one call, not a sequence
+    // the Bytecode tab runs one call, not a sequence
     if (raw && !invariant) {
       const actions = el("div", "card-actions");
-      actions.append(
-        button("Replay in debugger", () => openDebugger(project, [...debugArgs, "--calldata", raw],
-          `hevm debugger: ${readableNumbers(c.calldata)}`,
-          `Replaying ${readableNumbers(c.calldata)}: step through it, or press Continue to run to where it fails.`)),
-        button("Open in Bytecode tab", () => openInBytecode(t, raw)),
-      );
+      actions.append(button("Open in Bytecode tab", () => openInBytecode(t, raw)));
       card.append(actions);
     }
   }
   for (const n of t.notes) card.append(el("p", "muted", n));
-  if (t.status !== "running" && !invariant) {
+  if (t.status !== "running" && !invariant && !t.counterexamples.length) {
     const actions = el("div", "card-actions");
-    actions.append(button("Debug symbolically", () => openDebugger(project, debugArgs,
-      `hevm debugger: ${t.name.split("(")[0]}, symbolically`,
-      `Debugging ${t.name.split("(")[0]} for all inputs at once: at each branch that depends on them, you pick the side to follow.`)));
-    if (!t.counterexamples.length) actions.append(button("Open in Bytecode tab", () => openInBytecode(t)));
+    actions.append(button("Open in Bytecode tab", () => openInBytecode(t)));
     card.append(actions);
   }
   solResults.append(card);
