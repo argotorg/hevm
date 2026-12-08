@@ -32,11 +32,13 @@ import Control.Monad.State.Strict (execStateT, execState, get, put, liftIO, modi
 import Data.List (partition, sortOn)
 import Data.Map qualified as Map
 import Data.Maybe (catMaybes, mapMaybe)
+import Data.ByteString qualified as BS
+import Data.Vector qualified as V
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Word (Word64)
+import Data.Word (Word8, Word64)
 import Data.Tree.Zipper qualified as Zipper
 import Optics.Core
 import Optics.State
@@ -46,7 +48,7 @@ import Witch (into)
 import EVM (clearTStorages, loadContract, resetState, pushTrace)
 import EVM.ABI (Sig(..), callSig)
 import EVM.Effects
-import EVM.Expr (simplifyProp)
+import EVM.Expr (maybeLitByteSimp, simplifyProp)
 import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Keccak.Preimages qualified as Preimages
@@ -150,9 +152,9 @@ data InvState = InvState
   , calls :: [Call]
   }
 
--- | What determines how a state continues: the accounts, and the path
--- conditions on their symbolic values
-data StateKey = StateKey [(Expr EAddr, Expr EWord, Expr Storage, Expr EWord, Maybe W64)] (Set Prop)
+-- | What determines how a state continues: the accounts, the block context
+-- and origin if any code can read them, and the path conditions on all of these
+data StateKey = StateKey [Account] [Expr EWord] (Maybe (Expr EAddr)) (Set Prop)
   deriving (Eq, Ord)
 
 type Account = (Expr EAddr, Expr EWord, Expr Storage, Expr EWord, Maybe W64)
@@ -169,9 +171,16 @@ accountsOf vm =
       st -> st
 
 stateKey :: VM Symbolic -> StateKey
-stateKey vm = StateKey accounts (Set.fromList (connected (foldMap accountAtoms accounts) conds))
+stateKey vm = StateKey accounts context origin (Set.fromList (connected seed conds))
   where
     accounts = accountsOf vm
+    -- Each call gets a fresh timestamp, so keying on it stops states reached
+    -- at different depths from matching. Only pay that where code reads it.
+    readable = readsContext (Map.elems vm.env.contracts)
+    context = [vm.block.timestamp | readable OpTimestamp] <> [vm.block.number | readable OpNumber]
+    origin = if readable OpOrigin then Just vm.tx.origin else Nothing
+    seed = foldMap accountAtoms accounts <> foldMap (foldExpr atom mempty) context
+      <> foldMap (foldExpr atom mempty) origin
     accountAtoms (a, h, st, b, _) = foldExpr atom mempty a <> foldExpr atom mempty h
       <> foldExpr atom mempty st <> foldExpr atom mempty b
     conds = [(p, foldProp atom mempty p) | p <- vm.constraints]
@@ -189,6 +198,35 @@ stateKey vm = StateKey accounts (Set.fromList (connected (foldMap accountAtoms a
       e@Gas {} -> Set.singleton (T.pack (show e))
       TxValue -> Set.singleton "txvalue"
       _ -> mempty
+
+-- | Whether any of the contracts may execute the opcode. BLOCKHASH counts as
+-- reading the block number. Unknown code and symbolic opcodes may read anything.
+readsContext :: [Contract] -> Op -> Bool
+readsContext contracts = \op -> unknown || maybe False (`Set.member` found) (opByte op)
+  where
+    ops = map (opcodes . codeBytes . (.code)) contracts
+    found = Set.fromList [b | Just b <- concat ops]
+    unknown = any (elem Nothing) ops
+      || any (\c -> case c.code of UnknownCode _ -> True; _ -> False) contracts
+    opByte :: Op -> Maybe Word8
+    opByte = \case
+      OpTimestamp -> Just 0x42
+      OpNumber -> Just 0x43
+      OpOrigin -> Just 0x32
+      _ -> Nothing
+    codeBytes = \case
+      RuntimeCode (ConcreteRuntimeCode bs) -> map Just (BS.unpack bs)
+      RuntimeCode (SymbolicRuntimeCode bs) -> map maybeLitByteSimp (V.toList bs)
+      _ -> []
+    -- opcode bytes without PUSH data, with BLOCKHASH as NUMBER
+    opcodes :: [Maybe Word8] -> [Maybe Word8]
+    opcodes = \case
+      [] -> []
+      Just b : rest
+        | b >= 0x60 && b <= 0x7f -> Just b : opcodes (drop (fromIntegral b - 0x5f) rest)
+        | b == 0x40 -> Just 0x43 : opcodes rest
+        | otherwise -> Just b : opcodes rest
+      Nothing : rest -> Nothing : opcodes rest
 
 -- | Sets up a new transaction calling the given contract
 startCall :: VMOps t => Expr EAddr -> Expr EAddr -> Word64 -> Text -> (Expr Buf, [Prop]) -> EVM t ()
@@ -288,9 +326,8 @@ nextStates solvers post fetcher iterConf gas senders targets visited st = do
   pure (result.states, result.partials, result.probes)
 
 -- | Configurable transition execution. Passing 'Nothing' for the visited set
--- disables state pruning, which is needed when checks observe transaction or
--- block context not captured by 'stateKey'. The legacy 'nextStates' wrapper
--- retains its original pruning policy and result type.
+-- disables state pruning. The legacy 'nextStates' wrapper retains its original
+-- result type.
 nextStatesWith :: App m
   => SolverGroup -> Postcondition -> Fetch.Fetcher Symbolic m -> IterConfig -> CallConfig -> Senders -> [Target]
   -> Maybe (IORef (Set StateKey)) -> InvState -> m Transition
@@ -302,7 +339,7 @@ nextStatesWithProgress :: App m
   => (CallProgress -> m Transition -> m Transition)
   -> SolverGroup -> Postcondition -> Fetch.Fetcher Symbolic m -> IterConfig -> CallConfig -> Senders -> [Target]
   -> Maybe (IORef (Set StateKey)) -> InvState -> m Transition
-nextStatesWithProgress around solvers post fetcher iterConf conf senders targets visitedStates st = do
+nextStatesWithProgress around solvers post fetcher iterConf conf senders targets visited st = do
   called <- if null targets then pure mempty
     else if conf.callerIsOrigin then case senders of
       OneOf as -> mconcat <$> mapM (expand . OneOf . pure) as
@@ -311,8 +348,6 @@ nextStatesWithProgress around solvers post fetcher iterConf conf senders targets
   waited <- if conf.allowNoCalls then noCall else pure mempty
   pure $ called <> waited
   where
-  -- Storage-only keys cannot distinguish the contexts reached by waiting.
-  visited = if conf.allowNoCalls then Nothing else visitedStates
   n = T.pack (show (length st.calls + 1))
   timestamp = Var ("timestamp" <> n)
   blockNumber = maybe st.vm.block.number (const $ Var ("blockNumber" <> n)) conf.maxBlockDelay
@@ -333,7 +368,10 @@ nextStatesWithProgress around solvers post fetcher iterConf conf senders targets
         let reached = InvState
               (endState next & over #constraints (<> props))
               (st.calls <> [NoCall timestamp blockNumber delay])
-        pure $ mempty { states = [reached | not (isQed result)], issues = solverIssues result }
+        -- a wait is a new state only where some code can read the context it moved
+        new <- liftIO $ maybe (pure True) (\ref -> atomicModifyIORef' ref $ \seen ->
+          let k = stateKey reached.vm in (Set.insert k seen, not (Set.member k seen))) visited
+        pure $ mempty { states = [reached | not (isQed result), new], issues = solverIssues result }
 
   expand (OneOf []) = pure mempty
   expand allowed = fmap mconcat $ forM (zip [1..] targets) $ \(index, target) -> do

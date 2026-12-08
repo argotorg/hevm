@@ -251,6 +251,21 @@ tests = testGroup "framework-independent driver"
       result <- searchInvariant solvers (Fetch.oracle solvers Nothing Fetch.noRpc) defaultVeriOpts
         cache (1, 1) (property initial "clock")
       assertBoolM "time or number can falsify the property without a storage write" (not $ isNothing result.counterexample)
+  , test "pruning keeps states that differ only in a context code reads" $ withDefaultSolver $ \solvers -> do
+      initial <- clock
+      let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
+          targets names = [Target initial.state.contract "Clock" (Sig name []) | name <- names]
+          search config names depth name = do
+            cache <- newExploration (ExplorationConfig (targets names) (OneOf [0x10000]) config (\_ _ -> PBool True) True) (symbolify initial)
+            result <- searchInvariant solvers fetcher defaultVeriOpts cache (0, depth) (property initial name)
+            pure $ length . (.state.calls) <$> result.counterexample
+      -- as in the Foundry runner: unbounded time, fixed block number
+      timeOnly <- search (defaultCallConfig maxBound) ["late", "anytime", "early"] 2 "valid"
+      assertEqualM "a state that kept time low is not pruned by one that forced it up" (Just 2) timeOnly
+      clockOnly <- search (defaultCallConfig maxBound) ["noop"] 1 "fresh"
+      assertEqualM "a call that only moves time reaches a new state" (Just 1) clockOnly
+      blocks <- search ((defaultCallConfig maxBound) { maxBlockDelay = Just 2 }) ["noop", "afterBlock"] 2 "notThird"
+      assertEqualM "a call that only moves the block number reaches a new state" (Just 2) blocks
   , test "delays account for preceding warp and roll cheatcodes" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
       let target = Target initial.state.contract "Native" (Sig "jump" [])
@@ -328,6 +343,24 @@ returnsTrue _ = \case
   Success _ _ buf _ -> PAnd (PEq (Expr.bufLength buf) (Lit 32)) (PEq (Expr.readWord (Lit 0) buf) (Lit 1))
   Failure {} -> PBool False
   _ -> PBool True
+
+clock :: App m => m (VM Concrete)
+clock = do
+  compiled <- solidity "Clock" $ T.unlines
+    [ "contract Clock {"
+    , "  uint256 s;"
+    , "  function late() public { require(block.timestamp >= 5); s = 1; }"
+    , "  function anytime() public { s = 1; }"
+    , "  function early() public { require(s == 1 && block.timestamp < 3); s = 2; }"
+    , "  function noop() public {}"
+    , "  function afterBlock() public { require(block.number >= 3); s = 3; }"
+    , "  function valid() public view returns (bool) { return s != 2; }"
+    , "  function fresh() public view returns (bool) { return block.timestamp == 0; }"
+    , "  function notThird() public view returns (bool) { return s != 3; }"
+    , "}"
+    ]
+  code <- maybe (internalError "could not compile clock fixture") pure compiled
+  loadVM code >>= maybe (internalError "could not deploy clock fixture") pure
 
 fixture :: App m => m (VM Concrete)
 fixture = do

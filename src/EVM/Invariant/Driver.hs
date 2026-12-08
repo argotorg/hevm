@@ -62,7 +62,7 @@ data ExplorationConfig = ExplorationConfig
   -- whose successor is pruned. Clients define which return values, storage
   -- changes or execution failures violate their assertion semantics.
   , postcondition :: Postcondition
-  -- | Disable when checks observe context omitted by 'stateKey'.
+  -- | Skip states whose 'stateKey' was reached before.
   , pruneStates :: Bool
   }
 
@@ -108,7 +108,7 @@ newExplorationWithProgress :: MonadIO m
   => ExplorationConfig -> (ExplorationEvent -> IO ()) -> VM Symbolic -> m Exploration
 newExplorationWithProgress options progress vm = liftIO $ do
   levels <- newIORef [[InvState vm []]]
-  visited <- if options.pruneStates && not options.callConfig.allowNoCalls
+  visited <- if options.pruneStates
     then Just <$> newIORef (Set.singleton $ stateKey vm) else pure Nothing
   outcomes <- newIORef mempty
   pure Exploration { options, levels, visited, outcomes, progress }

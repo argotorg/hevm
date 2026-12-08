@@ -23,10 +23,10 @@ thread-safe and must keep the same solver settings and fetcher.
   `TransferValue` debits the origin. `MintValue` does not, as in Echidna.
   `callerIsOrigin` needs `OneOf` senders.
 - `allowNoCalls` adds `NoCall` steps, which only advance time and block number
-  and use up one depth. It turns off state pruning. `Check.checkAfterNoCall`
-  sets whether properties are checked right after such a step.
-- Turn off `pruneStates` if checks depend on time, block number or anything
-  else that `stateKey` ignores.
+  and use up one depth. `Check.checkAfterNoCall` sets whether properties are
+  checked right after such a step.
+- `pruneStates` skips states reached before. States differing only in time,
+  block number or origin count as the same unless some code can read them.
 
 Partial paths and solver issues, in `CheckResult` and `explorationStatus`, make
 the result inconclusive. Reaching the depth bound is not a proof.
