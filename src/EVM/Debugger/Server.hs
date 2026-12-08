@@ -1,4 +1,8 @@
 {-# LANGUAGE CPP #-}
+#if defined(wasm32_HOST_ARCH)
+-- the wasm build has no sockets, so it serves nothing and most of this is unused there
+{-# OPTIONS_GHC -Wno-unused-imports -Wno-unused-top-binds #-}
+#endif
 -- | Minimal HTTP+JSON API for debugging sessions and run progress, bound to
 -- localhost. Clients, such as hevm-web-ui, format what it sends.
 -- Hand-rolled on top of 'network' to avoid pulling a web framework into hevm.
@@ -7,7 +11,6 @@ module EVM.Debugger.Server
   , withProgressServer
   , announce
   , defaultDebuggerPort
-  , webRequest
   ) where
 
 import Control.Concurrent (forkIO, killThread)
@@ -27,8 +30,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
-import Data.IORef
-import System.IO.Unsafe (unsafePerformIO)
 #if !defined(wasm32_HOST_ARCH)
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
@@ -86,27 +87,9 @@ withProgressServer port onListen act = withRunInIO $ \runInIO -> do
   takeMVar ready >>= mapM_ throwIO
   runInIO act `finally` (tryPutMVar done () >> takeMVar stopped)
 
--- | The routes being served to JavaScript, in the wasm build, which has no sockets
-webRoutes :: IORef [Route]
-webRoutes = unsafePerformIO (newIORef [])
-{-# NOINLINE webRoutes #-}
-
--- | Answers a request as the server would over HTTP: with the status, content type
--- and content. The wasm build serves its routes this way.
-webRequest :: ByteString -> ByteString -> ByteString -> IO (Int, ByteString, ByteString)
-webRequest method path body = do
-  routes <- readIORef webRoutes
-  r <- try (dispatch routes (Request method (BC.takeWhile (/= '?') path) body Nothing))
-  pure $ case r of
-    Left (e :: SomeException) -> (500, "text/plain", BC.pack ("internal error: " <> show e))
-    Right resp -> (resp.status, resp.contentType, resp.content)
-
 serveRoutes :: Int -> (Int -> IO ()) -> MVar () -> [Route] -> IO ()
 #if defined(wasm32_HOST_ARCH)
-serveRoutes _ onListen done routes = do
-  writeIORef webRoutes routes
-  onListen 0
-  takeMVar done `finally` writeIORef webRoutes []
+serveRoutes _ _ _ _ = throwIO (userError "the wasm build has no debugger server")
 #else
 serveRoutes port onListen done routes = do
   addr : _ <- getAddrInfo (Just defaultHints { addrFlags = [AI_NUMERICHOST, AI_NUMERICSERV], addrSocketType = Stream })
