@@ -29,7 +29,6 @@ import Control.Monad (forM, forM_)
 import Control.Monad.ST (stToIO)
 import Data.IORef (IORef, newIORef, readIORef, atomicModifyIORef')
 import Control.Monad.State.Strict (execStateT, execState, get, put, liftIO, modify)
-import Data.Aeson qualified as JSON
 import Data.List (partition, sortOn)
 import Data.Map qualified as Map
 import Data.Maybe (catMaybes, mapMaybe)
@@ -51,7 +50,6 @@ import EVM.Expr (simplifyProp)
 import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Keccak.Preimages qualified as Preimages
-import EVM.Progress qualified as Progress
 import EVM.Solvers (SolverGroup, checkSatWithProps, checkBranchSat)
 import EVM.SymExec (IterConfig, Postcondition, interpretVMAbortable, runExpr, extractProps, verifyResult)
 import EVM.SymExec.Calldata (symCalldataNamed)
@@ -137,9 +135,8 @@ data Probe = Probe
 -- | Who may send the calls, from targetSender and excludeSender
 data Senders = AnySender | OneOf [Addr] | NoneOf [Addr]
 
--- | The call about to be explored. Indices are one-based within the selected
--- functions, separately for each sender. Nothing denotes a context-only wait.
--- This deliberately carries no VM or symbolic calldata.
+-- | The call about to be explored, or a wait if 'target' is Nothing. Indices
+-- are one-based among the target functions, counted separately per sender.
 data CallProgress = CallProgress
   { target :: Maybe Target
   , functionIndex :: Int
@@ -297,16 +294,15 @@ nextStates solvers post fetcher iterConf gas senders targets visited st = do
 nextStatesWith :: App m
   => SolverGroup -> Postcondition -> Fetch.Fetcher Symbolic m -> IterConfig -> CallConfig -> Senders -> [Target]
   -> Maybe (IORef (Set StateKey)) -> InvState -> m Transition
-nextStatesWith = nextStatesWithProgress (const $ pure ())
+nextStatesWith = nextStatesWithProgress (const id)
 
--- | Report each call before transaction setup, interpretation and SMT queries.
--- The callback must return promptly; clients can publish periodic updates from
--- the latest event while a call is still being explored.
+-- | Like 'nextStatesWith', but runs each call and wait inside @around@, which
+-- the driver uses to report progress.
 nextStatesWithProgress :: App m
-  => (CallProgress -> IO ())
+  => (CallProgress -> m Transition -> m Transition)
   -> SolverGroup -> Postcondition -> Fetch.Fetcher Symbolic m -> IterConfig -> CallConfig -> Senders -> [Target]
   -> Maybe (IORef (Set StateKey)) -> InvState -> m Transition
-nextStatesWithProgress progress solvers post fetcher iterConf conf senders targets visitedStates st = do
+nextStatesWithProgress around solvers post fetcher iterConf conf senders targets visitedStates st = do
   called <- if null targets then pure mempty
     else if conf.callerIsOrigin then case senders of
       OneOf as -> mconcat <$> mapM (expand . OneOf . pure) as
@@ -328,9 +324,7 @@ nextStatesWithProgress progress solvers post fetcher iterConf conf senders targe
 
   noCall
     | conf.maxTimeDelay == Just 0 && maybe True (== 0) conf.maxBlockDelay = pure mempty
-    | otherwise = Progress.withActivity "invariant-wait"
-        ["depth" JSON..= (length st.calls + 1), "function" JSON..= ("NoCall" :: Text)] $ do
-        liftIO $ progress $ CallProgress Nothing 0 0 Nothing
+    | otherwise = around (CallProgress Nothing 0 0 Nothing) $ do
         -- Zero-delay waits add no reachable context and need not be explored.
         let props = timeProps <> numberProps <>
               [POr (PLT st.vm.block.timestamp timestamp) (PLT st.vm.block.number blockNumber)]
@@ -357,16 +351,7 @@ nextStatesWithProgress progress solvers post fetcher iterConf conf senders targe
         valueProps = [PLEq value (Lit conf.maxValue)] <>
           [p | conf.maxValue /= 0 && conf.valueTransfer == TransferValue
              , p <- [PLEq gasCost balance, PLEq value (Expr.sub balance gasCost)]]
-    Progress.withActivity "invariant-call"
-      [ "depth" JSON..= (length st.calls + 1)
-      , "contract" JSON..= target.contractName
-      , "target" JSON..= T.pack (show target.addr)
-      , "function" JSON..= callSig target.sig
-      , "functionIndex" JSON..= index
-      , "functionCount" JSON..= length targets
-      , "caller" JSON..= T.pack (show caller)
-      ] $ do
-      liftIO $ progress $ CallProgress (Just target) index (length targets) (Just caller)
+    around (CallProgress (Just target) index (length targets) (Just caller)) $ do
       (cd, props, _) <- symCalldataNamed ("call" <> n <> "-") True (callSig target.sig) types [] (AbstractBuf ("txdata" <> n))
       let call = Call { target, caller, calldata = cd, timestamp, blockNumber, origin, value,
             valueTransfer = conf.valueTransfer,

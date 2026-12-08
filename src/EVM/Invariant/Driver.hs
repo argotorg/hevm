@@ -6,7 +6,8 @@ module EVM.Invariant.Driver
   , ExplorationConfig(..)
   , newExploration
   , newExplorationWithProgress
-  , Progress(..)
+  , ExplorationEvent(..)
+  , CallProgress(..)
   , explorationStatus
   , exploreLevel
   , Check(..)
@@ -72,13 +73,12 @@ data Exploration = Exploration
   , levels :: IORef [[InvState]]
   , visited :: Maybe (IORef (Set StateKey))
   , outcomes :: IORef Transition
-  , progress :: Progress -> IO ()
+  , progress :: ExplorationEvent -> IO ()
   }
 
--- | Positions refer to a known frontier, not a percentage of the whole search.
--- Later depths can have more states. Prefixes contain only call targets (or
--- Nothing for waits), so observers need not retain symbolic calldata or VMs.
-data Progress
+-- | Events for a client's progress callback. Positions are within the current
+-- frontier; later depths can have more states. Prefixes hold Nothing for waits.
+data ExplorationEvent
   = ExploringCall
       { depth :: Int
       , stateIndex :: Int
@@ -89,6 +89,9 @@ data Progress
   | LevelFinished
       { depth :: Int
       , reachedStates :: Int
+      , partialCount :: Int
+      , issueCount :: Int
+      , probeCount :: Int
       }
   | CheckingInvariant
       { depth :: Int
@@ -102,7 +105,7 @@ newExploration :: MonadIO m => ExplorationConfig -> VM Symbolic -> m Exploration
 newExploration options = newExplorationWithProgress options (const $ pure ())
 
 newExplorationWithProgress :: MonadIO m
-  => ExplorationConfig -> (Progress -> IO ()) -> VM Symbolic -> m Exploration
+  => ExplorationConfig -> (ExplorationEvent -> IO ()) -> VM Symbolic -> m Exploration
 newExplorationWithProgress options progress vm = liftIO $ do
   levels <- newIORef [[InvState vm []]]
   visited <- if options.pruneStates && not options.callConfig.allowNoCalls
@@ -120,11 +123,41 @@ targetFields target =
   , "function" .= callSig target.sig
   ]
 
-stateFields :: Int -> Int -> InvState -> [Pair]
-stateFields index total st =
-  [ "stateIndex" .= index, "stateCount" .= total
-  , "prefix" .= map (maybe JSON.Null (JSON.object . targetFields)) (callTargets st)
+positionFields :: Int -> Int -> Int -> [Maybe Target] -> [Pair]
+positionFields depth index total prefix =
+  [ "depth" .= depth, "stateIndex" .= index, "stateCount" .= total
+  , "prefix" .= map (maybe JSON.Null (JSON.object . targetFields)) prefix
   ]
+
+eventName :: ExplorationEvent -> Text
+eventName = \case
+  ExploringCall{currentCall} -> maybe "invariant-wait" (const "invariant-call") currentCall.target
+  LevelFinished{} -> "invariant-level-finished"
+  CheckingInvariant{} -> "invariant-state"
+
+eventFields :: ExplorationEvent -> [Pair]
+eventFields = \case
+  ExploringCall{..} -> positionFields depth stateIndex stateCount prefix <> case currentCall.target of
+    Nothing -> ["function" .= ("NoCall" :: Text)]
+    Just target -> targetFields target <>
+      [ "functionIndex" .= currentCall.functionIndex, "functionCount" .= currentCall.functionCount
+      , "caller" .= fmap (T.pack . show) currentCall.caller
+      ]
+  LevelFinished{..} ->
+    [ "depth" .= depth, "reachedStates" .= reachedStates, "partials" .= partialCount
+    , "issues" .= issueCount, "counterexamples" .= probeCount
+    ]
+  CheckingInvariant{..} -> positionFields depth stateIndex stateCount prefix <> targetFields checkTarget
+
+-- | Runs @act@ as an activity in hevm's progress log, telling the client first.
+during :: App m => Exploration -> ExplorationEvent -> m a -> m a
+during exploration event act = Progress.withActivity (eventName event) (eventFields event) $
+  liftIO (exploration.progress event) >> act
+
+report :: MonadIO m => Exploration -> ExplorationEvent -> m ()
+report exploration event = do
+  liftIO $ exploration.progress event
+  Progress.emit (eventName event) (eventFields event)
 
 -- | Frontier sizes and accumulated transition diagnostics. Probe diagnostics
 -- retain the first failing call to each target, as in the Foundry runner.
@@ -149,11 +182,9 @@ exploreLevel solvers fetcher iterConf exploration depth
           let total = length previous
           result <- Progress.withActivity "invariant-level" ["depth" .= depth, "stateCount" .= total] $
             fmap mconcat $ forM (zip [1..] previous) $ \(index, st) ->
-              Progress.withActivity "invariant-state" (stateFields index total st) $
-                nextStatesWithProgress
-                  (exploration.progress . ExploringCall depth index total (callTargets st))
-                  solvers opts.postcondition fetcher iterConf opts.callConfig opts.senders
-                  opts.targets exploration.visited st
+              nextStatesWithProgress (during exploration . ExploringCall depth index total (callTargets st))
+                solvers opts.postcondition fetcher iterConf opts.callConfig opts.senders
+                opts.targets exploration.visited st
           conf <- readConfig
           when conf.debug $ liftIO $ putStrLn $ "Invariant states after " <> show depth
             <> " calls: " <> show (length result.states) <> " new"
@@ -161,12 +192,9 @@ exploreLevel solvers fetcher iterConf exploration depth
             modifyIORef' exploration.levels (<> [result.states])
             modifyIORef' exploration.outcomes $ \old -> (old <> result)
               { states = [], probes = List.foldl' addProbe old.probes result.probes }
-            exploration.progress $ LevelFinished depth (length result.states)
-          Progress.emit "invariant-level-finished"
-            [ "depth" .= depth, "reachedStates" .= length result.states
-            , "partials" .= length result.partials, "issues" .= length result.issues
-            , "counterexamples" .= length result.probes
-            ]
+          report exploration LevelFinished
+            { depth, reachedStates = length result.states, partialCount = length result.partials
+            , issueCount = length result.issues, probeCount = length result.probes }
           pure result.states
   where
     addProbe :: [Probe] -> Probe -> [Probe]
@@ -244,8 +272,7 @@ searchInvariant solvers fetcher opts exploration (first, lastDepth) check =
     visit depth _ _ partials issues [] = go (depth + 1) partials issues
     visit depth total index partials issues (st:rest) = do
       result <- if checksState check st
-        then Progress.withActivity "invariant-state" (stateFields index total st) $ do
-          liftIO $ exploration.progress $ CheckingInvariant depth index total (callTargets st) check.target
+        then during exploration (CheckingInvariant depth index total (callTargets st) check.target) $
           checkInvariant solvers fetcher opts check st
         else pure $ CheckResult Nothing [] []
       let ps = partials <> result.partials

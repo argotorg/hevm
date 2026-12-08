@@ -32,7 +32,7 @@ tests = testGroup "framework-independent driver"
             { callerIsOrigin = True, maxTimeDelay = Just 0, maxBlockDelay = Just 0 }
           options = ExplorationConfig [target] (OneOf [0x10000]) config (\_ _ -> PBool True) False
           report event = modifyIORef' events (<> [event])
-          describe :: Progress -> (String, Int, Int, Int, [T.Text], T.Text)
+          describe :: ExplorationEvent -> (String, Int, Int, Int, [T.Text], T.Text)
           describe ExploringCall{depth, stateIndex, stateCount, prefix, currentCall} =
             ("call", depth, stateIndex, stateCount, map (maybe "NoCall" (callSig . (.sig))) prefix,
               maybe "NoCall" (callSig . (.sig)) currentCall.target)
