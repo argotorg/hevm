@@ -310,7 +310,7 @@ readFilteredBuildOutput root jsonFilter _ = do
     js -> do
       (offsets, buildSrcs) <- liftIO $ srcIdOffsets root
       outputs <- sequence <$> mapM (\j -> readSolcShifted (Map.findWithDefault 0 j offsets) Foundry root (outDir </> j)) js
-      extra <- liftIO $ makeSourceCache root buildSrcs
+      extra <- liftIO $ makeProjectSourceCache Foundry root buildSrcs
       pure $ (<> BuildOutput mempty extra) . mconcat <$> outputs
 
 -- | Source ids are only unique within one build of forge, and an incremental
@@ -374,17 +374,36 @@ filterMetadata :: [FilePath] -> [FilePath]
 filterMetadata = filter (not . isSuffixOf ".metadata.json")
 
 makeSourceCache :: FilePath -> Sources -> IO SourceCache
-makeSourceCache root (Sources sources) = do
+makeSourceCache = makeProjectSourceCache CombinedJSON
+
+makeProjectSourceCache :: ProjectType -> FilePath -> Sources -> IO SourceCache
+makeProjectSourceCache project root (Sources sources) = do
   files <- Map.fromList <$> forM (Map.toList sources) (\x@(SrcFile id' fp, _) -> do
       contents <- case x of
         (_,  Just content) -> pure content
-        (SrcFile _ _, Nothing) -> BS.readFile (root </> fp)
+        (SrcFile _ _, Nothing) -> do
+          bytes <- BS.readFile (root </> fp)
+          pure $ case project of
+            Foundry -> forgeSource bytes
+            CombinedJSON -> bytes
       pure (id', (fp, contents))
     )
   pure $! SourceCache
     { files = files
     , lines = fmap (Vector.fromList . BS.split 0xa . snd) files
     }
+
+-- Forge normalizes CRLF before passing source to solc. Source map offsets
+-- address that byte stream even when the file on disk uses Windows newlines.
+forgeSource :: ByteString -> ByteString
+forgeSource bytes
+  | BS.elem 13 bytes = BS.concat (go bytes)
+  | otherwise = bytes
+  where
+    go rest = case BS.breakSubstring "\r\n" rest of
+      (prefix, suffix)
+        | BS.null suffix -> [prefix]
+        | otherwise -> prefix : "\n" : go (BS.drop 2 suffix)
 
 lineSubrange ::
   Vector ByteString -> (Int, Int) -> Int -> Maybe (Int, Int)
@@ -420,7 +439,7 @@ readSolcShifted off pt root fp = do
       Right (contracts, sources) -> do
         conf <- readConfig
         when (conf.debug) $ liftIO $ putStrLn $ "Parsed contract: " <> show contractName <> " file: " <> fp
-        sourceCache <- liftIO $ makeSourceCache root sources
+        sourceCache <- liftIO $ makeProjectSourceCache pt root sources
         pure (Right (BuildOutput contracts sourceCache))
 
 isTestContractJson :: Text -> Bool
@@ -539,8 +558,9 @@ readFoundryJSON contractName json = do
               Success a -> pure a
               _ -> Nothing
         }
+  let content = json ^? key "metadata" % key "sources" % key (Key.fromText path) % key "content" % _String
   Right ( Contracts $ Map.singleton (path <> ":" <> contractName) contract
-        , Sources   $ Map.singleton (SrcFile id' (T.unpack path)) Nothing
+        , Sources   $ Map.singleton (SrcFile id' (T.unpack path)) (encodeUtf8 <$> content)
         )
 
 
