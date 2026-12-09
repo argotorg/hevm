@@ -100,9 +100,9 @@ tests = testGroup "invariant"
   , test "partial-warnings-deployed-contracts" $ do
       out <- runInvariant 1 "actors.sol" "invariant_deployed"
       assertRun "partially explored" [(True, False)] out
-      liftIO $ assertBool "partial in a call" ("vm.addr(other)" `isInfixOf` snd out)
-      liftIO $ assertBool "partial in the check" ("vm.addr(key)" `isInfixOf` snd out)
-      liftIO $ assertBool "no bare pc" (not ("at pc:" `isInfixOf` snd out))
+      liftIO $ assertBool ("partial in a call\n" <> T.unpack (snd out)) ("vm.addr(other)" `isInfixOf` snd out)
+      liftIO $ assertBool ("partial in the check\n" <> T.unpack (snd out)) ("vm.addr(key)" `isInfixOf` snd out)
+      liftIO $ assertBool ("no bare pc\n" <> T.unpack (snd out)) (not ("at pc:" `isInfixOf` snd out))
   , testGroup "halmos" [ test file $ do
       (results, out) <- runInvariants depth file (const True)
       let expect = [((c, n), outcome) | (c, cases) <- expected, (n, outcome) <- cases]
