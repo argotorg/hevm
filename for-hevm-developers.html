@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-9946d329.js";
+            window.path_to_searchindex_js = "searchindex-e30e984c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-db290892.js"></script>
@@ -185,6 +185,32 @@
 <p>To get an idea about what <code>hevm</code> is, see <a href="https://link.springer.com/content/pdf/10.1007/978-3-031-65627-9_22.pdf?pdf=inline%20link">CAV’24 paper</a>.
 You can also check out a few <a href="https://github.com/msooseth/hevm-presentation">presentations</a> by <a href="https://github.com/msooseth">@msooseth</a>.</p>
 <h1 id="debugging"><a class="header" href="#debugging">Debugging</a></h1>
+<h2 id="embedding-the-invariant-driver"><a class="header" href="#embedding-the-invariant-driver">Embedding the invariant driver</a></h2>
+<p><code>EVM.Invariant.Driver</code> exposes hevm’s bounded invariant search to clients other
+than Foundry, such as Echidna. Create an <code>Exploration</code> from the target
+functions, allowed senders, a <code>CallConfig</code> and a postcondition for every call,
+then run <code>searchInvariant</code> over a depth range with one <code>Check</code> per property.
+Each depth is explored once and shared by all checks. Checks run on copies of
+the reached states, so they cannot change them. An <code>Exploration</code> is not
+thread-safe and must keep the same solver settings and fetcher.</p>
+<ul>
+<li><code>ExplorationConfig.postcondition</code> is checked after every call, successful or
+not. Violations are reported as <code>Probe</code>s by <code>explorationStatus</code>.</li>
+<li><code>Check.postcondition</code> judges the property call made in a reached state.</li>
+<li><code>CallConfig</code> bounds the ETH value (<code>maxValue</code>, default 0) and the timestamp
+and block-number increments (<code>maxTimeDelay</code>, <code>maxBlockDelay</code>) of each call.
+<code>TransferValue</code> debits the origin. <code>MintValue</code> does not, as in Echidna.
+<code>callerIsOrigin</code> needs <code>OneOf</code> senders.</li>
+<li><code>allowNoCalls</code> adds <code>NoCall</code> steps, which only advance time and block number
+and use up one depth. <code>Check.checkAfterNoCall</code> sets whether properties are
+checked right after such a step.</li>
+<li><code>pruneStates</code> skips states reached before. States differing only in time,
+block number or origin count as the same unless some code can read them.</li>
+</ul>
+<p>Partial paths and solver issues, in <code>CheckResult</code> and <code>explorationStatus</code>, make
+the result inconclusive. Reaching the depth bound is not a proof.
+<code>concretizeCalls</code> turns a counterexample into concrete transactions, and
+<code>replayCalls</code> runs them.</p>
 <h2 id="printf-style-debugging"><a class="header" href="#printf-style-debugging">Printf-style debugging</a></h2>
 <p>Haskell offers a way to print messages anywhere in the code with <a href="https://hackage.haskell.org/package/base-4.20.0.1/docs/Debug-Trace.html">Debug.Trace</a>.
 The simplest is <code>trace</code> which takes a string and a value and returns the same value while printing the string.

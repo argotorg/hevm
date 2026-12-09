@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-9946d329.js";
+            window.path_to_searchindex_js = "searchindex-e30e984c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-db290892.js"></script>
@@ -259,7 +259,7 @@ scenarios where you use e.g. both symbolic execution and fuzzing, and don’t
 want the symbolic execution to run for too long. It will often read to
 WARNING-s related to <code>Branches too deep at program counter</code>.</p>
 <h2 id="progress---no-progress---progress-log---progress-exprs"><a class="header" href="#progress---no-progress---progress-log---progress-exprs">Progress, <code>--no-progress</code>, <code>--progress-log</code>, <code>--progress-exprs</code></a></h2>
-<p>While <code>hevm symbolic</code> and <code>hevm equivalence</code> run, a status line on stderr
+<p>While <code>hevm test</code>, <code>hevm symbolic</code> and <code>hevm equivalence</code> run, a status line on stderr
 shows the current phase, the number of finished paths, the SMT queries done,
 being solved and waiting for a free solver, the program counter whose queries
 took the most solver time in this phase, and the interpreter tasks. Finished
@@ -277,6 +277,12 @@ each worker and each running query is doing. Every line is flushed, so the log o
 was killed or timed out is still complete up to that point, which shows where
 it got stuck. <code>--progress-exprs</code> (or <code>--verb 4</code>) also logs the expressions and
 path conditions sent to the solver.</p>
+<p>During invariant tests, the status line also shows the call, wait or check
+being explored, its depth and its position among the states at that depth. The
+log gets <code>activity-start</code> and <code>activity-end</code> events for each search, depth,
+call, wait and check. Every other event, including solver queries, carries the
+enclosing <code>activity</code>. Library clients get this by wrapping their run in
+<code>EVM.Progress.withProgress</code>.</p>
 
                     </main>
 
