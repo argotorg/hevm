@@ -256,7 +256,7 @@ genStep s consts = frequency $ [(4, call)] <> [(1, StepWait <$> timeDelay <*> bl
 deploy :: App m => Setup -> m (VM Concrete)
 deploy s = do
   vm <- loadVM (creationCode (runtimeCode s)) >>= maybe (internalError "could not deploy fuzzed contract") pure
-  require (vm.state.contract == LitAddr contractAddr) "fuzzed contract deployed at an unexpected address"
+  require (vm.state.callEnv.contract == LitAddr contractAddr) "fuzzed contract deployed at an unexpected address"
   let fund (a, b) = Map.alter (Just . set #balance (Lit b) . fromMaybe (initialContract (RuntimeCode (ConcreteRuntimeCode "")))) (LitAddr a)
   pure $ vm & over (#env % #contracts) (\cs -> foldr fund cs ((contractAddr, s.contractBalance) : s.balances))
 

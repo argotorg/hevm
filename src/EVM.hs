@@ -112,22 +112,23 @@ blankState :: VMOps t => ST RealWorld (FrameState t)
 blankState = do
   memory <- ConcreteMemory <$> VS.Mutable.new 0
   pure $ FrameState
-    { contract     = LitAddr 0
-    , codeContract = LitAddr 0
+    { callEnv = CallEnvironment
+      { contract     = LitAddr 0
+      , codeContract = LitAddr 0
+      , calldata     = mempty
+      , callvalue    = Lit 0
+      , caller       = LitAddr 0
+      , static       = False
+      }
     , code         = RuntimeCode (ConcreteRuntimeCode "")
     , pc           = 0
     , stack        = mempty
     , memory
     , memorySize   = 0
     , symMemorySize = Nothing
-    , calldata     = mempty
-    , callvalue    = Lit 0
-    , caller       = LitAddr 0
     , gas          = initialGas
     , returndata   = mempty
-    , static       = False
-    , overrideCaller = Nothing
-    , resetCaller  = False
+    , prank = noPrank
     , lastGasReading = Nothing
     }
 
@@ -144,7 +145,7 @@ bytecode = #code % to f
 
 currentContract :: VM t -> Maybe Contract
 currentContract vm =
-  Map.lookup vm.state.codeContract vm.env.contracts
+  Map.lookup vm.state.callEnv.codeContract vm.env.contracts
 
 -- * Data constructors
 --
@@ -179,45 +180,43 @@ makeVm o = do
     , traces = Zipper.fromForest []
     , block = block
     , state = FrameState
-      { pc = 0
+      { callEnv = CallEnvironment
+        { contract = o.address
+        , codeContract = o.address
+        , calldata = fst o.calldata
+        , callvalue = o.value
+        , caller = o.caller
+        , static = False
+        }
+      , pc = 0
       , stack = mempty
       , memory
       , memorySize = 0
       , symMemorySize = Nothing
       , code = o.contract.code
-      , contract = o.address
-      , codeContract = o.address
-      , calldata = fst o.calldata
-      , callvalue = o.value
-      , caller = o.caller
       , gas = o.gas
       , returndata = mempty
-      , static = False
-      , overrideCaller = Nothing
-      , resetCaller = False
+      , prank = noPrank
       , lastGasReading = Nothing
       }
     , env = env
     , burned = initialGas
+    , exploration = emptyExploration
     , constraints = snd o.calldata
-    , simpConstraints = ([], [])
-    , iterations = mempty
     , config = RuntimeConfig
       { allowFFI = o.allowFFI
       , baseState = o.baseState
       , recordKeccakPreImgs = True
       }
-    , forks = Seq.singleton (ForkState env block mempty "")
-    , currentFork = 0
+    , cheats = CheatState
+        { forks = Seq.singleton (ForkState env block mempty "")
+        , currentFork = 0
+        , osEnv = mempty
+        , expectedRevert = Nothing
+        }
     , srcLookup = Nothing
     , labels = mempty
-    , osEnv = mempty
-    , freshVar = 0
-    , exploreDepth = 0
     , keccakPreImgs = fromList []
-    , pathsVisited = mempty
-    , mergeState = defaultMergeState
-    , expectedRevert = Nothing
     }
     where
     env = Env
@@ -375,9 +374,8 @@ substVM atom val =
           SymbolicMemory b -> SymbolicMemory (sub b)
           m -> m
       , symMemorySize = fmap sub fs.symMemorySize
-      , calldata = sub fs.calldata
       , returndata = sub fs.returndata
-      , callvalue = sub fs.callvalue
+      , callEnv = fs.callEnv { calldata = sub fs.callEnv.calldata, callvalue = sub fs.callEnv.callvalue }
       }
     contract = over #storage sub . over #tStorage sub . over #balance sub
 
@@ -391,7 +389,7 @@ substVM atom val =
 -- substituted into the state, so memory stays concrete for the rest of the path.
 splitMergedMemArg :: forall (t :: VMType). Typeable t => Config -> VM t -> Maybe (EVM t ())
 splitMergedMemArg conf vm = case eqT @t @Symbolic of
-  Just Refl | not vm.mergeState.msActive, vm.state.pc < opslen vm.state.code ->
+  Just Refl | not vm.exploration.mergeState.msActive, vm.state.pc < opslen vm.state.code ->
     -- with fewer items than the op takes, it underruns the stack: forking first would only
     -- delay that, and a fork on an argument it never reads splits the path for nothing
     let (arity, args) = memArgs (getOp (getOpW8 vm.state))
@@ -454,7 +452,7 @@ exec1 conf = do
   let
     -- Convenient aliases
     stk  = vm.state.stack
-    self = vm.state.contract
+    self = vm.state.callEnv.contract
     this = fromMaybe (internalError "state contract") (Map.lookup self vm.env.contracts)
     fees@FeeSchedule {..} = vm.block.schedule
     doStop = finishFrame (FrameReturned mempty)
@@ -463,8 +461,8 @@ exec1 conf = do
   if isJust litSelf && isPrecompileAddr' (fromJust litSelf) then do
     -- call to precompile
     let ?op = 0x00 -- dummy value
-    let calldatasize = bufLength vm.state.calldata
-    copyBytesToMemory vm.state.calldata calldatasize (Lit 0) (Lit 0)
+    let calldatasize = bufLength vm.state.callEnv.calldata
+    copyBytesToMemory vm.state.callEnv.calldata calldatasize (Lit 0) (Lit 0)
     executePrecompile (fromJust litSelf) vm.state.gas (Lit 0) calldatasize (Lit 0) (Lit 0) []
     vmx <- get
     case vmx.state.stack of
@@ -635,23 +633,23 @@ exec1 conf = do
 
         OpCaller -> {-# SCC "OpCaller" #-}
           limitStack 1 . burn g_base $
-            next >> pushAddr vm.state.caller
+            next >> pushAddr vm.state.callEnv.caller
 
         OpCallvalue -> {-# SCC "OpCallvalue" #-}
           limitStack 1 . burn g_base $
-            next >> pushSym vm.state.callvalue
+            next >> pushSym vm.state.callEnv.callvalue
 
         OpCalldataload -> {-# SCC "OpCalldataload" #-} exprStackOp1 g_verylow $
         -- Reading past call data length should always return 0, but `Expr.readWord` wraps
         -- around: a word read from within 31 bytes of 2^256 would see the start of calldata
-          \ind -> case (ind, vm.state.calldata) of
+          \ind -> case (ind, vm.state.callEnv.calldata) of
             (Lit i, ConcreteBuf bs) | i > (fromIntegral $ BS.length bs) -> Lit 0
-            _ | Just u <- Expr.upperBound ind, u <= maxBound - 31 -> Expr.readWord ind vm.state.calldata
-            _ -> Expr.mul (Expr.lt ind (Lit (maxBound - 30))) (Expr.readWord ind vm.state.calldata)
+            _ | Just u <- Expr.upperBound ind, u <= maxBound - 31 -> Expr.readWord ind vm.state.callEnv.calldata
+            _ -> Expr.mul (Expr.lt ind (Lit (maxBound - 30))) (Expr.readWord ind vm.state.callEnv.calldata)
 
         OpCalldatasize -> {-# SCC "OpCalldatasize" #-}
           limitStack 1 . burn g_base $
-            next >> pushSym (bufLength vm.state.calldata)
+            next >> pushSym (bufLength vm.state.callEnv.calldata)
 
         OpCalldatacopy -> {-# SCC "OpCalldatacopy" #-}
           case stk of
@@ -660,7 +658,7 @@ exec1 conf = do
                 accessMemoryRange xTo xSize $ do
                   next
                   assign' (#state % #stack) xs
-                  copyBytesToMemory vm.state.calldata xSize xFrom xTo
+                  copyBytesToMemory vm.state.callEnv.calldata xSize xFrom xTo
             _ -> underrun
 
         OpCodesize -> {-# SCC "OpCodesize" #-}
@@ -1001,7 +999,7 @@ exec1 conf = do
                             jumpSym False = assign' (#state % #stack) xs >> next
                             jumpSym _    = checkJump jumpTarget xs
                         -- Check if we're already in merge mode (speculative execution)
-                        ms <- use #mergeState
+                        ms <- use (#exploration % #mergeState)
                         if ms.msActive then
                           -- Inside speculation: follow a nested branch the side's
                           -- assumption decides, bail out on any other
@@ -1010,7 +1008,7 @@ exec1 conf = do
                             Nothing -> assign #result $ Just $ VMFailure BadJumpDestination
                         else do
                           loc <- codeloc
-                          seen <- use (#iterations % at loc)
+                          seen <- use (#exploration % #iterations % at loc)
                           let returnAddrs = filter $ \case
                                 Lit w -> w <= unsafeInto (maxBound :: Int) && isValidJumpDest vm (unsafeInto w)
                                 _ -> False
@@ -1019,7 +1017,7 @@ exec1 conf = do
                               inLoop = maybe False (\(_, old) -> returnAddrs old == returnAddrs vm.state.stack) seen
                           merged <- if inLoop then pure False
                             else Merge.tryMergeForwardJump conf (exec1 conf) (isValidJumpDest vm) vm.state.pc jumpTarget cond xs
-                          when merged $ assign (#iterations % at loc) (Just (maybe 1 ((+ 1) . fst) seen, vm.state.stack))
+                          when merged $ assign (#exploration % #iterations % at loc) (Just (maybe 1 ((+ 1) . fst) seen, vm.state.stack))
                           unless merged $ branchBounded conf cond jumpSym
                 in case eqT @t @Symbolic of
                      Just Refl -> symbolicMerge
@@ -1062,11 +1060,9 @@ exec1 conf = do
                 let (cost, gas') = costOfCreate fees availableGas xSize False
 
                 -- handle `prank`
-                let from' = fromMaybe self vm.state.overrideCaller
-                resetCaller <- use (#state % #resetCaller)
-                when resetCaller $ do
-                  assign (#state % #overrideCaller) Nothing
-                  assign (#state % #resetCaller) False
+                let from' = fromMaybe self vm.state.prank.overrideCaller
+                resetCaller <- use (#state % #prank % #resetCaller)
+                when resetCaller $ assign (#state % #prank) noPrank
 
                 touchAddress from'
                 nonce <- zoom (#env % #contracts) $ do
@@ -1091,13 +1087,13 @@ exec1 conf = do
                     case gasTryFrom xGas of
                       Left _ -> vmError IllegalOverflow
                       Right gas -> do
-                        overrideC <- use $ #state % #overrideCaller
+                        overrideC <- use $ #state % #prank % #overrideCaller
                         let delegateFallback = if conf.promiseNoReent then const fallback
                                                else unknownCode
                         delegateCall this gas xTo xTo xValue xInOffset xInSize xOutOffset xOutSize xs delegateFallback $
                           \callee -> do
                             let from' = fromMaybe self overrideC
-                            zoom #state $ do
+                            zoom (#state % #callEnv) $ do
                               assign #callvalue xValue
                               assign #caller from'
                               assign #contract callee
@@ -1116,9 +1112,9 @@ exec1 conf = do
                 case gasTryFrom xGas of
                   Left _ -> vmError IllegalOverflow
                   Right gas -> do
-                    overrideC <- use $ #state % #overrideCaller
+                    overrideC <- use $ #state % #prank % #overrideCaller
                     delegateCall this gas xTo self xValue xInOffset xInSize xOutOffset xOutSize xs unknownCode $ \_ -> do
-                      zoom #state $ do
+                      zoom (#state % #callEnv) $ do
                         assign #callvalue xValue
                         assign #caller $ fromMaybe self overrideC
                       touchAccount self
@@ -1179,11 +1175,9 @@ exec1 conf = do
                   forceConcreteBuf buf "CREATE2" $
                     \initCode -> do
                       -- handle `prank`
-                      let from' = fromMaybe self vm.state.overrideCaller
-                      resetCaller <- use (#state % #resetCaller)
-                      when resetCaller $ do
-                        assign (#state % #overrideCaller) Nothing
-                        assign (#state % #resetCaller) False
+                      let from' = fromMaybe self vm.state.prank.overrideCaller
+                      resetCaller <- use (#state % #prank % #resetCaller)
+                      when resetCaller $ assign (#state % #prank) noPrank
 
                       touchAddress from'
 
@@ -1200,10 +1194,10 @@ exec1 conf = do
               forceAddr xTo (const expandingFallback) $ \xTo' -> case gasTryFrom xGas of
                 Left _ -> vmError IllegalOverflow
                 Right gas -> do
-                  overrideC <- use $ #state % #overrideCaller
+                  overrideC <- use $ #state % #prank % #overrideCaller
                   delegateCall this gas xTo' xTo' (Lit 0) xInOffset xInSize xOutOffset xOutSize xs (const fallback) $
                     \callee -> do
-                      zoom #state $ do
+                      zoom (#state % #callEnv) $ do
                         assign #callvalue (Lit 0)
                         assign #caller $ fromMaybe self overrideC
                         assign #contract callee
@@ -1253,9 +1247,9 @@ exec1 conf = do
             Args2 xOffset xSize _ ->
               accessMemoryRange xOffset xSize $ do
                 output <- readMemory xOffset xSize
-                case vm.expectedRevert of
+                case vm.cheats.expectedRevert of
                   Just e | isNothing e.actualReverter ->
-                    assign #expectedRevert (Just e { actualReverter = Just self })
+                    assign (#cheats % #expectedRevert) (Just e { actualReverter = Just self })
                   _ -> pure ()
                 finishFrame (FrameReverted output)
             _ -> underrun
@@ -1327,7 +1321,7 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
     accessMemoryRange xOutOffset xOutSize $ do
       availableGas <- use (#state % #gas)
       let recipientExists = accountExists xContext vm
-      let from = fromMaybe vm.state.contract vm.state.overrideCaller
+      let from = fromMaybe vm.state.callEnv.contract vm.state.prank.overrideCaller
       fromBal <- preuse $ #env % #contracts % ix from % #balance
       costOfCall fees recipientExists xValue availableGas xGas xTo $ \cost gas' -> do
         let checkCallDepth =
@@ -1382,13 +1376,13 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
   = callChecks this xGas (LitAddr recipient) (LitAddr precompileAddr) xValue inOffset inSize outOffset outSize xs $ \gas' ->
     do
       -- a precompile call is the "next call" for a pending prank or expectRevert
-      resetCaller <- use $ #state % #resetCaller
-      when resetCaller $ assign (#state % #overrideCaller) Nothing
+      resetCaller <- use $ #state % #prank % #resetCaller
+      when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
       executePrecompile precompileAddr gas' inOffset inSize outOffset outSize xs
-      self <- use (#state % #contract)
+      self <- use (#state % #callEnv % #contract)
       stk <- use (#state % #stack)
       vm <- get
-      let expected = case vm.expectedRevert of
+      let expected = case vm.cheats.expectedRevert of
             Just e | length vm.frames + 1 == e.depth -> Just e
             _ -> Nothing
           setResult success out = do
@@ -1401,7 +1395,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
             (Just 0, Nothing) ->
               pure ()
             (Just 0, Just e) -> do
-              assign #expectedRevert Nothing
+              assign (#cheats % #expectedRevert) Nothing
               case matchExpectedRevert e mempty (LitAddr precompileAddr) of
                 Match -> setResult True dummySuccessReturn
                 Mismatch -> setResult False (assertionFailedBuf "expected revert did not match")
@@ -1412,7 +1406,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
                 touchAccount (LitAddr recipient)
                 transfer self (LitAddr recipient) xValue
             (Just 1, Just _) -> do
-              assign #expectedRevert Nothing
+              assign (#cheats % #expectedRevert) Nothing
               setResult False (assertionFailedBuf "expected call did not revert")
             _ -> unexpectedSymArg "unexpected return value from precompile" [x]
           _ -> underrun
@@ -1429,7 +1423,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
   let fees = vm.block.schedule
       cost = costOfPrecompile fees preCompileAddr input
       notImplemented = whenSymbolicElse
-        (partial $ PrecompileMissing {pc = vm.state.pc, addr = vm.state.contract, preAddr = preCompileAddr})
+        (partial $ PrecompileMissing {pc = vm.state.pc, addr = vm.state.callEnv.contract, preAddr = preCompileAddr})
         (vmError $ NonexistentPrecompile preCompileAddr)
       precompileFail = burn' (subGas gasCap cost) $ do
                          assign' (#state % #stack) (literalWord 0 : xs)
@@ -1618,7 +1612,7 @@ pushToSequence :: MonadState s m => Setter s s (Seq a) (Seq a) -> a -> m ()
 pushToSequence f x = f %= (Seq.|> x)
 
 getCodeLocation :: VM t -> CodeLocation
-getCodeLocation vm = (vm.state.contract, vm.state.pc)
+getCodeLocation vm = (vm.state.callEnv.contract, vm.state.pc)
 
 query :: Query t -> EVM t ()
 query q = assign #result $ Just $ HandleEffect (Query q)
@@ -1629,7 +1623,7 @@ fork depthLimit exploreDepth forkContext = do
     assign #result $ Just $ HandleEffect (Branch forkContext)
   else do
     vm <- get
-    assign #result $ Just $ Unfinished (BranchTooDeep {pc = vm.state.pc, addr = vm.state.contract})
+    assign #result $ Just $ Unfinished (BranchTooDeep {pc = vm.state.pc, addr = vm.state.callEnv.contract})
 
 fetchAccount :: VMOps t => Expr EAddr -> (Contract -> EVM t ()) -> EVM t ()
 fetchAccount addr continue =
@@ -1786,7 +1780,7 @@ finalize = do
       clearTStorages
       -- deposit the code from a creation tx
       creation <- use (#tx % #isCreate)
-      createe  <- use (#state % #contract)
+      createe  <- use (#state % #callEnv % #contract)
       createeContract <- preuse (#env % #contracts % ix createe)
       -- Check if this is a collision case (target has RuntimeCode instead of InitCode)
       let isCollision = creation && case createeContract of
@@ -1843,9 +1837,8 @@ loadContract target =
       Nothing ->
         internalError "Call target doesn't exist"
       Just targetCode -> do
-        assign (#state % #contract) target
-        assign (#state % #code)     targetCode
-        assign (#state % #codeContract) target
+        assign (#state % #code) targetCode
+        modifying' (#state % #callEnv) $ \ctx -> ctx { contract = target, codeContract = target }
 
 limitStack :: VMOps t => Int -> EVM (t :: VMType) () -> EVM t ()
 limitStack n continue = do
@@ -1856,7 +1849,7 @@ limitStack n continue = do
 
 notStatic :: VMOps t => EVM t () -> EVM t ()
 notStatic continue = do
-  bad <- use (#state % #static)
+  bad <- use (#state % #callEnv % #static)
   if bad
     then vmError StateChangeWhileStatic
     else continue
@@ -1883,7 +1876,7 @@ onlyDeployed addrExpr fallback continue = do
     else case eqT @t @Symbolic of
       Just Refl -> do
         let deployedAddrs = map forceEAddrToEWord $ mapMaybe (codeMustExist vm) $ Map.keys vm.env.contracts
-        fork (?conf.maxDepth) vm.exploreDepth $ PleaseRunAll deployedAddrs runAllPaths
+        fork (?conf.maxDepth) vm.exploration.exploreDepth $ PleaseRunAll deployedAddrs runAllPaths
       _ -> internalError "Unknown address in Concrete mode"
   where
     codeMustExist :: (VM t) -> Expr EAddr -> Maybe (Expr EAddr)
@@ -1915,7 +1908,7 @@ unexpectedSymArg msg n = do
   pc <- use (#state % #pc)
   state <- use #state
   let opName = getOpName state
-  partial $ UnexpectedSymbolicArg pc state.contract opName msg (wrap n)
+  partial $ UnexpectedSymbolicArg pc state.callEnv.contract opName msg (wrap n)
 
 unexpectedSymArgW :: (Typeable a, VMOps t) => String -> Expr a -> EVM t ()
 unexpectedSymArgW msg n = unexpectedSymArg msg [n]
@@ -1929,16 +1922,16 @@ unknownCode n = unexpectedSymArg "call target has unknown code" [n]
 freshBufFallback :: (?conf :: Config, VMOps t, ?op :: Word8)
   => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Bool -> [Operand t] -> EVM t ()
 freshBufFallback target value inOffset inSize outOffset outSize changesState xs = do
-  self <- use (#state % #contract)
-  caller <- fromMaybe self <$> use (#state % #overrideCaller)
+  self <- use (#state % #callEnv % #contract)
+  caller <- fromMaybe self <$> use (#state % #prank % #overrideCaller)
   callee <- use (#env % #contracts % at self)
   calldata <- readMemory inOffset inSize
   world <- use (#env % #callWorld)
   -- Reset caller if needed
-  resetCaller <- use $ #state % #resetCaller
-  when resetCaller $ assign (#state % #overrideCaller) Nothing
-  freshVar <- use #freshVar
-  assign #freshVar (freshVar + 1)
+  resetCaller <- use $ #state % #prank % #resetCaller
+  when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
+  freshVar <- use (#exploration % #freshVar)
+  assign (#exploration % #freshVar) (freshVar + 1)
   let opName = pack $ show $ getOp ?op
   let freshVarExpr = Var (opName <> "-result-stack-fresh-" <> (pack . show) freshVar)
   modifying #constraints ((:) (PLEq freshVarExpr (Lit 1) ))
@@ -2008,11 +2001,11 @@ writeCallOutput output outSize outOffset = case outSize of
 freshVarFallback:: (VMOps t, ?op :: Word8) => [Operand t] -> Expr a -> EVM t ()
 freshVarFallback xs _ = do
   -- Reset caller if needed
-  resetCaller <- use $ #state % #resetCaller
-  when resetCaller $ assign (#state % #overrideCaller) Nothing
+  resetCaller <- use $ #state % #prank % #resetCaller
+  when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
   -- overapproximate by returning a symbolic value
-  freshVar <- use #freshVar
-  assign #freshVar (freshVar + 1)
+  freshVar <- use (#exploration % #freshVar)
+  assign (#exploration % #freshVar) (freshVar + 1)
   let opName = pack $ show $ getOp ?op
   let freshVarExpr = Var (opName <> "-result-stack-fresh-" <> (pack . show) freshVar)
   next >> assign' (#state % #stack) (fromExprWord freshVarExpr : xs)
@@ -2026,7 +2019,7 @@ branchBounded :: Config -> Expr EWord -> (Bool -> EVM Symbolic ()) -> EVM Symbol
 branchBounded conf cond continue = do
   pathconds <- use #constraints
   loc <- codeloc
-  seen <- use (#iterations % at loc)
+  seen <- use (#exploration % #iterations % at loc)
   case Expr.enumerateViaSmallSubterm conf.maxWidth pathconds cond of
     Just (_, [(v, _)]) -> branch conf.maxDepth (Lit v) continue
     Just (atoms, groups) | isJust seen ->
@@ -2049,7 +2042,7 @@ forkOnSubterm maxDepth atoms groups continue = do
   case feasible of
     [] -> finishAllFramesAndStop
     [c] -> runCase c
-    _ -> fork maxDepth vm.exploreDepth $ PleaseRunAll (map Lit [0 .. fromIntegral (length feasible) - 1]) $ \case
+    _ -> fork maxDepth vm.exploration.exploreDepth $ PleaseRunAll (map Lit [0 .. fromIntegral (length feasible) - 1]) $ \case
       Lit i -> runCase (feasible !! fromIntegral i)
       _ -> internalError "forkOnSubterm: unexpected case index"
 
@@ -2104,12 +2097,12 @@ forceConcreteBuf b msg _ = unexpectedSymArg msg [b]
 -- * Substate manipulation
 refund :: Word64 -> EVM t ()
 refund n = do
-  self <- use (#state % #contract)
+  self <- use (#state % #callEnv % #contract)
   pushTo (#tx % #subState % #refunds) (self, n)
 
 unRefund :: Word64 -> EVM t ()
 unRefund n = do
-  self <- use (#state % #contract)
+  self <- use (#state % #callEnv % #contract)
   refs <- use (#tx % #subState % #refunds)
   assign (#tx % #subState % #refunds) (delete (self, n) refs)
 
@@ -2176,9 +2169,9 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
                     { state = vm1.state { stack = xs }
                     , context = newContext
                     , logs = vm1.logs
-                    , iterations = vm1.iterations
+                    , iterations = vm1.exploration.iterations
                     }
-  assign #iterations mempty
+  assign (#exploration % #iterations) mempty
   case maybeLitWordSimp abi of
     -- 4-byte function selector
     Nothing -> manySolutions (?conf).maxDepth (?conf).maxWidth abi 4 $ \case
@@ -2192,7 +2185,7 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
       case Map.lookup abi' cheatActions of
         Nothing -> do
           vm <- get
-          whenSymbolicElse (partial $ CheatCodeMissing vm.state.pc vm.state.contract abi') (vmError $ BadCheatCode "Cannot understand cheatcode." abi')
+          whenSymbolicElse (partial $ CheatCodeMissing vm.state.pc vm.state.callEnv.contract abi') (vmError $ BadCheatCode "Cannot understand cheatcode." abi')
         Just action -> action input
 
 type CheatAction t = Expr Buf -> EVM t ()
@@ -2214,7 +2207,7 @@ cheatActions = Map.fromList
                           (V.toList strsV)
                   cont bs = continueOnce $ do
                     frameReturnBuf bs
-                in query (PleaseDoFFI cmd vm.osEnv cont)
+                in query (PleaseDoFFI cmd vm.cheats.osEnv cont)
               _ -> vmError (BadCheatCode "ffi(string[]) decoding of string failed" sig)
             _ -> vmError (BadCheatCode "ffi(string[]) parameter decoding failed" sig)
         else vmError $ BadCheatCode "ffi disabled: run again with --ffi if you want to allow tests to call external scripts" sig
@@ -2296,31 +2289,29 @@ cheatActions = Map.fromList
       \sig input -> case decodeStaticArgs 0 1 input of
         [addr]  -> prankAddr addr "prank(address), could not decode address provided" $ \a -> do
           doStop
-          assign (#state % #overrideCaller) (Just a)
-          assign (#state % #resetCaller) True
+          assign (#state % #prank) (PrankState (Just a) True)
         _ -> vmError (BadCheatCode "prank(address) parameter decoding failed" sig)
 
   , action "startPrank(address)" $
       \sig input -> case decodeStaticArgs 0 1 input of
         [addr]  -> prankAddr addr "startPrank(address), could not decode address provided" $ \a -> do
           doStop
-          assign (#state % #overrideCaller) (Just a)
-          assign (#state % #resetCaller) False
+          assign (#state % #prank) (PrankState (Just a) False)
         _ -> vmError (BadCheatCode "startPrank(address) parameter decoding failed" sig)
 
   , action "stopPrank()" $
       \_ _ -> do
         doStop
-        assign (#state % #overrideCaller) Nothing
-        assign (#state % #resetCaller) False
+        assign (#state % #prank) noPrank
 
   , action "createFork(string)" $
       \sig input -> case decodeBuf [AbiStringType] input of
         (CAbi valsArr,"") -> case valsArr of
           [AbiString bytes] -> do
-            forkId <- length <$> gets (.forks)
+            forkId <- length <$> gets (.cheats.forks)
             let urlOrAlias = Char8.unpack bytes
-            modify' $ \vm -> vm { forks = vm.forks Seq.|> ForkState vm.env vm.block vm.pathsVisited urlOrAlias }
+            modify' $ \vm -> vm
+              { cheats = vm.cheats { forks = vm.cheats.forks Seq.|> ForkState vm.env vm.block vm.exploration.pathsVisited urlOrAlias } }
             frameReturn $ AbiUInt 256 (fromIntegral forkId)
           _ -> vmError (BadCheatCode "createFork(string) string provided may be incorrect?" sig)
         _ -> vmError (BadCheatCode "createFork(string) parameter decoding failed" sig)
@@ -2329,12 +2320,12 @@ cheatActions = Map.fromList
       \sig input -> case decodeStaticArgs 0 1 input of
         [forkId] ->
           forceConcrete forkId "forkId of 'selectFork' must be concrete" $ \(fromIntegral -> forkId') -> do
-            saved <- Seq.lookup forkId' <$> gets (.forks)
+            saved <- Seq.lookup forkId' <$> gets (.cheats.forks)
             case saved of
               Just forkState -> do
                 vm <- get
-                let contractAddr = vm.state.contract
-                let callerAddr = vm.state.caller
+                let contractAddr = vm.state.callEnv.contract
+                let callerAddr = vm.state.callEnv.caller
                 fetchAccount contractAddr $ \contractAcct -> fetchAccount callerAddr $ \callerAcct -> do
                   let
                     -- the current contract is persisted across forks
@@ -2342,14 +2333,16 @@ cheatActions = Map.fromList
                                    Map.insert contractAddr contractAcct forkState.env.contracts
                     newEnv = (forkState.env :: Env) { contracts = newContracts }
 
-                  when (vm.currentFork /= forkId') $ do
+                  when (vm.cheats.currentFork /= forkId') $ do
                     modify' $ \vm' -> vm'
                       { env = newEnv
                       , block = forkState.block
-                      , forks = Seq.adjust' (\state -> (state :: ForkState)
-                          { env = vm.env, block = vm.block, pathsVisited = vm.pathsVisited }
-                        ) vm.currentFork  vm.forks
-                      , currentFork = forkId'
+                      , cheats = vm'.cheats
+                          { forks = Seq.adjust' (\state -> (state :: ForkState)
+                              { env = vm.env, block = vm.block, pathsVisited = vm.exploration.pathsVisited }
+                            ) vm.cheats.currentFork vm.cheats.forks
+                          , currentFork = forkId'
+                          }
                       }
                   doStop
               Nothing ->
@@ -2359,7 +2352,7 @@ cheatActions = Map.fromList
   , action "activeFork()" $
       \_ _ -> do
         vm <- get
-        frameReturn $ AbiUInt 256 (fromIntegral vm.currentFork)
+        frameReturn $ AbiUInt 256 (fromIntegral vm.cheats.currentFork)
 
   , action "label(address,string)" $
       \sig input -> case decodeBuf [AbiAddressType, AbiStringType] input of
@@ -2375,7 +2368,7 @@ cheatActions = Map.fromList
         (CAbi valsArr,"") -> case valsArr of
           [AbiString variable, AbiString value] -> do
             let (varStr, varVal) = (toString variable, toString value)
-            #osEnv %= Map.insert varStr varVal
+            (#cheats % #osEnv) %= Map.insert varStr varVal
             doStop
           _ -> vmError (BadCheatCode "setEnv(string,string) address decoding failed" sig)
         _ -> vmError (BadCheatCode "setEnv(string,string) parameter decoding failed" sig)
@@ -2775,11 +2768,11 @@ setExpectedRevert
   :: VMOps t => Maybe (Expr Buf) -> Bool -> Maybe (Expr EAddr) -> EVM t ()
 setExpectedRevert reasonExp isPartial reverterExp = do
   vm <- get
-  case vm.expectedRevert of
+  case vm.cheats.expectedRevert of
     Just _ ->
       finishFrame (FrameReverted (assertionFailedBuf "expectRevert: previous expectation not yet consumed"))
     Nothing -> do
-      assign #expectedRevert $ Just ExpectedRevert
+      assign (#cheats % #expectedRevert) $ Just ExpectedRevert
         { reason         = reasonExp
         , partialMatch   = isPartial
         , reverter       = reverterExp
@@ -2915,8 +2908,8 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
   | otherwise =
       callChecks this gasGiven xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs $
         \xGas -> do
-          resetCaller <- use $ #state % #resetCaller
-          when resetCaller $ assign (#state % #overrideCaller) Nothing
+          resetCaller <- use $ #state % #prank % #resetCaller
+          when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
           vm0 <- get
           fetchAccountWithFallback xTo (betterFallback xGas vm0) $ \target -> case target.code of
               UnknownCode _ -> betterFallback xGas vm0 xTo
@@ -2948,9 +2941,9 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
             { state = vm1.state { stack = xs }
             , context = newContext
             , logs = vm1.logs
-            , iterations = vm1.iterations
+            , iterations = vm1.exploration.iterations
             }
-          assign #iterations mempty
+          assign (#exploration % #iterations) mempty
 
           let clearInitCode = \case
                 (InitCode _ _) -> InitCode mempty mempty
@@ -2961,15 +2954,13 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
             assign #gas xGas
             assign #pc 0
             assign #code (clearInitCode target.code)
-            assign #codeContract addr
             assign #stack mempty
             assign #memory newMemory
             assign #memorySize 0
             assign #symMemorySize Nothing
             assign #returndata mempty
-            assign #calldata calldata
-            assign #overrideCaller Nothing
-            assign #resetCaller False
+            modifying' #callEnv $ \ctx -> ctx { codeContract = addr, calldata }
+            assign #prank noPrank
           continue addr
 
 -- -- * Contract creation
@@ -3097,17 +3088,15 @@ create' self this xSize xGas xValue xs newAddr initCode = do
               { context = newContext
               , state   = vm1.state { stack = xs }
               , logs    = vm1.logs
-              , iterations = vm1.iterations
+              , iterations = vm1.exploration.iterations
               }
-            assign #iterations mempty
+            assign (#exploration % #iterations) mempty
 
             state :: FrameState t <- lift blankState
             assign #state $ state
-              { contract     = newAddr
-              , codeContract = newAddr
-              , code         = c
-              , callvalue    = xValue
-              , caller       = self
+              { callEnv = state.callEnv
+                  { contract = newAddr, codeContract = newAddr, callvalue = xValue, caller = self }
+              , code = c
               , gas          = xGas
               }
 
@@ -3174,7 +3163,7 @@ replaceCodeEtch target newCode =
 replaceCodeOfSelf :: ContractCode -> EVM t ()
 replaceCodeOfSelf newCode = do
   vm <- get
-  replaceCode vm.state.contract newCode
+  replaceCode vm.state.callEnv.contract newCode
 
 resetState :: VMOps t => EVM t ()
 resetState = do
@@ -3188,7 +3177,7 @@ vmError e = case e of
   -- symbolically, e.g. given symbolic arguments it cannot decode: reverting
   -- would make the test pass, so the path is only partially explored
   BadCheatCode msg sel -> whenSymbolicElse
-    (do vm <- get; partial $ CheatCodeFailed vm.state.pc vm.state.contract sel msg)
+    (do vm <- get; partial $ CheatCodeFailed vm.state.pc vm.state.callEnv.contract sel msg)
     (finishFrame (FrameErrored e))
   _ -> finishFrame (FrameErrored e)
 
@@ -3231,13 +3220,13 @@ finishAllFramesAndStop = do
 finishFrame :: VMOps t => FrameResult -> EVM t ()
 finishFrame how = do
   oldVm <- get
-  case oldVm.expectedRevert of
+  case oldVm.cheats.expectedRevert of
     Just e
       -- we are back at the start depth (ignoring calls to the cheat address)
       | length oldVm.frames == e.depth
       , not (poppingCheatFrame oldVm.frames)
       -> do
-          assign #expectedRevert Nothing
+          assign (#cheats % #expectedRevert) Nothing
           let isCreate = case oldVm.frames of
                 Frame { context = CreationContext {} } : _ -> True
                 _ -> False
@@ -3279,13 +3268,13 @@ finishFrame how = do
             -- the halted frame keeps none of its gas
             FrameErrored _ -> do
               assign (#state % #gas) (toGas 0)
-              matchRevert mempty (fromMaybe oldVm.state.contract e.actualReverter)
+              matchRevert mempty (fromMaybe oldVm.state.callEnv.contract e.actualReverter)
 
       -- we have popped out past the start depth of the expected revert (i.e. returned without a revert occuring)
       | length oldVm.frames < e.depth
       , not (poppingCheatFrame oldVm.frames)
       -> do
-          assign #expectedRevert Nothing
+          assign (#cheats % #expectedRevert) Nothing
           finishFrameNoExpectation $
             FrameReverted (assertionFailedBuf "expected revert never occurred")
     _ -> finishFrameNoExpectation how
@@ -3325,7 +3314,7 @@ finishFrameNoExpectation how = do
       assign #frames remainingFrames
       -- Install the state of the frame to which we shall return.
       assign #state nextFrame.state
-      assign #iterations nextFrame.iterations
+      assign (#exploration % #iterations) nextFrame.iterations
 
       -- Now dispatch on whether we were creating or calling,
       -- and whether we shall return, revert, or internalError(six cases).
@@ -3373,9 +3362,9 @@ finishFrameNoExpectation how = do
               push 0
         -- Or were we creating?
         CreationContext _ _ reversion subState' -> do
-          creator <- use (#state % #contract)
+          creator <- use (#state % #callEnv % #contract)
           let
-            createe = oldVm.state.contract
+            createe = oldVm.state.callEnv.contract
             revertContracts = assign (#env % #contracts) reversion'
             revertSubstate  = assign (#tx % #subState) subState' >> assign #logs nextFrame.logs
 
@@ -3398,7 +3387,7 @@ finishFrameNoExpectation how = do
                     Nothing -> partial $
                       UnexpectedSymbolicArg
                         oldVm.state.pc
-                        oldVm.state.contract
+                        oldVm.state.callEnv.contract
                         (getOpName oldVm.state)
                         "runtime code cannot have an abstract length"
                         (wrap [output])
@@ -3711,7 +3700,7 @@ noJumpIntoInitData idx cont = do
     -- init code has a symbolic region, so check if we're trying to jump into
     -- the symbolic region and return partial if we are
     InitCode ops _ -> if idx > BS.length ops
-                      then partial $ JumpIntoSymbolicCode vm.state.pc vm.state.contract idx
+                      then partial $ JumpIntoSymbolicCode vm.state.pc vm.state.callEnv.contract idx
                       else cont
     -- we're not executing init code, so nothing to check here
     _ -> cont
@@ -3719,7 +3708,7 @@ noJumpIntoInitData idx cont = do
 isValidJumpDest :: VM t -> Int -> Bool
 isValidJumpDest vm x = let
     code = vm.state.code
-    self = vm.state.codeContract
+    self = vm.state.callEnv.codeContract
     contract = fromMaybe
       (internalError "self not found in current contracts")
       (Map.lookup self vm.env.contracts)
@@ -3921,7 +3910,7 @@ toBuf (RuntimeCode (SymbolicRuntimeCode ops)) = Just $ Expr.fromList ops
 codeloc :: EVM t CodeLocation
 codeloc = do
   vm <- get
-  pure (vm.state.contract, vm.state.pc)
+  pure (vm.state.callEnv.contract, vm.state.pc)
 
 createAddress :: Expr EAddr -> Maybe W64 -> EVM t (Expr EAddr)
 createAddress (LitAddr a) (Just n) = pure $ Concrete.createAddress a n
@@ -4082,18 +4071,18 @@ instance VMOps Symbolic where
     loc <- codeloc
     pathconds <- use #constraints
     vm <- get
-    query $ PleaseAskSMT cond (pathconds <> Preimages.recordedProps vm.keccakPreImgs) (runBothPaths loc vm.exploreDepth)
+    query $ PleaseAskSMT cond (pathconds <> Preimages.recordedProps vm.keccakPreImgs) (runBothPaths loc vm.exploration.exploreDepth)
     where
       runBothPaths loc _ (Case v) = do
         assign #result Nothing
         let condSimp = Expr.simplify cond
         pushTo #constraints $ if v then Expr.simplifyProp (Lit 0 ./= condSimp)
                                    else Expr.simplifyProp (Lit 0 .== condSimp)
-        (iteration, _) <- use (#iterations % at loc % non (0,[]))
+        (iteration, _) <- use (#exploration % #iterations % at loc % non (0,[]))
         stack <- use (#state % #stack)
-        assign (#pathsVisited % at (loc, iteration)) (Just v)
+        assign (#exploration % #pathsVisited % at (loc, iteration)) (Just v)
         let !visits = iteration + 1
-        assign (#iterations % at loc) (Just (visits, stack))
+        assign (#exploration % #iterations % at loc) (Just (visits, stack))
         continue v
       -- ends like a failed vm.assume: the leaf is skipped without a solver query
       runBothPaths _ _ Infeasible = do
@@ -4123,7 +4112,7 @@ instance VMOps Symbolic where
                 assign #result Nothing
                 pushTo #constraints $ Expr.simplifyProp (masked .== (Lit val))
                 continue $ Just val
-              _ -> fork maxDepth vm.exploreDepth $ PleaseRunAll (map Lit concVals) runAllPaths
+              _ -> fork maxDepth vm.exploration.exploreDepth $ PleaseRunAll (map Lit concVals) runAllPaths
           Nothing -> do
             assign #result Nothing
             continue Nothing

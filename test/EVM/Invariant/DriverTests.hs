@@ -27,7 +27,7 @@ tests = testGroup "framework-independent driver"
       initial <- fixture
       events <- liftIO $ newIORef []
       let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
-          target = Target initial.state.contract "Native" (Sig "advance" [AbiUIntType 256])
+          target = Target initial.state.callEnv.contract "Native" (Sig "advance" [AbiUIntType 256])
           config = (defaultCallConfig maxBound)
             { callerIsOrigin = True, maxTimeDelay = Just 0, maxBlockDelay = Just 0 }
           options = ExplorationConfig [target] (OneOf [0x10000]) config (\_ _ -> PBool True) False
@@ -69,7 +69,7 @@ tests = testGroup "framework-independent driver"
   , test "native property, cached depths and concrete replay" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
       let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
-          target = Target initial.state.contract "Native" (Sig "advance" [AbiUIntType 256])
+          target = Target initial.state.callEnv.contract "Native" (Sig "advance" [AbiUIntType 256])
           options = ExplorationConfig [target] (OneOf [0x10000, 0x20000])
             ((defaultCallConfig maxBound) { maxTimeDelay = Just 3, maxBlockDelay = Just 2, callerIsOrigin = True }) (\_ _ -> PBool True) False
           check = property initial "valid"
@@ -119,7 +119,7 @@ tests = testGroup "framework-independent driver"
   , test "successful transaction postconditions and isolated properties share a frontier" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
       let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
-          target = Target initial.state.contract "Native" (Sig "advanceAndReport" [AbiUIntType 256])
+          target = Target initial.state.callEnv.contract "Native" (Sig "advanceAndReport" [AbiUIntType 256])
           post :: Postcondition
           post vm leaf = case leaf of
             Failure {} -> PBool True
@@ -146,7 +146,7 @@ tests = testGroup "framework-independent driver"
   , test "parameterized view assertions follow mixed transaction sequences" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
       let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
-          targets = [Target initial.state.contract "Native" (Sig name [AbiUIntType 256]) | name <- ["advance", "assertBelow"]]
+          targets = [Target initial.state.callEnv.contract "Native" (Sig name [AbiUIntType 256]) | name <- ["advance", "assertBelow"]]
           options = ExplorationConfig targets (OneOf [0x10000])
             ((defaultCallConfig maxBound) { callerIsOrigin = True }) (checkAssertions [0x01]) False
       cache <- newExploration options (symbolify initial)
@@ -206,7 +206,7 @@ tests = testGroup "framework-independent driver"
   , test "a bounded wait reaches an assertion beyond the per-call delay" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
       let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
-          target = Target initial.state.contract "Native" (Sig "timedAssert" [])
+          target = Target initial.state.callEnv.contract "Native" (Sig "timedAssert" [])
           calls = (defaultCallConfig maxBound)
             { maxTimeDelay = Just 1, maxBlockDelay = Just 1, allowNoCalls = True, callerIsOrigin = True }
           options = ExplorationConfig [target] (OneOf [0x10000]) calls (checkAssertions [0x01]) True
@@ -234,7 +234,7 @@ tests = testGroup "framework-independent driver"
         assertEqualM "both time and block increments are needed" 0 (length result.probes)
   , test "empty sender list has no successors" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
-      let target = Target initial.state.contract "Native" (Sig "advance" [AbiUIntType 256])
+      let target = Target initial.state.callEnv.contract "Native" (Sig "advance" [AbiUIntType 256])
           options = ExplorationConfig [target] (OneOf []) (defaultCallConfig maxBound) (\_ _ -> PBool True) False
       cache <- newExploration options (symbolify initial)
       result <- searchInvariant solvers (Fetch.oracle solvers Nothing Fetch.noRpc) defaultVeriOpts
@@ -244,7 +244,7 @@ tests = testGroup "framework-independent driver"
       assertEqualM "stops at an empty frontier" [1, 0] sizes
   , test "context-only changes survive without storage pruning" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
-      let target = Target initial.state.contract "Native" (Sig "noop" [])
+      let target = Target initial.state.callEnv.contract "Native" (Sig "noop" [])
           options = ExplorationConfig [target] (OneOf [0x10000])
             ((defaultCallConfig maxBound) { maxTimeDelay = Just 1, maxBlockDelay = Just 1, callerIsOrigin = True }) (\_ _ -> PBool True) False
       cache <- newExploration options (symbolify initial)
@@ -254,7 +254,7 @@ tests = testGroup "framework-independent driver"
   , test "pruning keeps states that differ only in a context code reads" $ withDefaultSolver $ \solvers -> do
       initial <- clock
       let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
-          targets names = [Target initial.state.contract "Clock" (Sig name []) | name <- names]
+          targets names = [Target initial.state.callEnv.contract "Clock" (Sig name []) | name <- names]
           search config names depth name = do
             cache <- newExploration (ExplorationConfig (targets names) (OneOf [0x10000]) config (\_ _ -> PBool True) True) (symbolify initial)
             result <- searchInvariant solvers fetcher defaultVeriOpts cache (0, depth) (property initial name)
@@ -268,7 +268,7 @@ tests = testGroup "framework-independent driver"
       assertEqualM "a call that only moves the block number reaches a new state" (Just 2) blocks
   , test "delays account for preceding warp and roll cheatcodes" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
-      let target = Target initial.state.contract "Native" (Sig "jump" [])
+      let target = Target initial.state.callEnv.contract "Native" (Sig "jump" [])
           options = ExplorationConfig [target] (OneOf [0x10000])
             ((defaultCallConfig maxBound) { maxTimeDelay = Just 0, maxBlockDelay = Just 0, callerIsOrigin = True }) (\_ _ -> PBool True) False
           fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
@@ -283,7 +283,7 @@ tests = testGroup "framework-independent driver"
       initial <- fixture
       let funded amount = initial & over (#env % #contracts)
             (Map.insert (LitAddr 0x10000) (initialContract (RuntimeCode (ConcreteRuntimeCode "")) & set #balance (Lit amount)))
-          target = Target initial.state.contract "Native" (Sig "pay" [AbiUIntType 256])
+          target = Target initial.state.callEnv.contract "Native" (Sig "pay" [AbiUIntType 256])
           calls = (defaultCallConfig maxBound)
             { maxTimeDelay = Just 2, maxBlockDelay = Just 1, callerIsOrigin = True, maxValue = 6 }
           fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
@@ -303,7 +303,7 @@ tests = testGroup "framework-independent driver"
         assertEqualM "block numbers" [1, 2] (map (.blockNumber) concrete)
         assertEqualM "per-call delays" [(2, 1), (2, 1)] (map (.delay) concrete)
         replayed <- replayCalls Fetch.noRpcConcreteFetcher maxBound vm cex.model cex.state.calls >>= either internalError pure
-        assertEqualM "recipient was credited" (Lit 9) (balanceAt replayed initial.state.contract)
+        assertEqualM "recipient was credited" (Lit 9) (balanceAt replayed initial.state.callEnv.contract)
         assertEqualM "sender matches the funding policy" (Lit 0) (balanceAt replayed $ LitAddr 0x10000)
         checked <- checkInvariant solvers fetcher defaultVeriOpts (property initial "valid") (InvState (symbolify replayed) [])
         assertBoolM "paid counterexample replays" (not $ isNothing checked.counterexample)
@@ -313,7 +313,7 @@ tests = testGroup "framework-independent driver"
         assertBoolM "bounds, affordability and zero-value default exclude the counterexample" (isNothing result.counterexample)
   , test "reverted minted value restores both balances" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
-      let target = Target initial.state.contract "Native" (Sig "reject" [])
+      let target = Target initial.state.callEnv.contract "Native" (Sig "reject" [])
           calls = (defaultCallConfig maxBound)
             { maxTimeDelay = Just 0, maxBlockDelay = Just 0, callerIsOrigin = True, maxValue = 7, valueTransfer = MintValue }
           options = ExplorationConfig [target] (OneOf [0x10000]) calls (checkAssertions [0x01]) False
@@ -327,7 +327,7 @@ tests = testGroup "framework-independent driver"
       assertEqualM "solved value" 7 call.value
       (replayed, outcome) <- replayCall Fetch.noRpcConcreteFetcher maxBound initial call
       assertBoolM "call reverted" (case outcome of Left (Revert _) -> True; _ -> False)
-      assertEqualM "recipient balance rolled back" (balanceAt initial initial.state.contract) (balanceAt replayed initial.state.contract)
+      assertEqualM "recipient balance rolled back" (balanceAt initial initial.state.callEnv.contract) (balanceAt replayed initial.state.callEnv.contract)
       assertEqualM "origin was not credited on revert" (balanceAt initial $ LitAddr call.origin) (balanceAt replayed $ LitAddr call.origin)
   ]
 
@@ -335,7 +335,7 @@ balanceAt :: VM Concrete -> Expr EAddr -> Expr EWord
 balanceAt vm addr = maybe (Lit 0) (.balance) (Map.lookup addr vm.env.contracts)
 
 property :: VM Concrete -> T.Text -> Check
-property vm name = Check (Target vm.state.contract "Native" (Sig name [])) (LitAddr 0xcafe)
+property vm name = Check (Target vm.state.callEnv.contract "Native" (Sig name [])) (LitAddr 0xcafe)
   (Just $ LitAddr 0xcafe) maxBound (ConcreteBuf (selector $ name <> "()"), []) returnsTrue True
 
 returnsTrue :: Postcondition

@@ -35,9 +35,9 @@ import EVM.Types
 -- runs out or execution stops (RPC call, revert, SMT query, nested branch)
 speculate :: Config -> EVM Symbolic () -> Prop -> s -> (s -> VM Symbolic -> Either a s) -> EVM Symbolic (Either a s)
 speculate conf exec1Step assume s0 f = do
-  assign #mergeState (MergeState True [Expr.simplifyProp assume])
+  assign (#exploration % #mergeState) (MergeState True [Expr.simplifyProp assume])
   res <- go conf.mergeMaxBudget s0
-  assign #mergeState defaultMergeState
+  assign (#exploration % #mergeState) defaultMergeState
   pure res
   where
     go budget s = do
@@ -107,7 +107,7 @@ tryMergeForwardJump conf exec1Step isJumpDest currentPC jumpTarget cond stackAft
                   | otherwise = Expr.simplify $ ITE condSimp t f
                 mergedStack = zipWith mergeExpr vmTrue.state.stack vmFalse.state.stack
             when conf.debug $ traceM $ "Merged forward jump"
-              <> runSrcLookup vm0.srcLookup vm0.env.contracts vm0.state.contract jumpTarget
+              <> runSrcLookup vm0.srcLookup vm0.env.contracts vm0.state.callEnv.contract jumpTarget
             assign (#state % #pc) vmTrue.state.pc
             assign (#state % #stack) mergedStack
             assign #result Nothing
@@ -140,7 +140,7 @@ checkNoSideEffects vm0 vmAfter =
       logsUnchanged = vm0.logs == vmAfter.logs
       constraintsUnchanged = vm0.constraints == vmAfter.constraints
       keccakUnchanged = vm0.keccakPreImgs == vmAfter.keccakPreImgs
-      freshVarUnchanged = vm0.freshVar == vmAfter.freshVar
+      freshVarUnchanged = vm0.exploration.freshVar == vmAfter.exploration.freshVar
       framesUnchanged = length vm0.frames == length vmAfter.frames
       subStateUnchanged = vm0.tx.subState == vmAfter.tx.subState
       -- the merge restores vm0, so a GAS reading, CREATE or unknown call in the

@@ -311,7 +311,7 @@ compareStates' :: (forall a. Expr a -> Expr a) -> TestCase -> Maybe String -> VM
 compareStates' pre c prevOp vc vs
   | vc.state.pc /= vs.state.pc = pure $ Left $ "pc differs: symbolic " <> show vs.state.pc
   | length vc.frames /= length vs.frames = pure $ Left $ "depth differs: concrete " <> show (length vc.frames) <> ", symbolic " <> show (length vs.frames)
-  | vc.state.codeContract /= vs.state.codeContract = pure $ Left $ "code address differs: " <> show (vc.state.codeContract, vs.state.codeContract)
+  | vc.state.callEnv.codeContract /= vs.state.callEnv.codeContract = pure $ Left $ "code address differs: " <> show (vc.state.callEnv.codeContract, vs.state.callEnv.codeContract)
   | length vc.state.stack /= length vs.state.stack = pure $ Left $ "stack heights differ: " <> show (length vc.state.stack, length vs.state.stack)
   | otherwise = do
       let words' = zip3 [0 :: Int ..] (map Lit vc.state.stack) (map (concretize c c.inputs . pre) vs.state.stack)

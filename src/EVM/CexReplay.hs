@@ -191,13 +191,13 @@ replaySymCex fetcher post vm0 leaf cex' = case setup of
       Right (LitAddr a) -> Right (LitAddr a)
       _ -> Left $ "the model leaves the " <> what <> " address symbolic"
     setup = do
-      let entry = vm0.state.contract
+      let entry = vm0.state.callEnv.contract
       c <- maybe (Left "no contract at the entry address") Right (Map.lookup entry vm0.env.contracts)
       code <- case c.code of
         RuntimeCode (ConcreteRuntimeCode bs) -> Right bs
         InitCode {} -> Left "contract creation is not replayed"
         _ -> Left "the code is symbolic"
-      calldata <- maybe (Left "calldata is not concrete") Right (cexCalldata vm0.state.calldata cex)
+      calldata <- maybe (Left "calldata is not concrete") Right (cexCalldata vm0.state.callEnv.calldata cex)
       store <- concStore c.storage
       balance <- concWord "balance" c.balance
       address <- addr "contract" entry
@@ -214,10 +214,10 @@ replaySymCex fetcher post vm0 leaf cex' = case setup of
           -- e.g. the abstract origin account
           _ -> pure Nothing
       when (isPrecompileAddr address) $ Left "the model puts the contract at a precompile address"
-      caller <- addr "caller" vm0.state.caller
+      caller <- addr "caller" vm0.state.callEnv.caller
       origin <- addr "origin" vm0.tx.origin
       coinbase <- addr "coinbase" vm0.block.coinbase
-      value <- concWord "callvalue" vm0.state.callvalue
+      value <- concWord "callvalue" vm0.state.callEnv.callvalue
       timestamp <- concWord "timestamp" vm0.block.timestamp
       number <- concWord "block number" vm0.block.number
       prevRandao <- concWord "prevrandao" vm0.block.prevRandao
@@ -263,7 +263,7 @@ runTraced conf n = go 0 mempty
       case vm.result of
         Nothing -> do
           exec1 conf
-          stepAll (steps + 1) (Seq.drop (Seq.length lastSteps + 1 - n) (lastSteps Seq.|> (vm.state.codeContract, vm.state.pc)))
+          stepAll (steps + 1) (Seq.drop (Seq.length lastSteps + 1 - n) (lastSteps Seq.|> (vm.state.callEnv.codeContract, vm.state.pc)))
         Just _ -> pure (steps, lastSteps, vm)
 
 -- | The calls to unknown code in @props@, with the values the model gives them

@@ -471,7 +471,7 @@ tests =
                                        _ -> internalError "expected 2 args"
                         in (x .<= Expr.add x y)
                         -- TODO check if it's needed
-                           .&& preVM.state.callvalue .== Lit 0
+                           .&& preVM.state.callEnv.callvalue .== Lit 0
             post prestate leaf =
               let (x, y) = case getStaticAbiArgs 2 prestate of
                              [x', y'] -> (x', y')
@@ -499,7 +499,7 @@ tests =
                                        _ -> internalError "expected 2 args"
                         in (x .<= Expr.add x y)
                            .&& (x .== y)
-                           .&& preVM.state.callvalue .== Lit 0
+                           .&& preVM.state.callEnv.callvalue .== Lit 0
             post prestate leaf =
               let (_, y) = case getStaticAbiArgs 2 prestate of
                              [x', y'] -> (x', y')
@@ -524,12 +524,12 @@ tests =
             }
           }
           |]
-        let pre vm = Lit 0 .== vm.state.callvalue
+        let pre vm = Lit 0 .== vm.state.callEnv.callvalue
             post prestate leaf =
               let y = case getStaticAbiArgs 1 prestate of
                         [y'] -> y'
                         _ -> internalError "expected 1 arg"
-                  this = prestate.state.codeContract
+                  this = prestate.state.callEnv.codeContract
                   prestore = (fromJust (Map.lookup this prestate.env.contracts)).storage
                   prex = Expr.readStorage' (Lit 0) prestore
               in case leaf of
@@ -583,12 +583,12 @@ tests =
               }
             }
             |]
-          let pre vm = (Lit 0) .== vm.state.callvalue
+          let pre vm = (Lit 0) .== vm.state.callEnv.callvalue
               post prestate poststate =
                 let (x,y) = case getStaticAbiArgs 2 prestate of
                         [x',y'] -> (x',y')
                         _ -> error "expected 2 args"
-                    this = prestate.state.codeContract
+                    this = prestate.state.callEnv.codeContract
                     prestore = (fromJust (Map.lookup this prestate.env.contracts)).storage
                     prex = Expr.readStorage' x prestore
                     prey = Expr.readStorage' y prestore
@@ -620,12 +620,12 @@ tests =
               }
             }
             |]
-          let pre vm = (Lit 0) .== vm.state.callvalue
+          let pre vm = (Lit 0) .== vm.state.callEnv.callvalue
               post prestate leaf =
                 let (x,y) = case getStaticAbiArgs 2 prestate of
                         [x',y'] -> (x',y')
                         _ -> error "expected 2 args"
-                    this = prestate.state.codeContract
+                    this = prestate.state.callEnv.codeContract
                     prestore = (fromJust (Map.lookup this prestate.env.contracts)).storage
                     prex = Expr.readStorage' x prestore
                     prey = Expr.readStorage' y prestore
@@ -1077,7 +1077,7 @@ tests =
           (_, [Cex (_, cex)]) <- withDefaultSolver $ \s -> do
             (calldata, _) <- mkCalldata (Just (Sig "call_A()" [])) []
             vm <- liftIO $ stToIO $ abstractVM calldata c Nothing False
-                    <&> set (#state % #callvalue) (Lit 0)
+                    <&> set (#state % #callEnv % #callvalue) (Lit 0)
                     <&> over (#env % #contracts)
                        (Map.insert aAddr (initialContract (RuntimeCode (ConcreteRuntimeCode a))))
             verify s (Fetch.noRpcFetcher s) defaultVeriOpts vm (checkAssertions defaultPanicCodes) Nothing
@@ -1295,5 +1295,5 @@ withCVC5Solver = withSolvers CVC5 3 Nothing defMemLimit
 
 getStaticAbiArgs :: Int -> VM Symbolic -> [Expr EWord]
 getStaticAbiArgs n vm =
-  let cd = vm.state.calldata
+  let cd = vm.state.callEnv.calldata
   in decodeStaticArgs 4 n cd
