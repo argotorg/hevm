@@ -15,10 +15,11 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Tree (flatten)
 import Data.Vector qualified as V
+import Optics.Core (set, (%))
 import Witch (into)
 
 import EVM.ABI
-import EVM.Assembler (assemble)
+import EVM.Assembler (assemble, assembleBytes)
 import EVM.ConsoleLog (formatConsoleLog)
 import EVM.Effects qualified as Effects
 import EVM.Exec (vmForEthrunCreation)
@@ -78,6 +79,32 @@ tests = testGroup "Concrete execution tests"
           replacement = AbiBytes 32 (BS.pack [32..63])
       res <- executeSingleCall unalignedMemoryExample "C" "overwrite" [original, replacement]
       expectValue (AbiTuple (V.fromList [replacement, original])) res
+  , testCase "cheatcode returns unused gas to its caller" $ do
+      let runWarp allowance = do
+            vm <- executeSingleCallVM cheatGasExample "C" "warp" [AbiUInt 256 allowance]
+            case vm.result of
+              Just (VMSuccess (ConcreteBuf "")) -> pure ()
+              other -> assertFailure $ "warp failed: " <> show other
+            assertEqual "cheatcode ran" (Lit 123) vm.block.timestamp
+            assertEqual "gas charged once" (maxBound - vm.state.gas) vm.burned
+            pure vm.burned
+      cost <- runWarp 0
+      forM_ [10_000, maxBound] $ \allowance ->
+        assertEqual "cost is independent of unused allowance" cost =<< runWarp allowance
+  , test "failed cheatcode consumes exactly its capped allowance" $ do
+      let available = 6_401
+          code = assembleBytes [OpStaticcall, OpStop]
+      forM_ [(0, 0), (200, 200), (maxBound, 6_301)] $ \(requested, consumed) -> do
+        vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+          { contract = initialContract (RuntimeCode (ConcreteRuntimeCode code))
+          , gas = available, gaslimit = available }
+        -- Start at STATICCALL with an unknown four-byte selector in empty memory.
+        let args = [Lit requested, forceEAddrToEWord EVM.cheatCode, Lit 0, Lit 4, Lit 0, Lit 0]
+            caller = set (#state % #stack) args vm
+        result <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher caller EVM.Stepper.runFully
+        assertEqualM "failed subcall" [Lit 0] result.state.stack
+        assertEqualM "gas retained by caller" (available - consumed) result.state.gas
+        assertEqualM "gas burned" consumed result.burned
   , testCase "cheat-assume-satisfied" $ expectValue (AbiUInt 8 42) =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 42]
   , testCase "cheat-assume-failing" $ expectError AssumeCheatFailed =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 5]
   , testCase "console-log-does-not-revert" $ do
@@ -290,6 +317,17 @@ unalignedMemoryExample = [here|
         mstore(33, saved)
         return(1, 64)
       }
+    }
+  }
+|]
+
+cheatGasExample :: SourceCode
+cheatGasExample = [here|
+  contract C {
+    function warp(uint256 allowance) external {
+      address cheats = 0x7109709ECfa91a80626fF3989D68f67F5b1DD12D;
+      (bool ok,) = cheats.call{gas: allowance}(abi.encodeWithSignature("warp(uint256)", uint256(123)));
+      require(ok);
     }
   }
 |]
