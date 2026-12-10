@@ -4,9 +4,25 @@ import Prelude hiding (Word)
 import EVM.RLP
 import EVM.Types
 
+import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.DoubleWord (Word128(..), Word256(..))
+import Data.Word (Word8)
 import Witch (unsafeInto, into)
+
+-- BYTE counts from the most significant byte and zero-extends the result.
+byteAt :: W256 -> W256 -> W256
+byteAt (W256 (Word256 (Word128 0 0) (Word128 0 i)))
+       (W256 (Word256 (Word128 a b) (Word128 c d)))
+  | i < 32 =
+      let limb | i < 8     = a
+               | i < 16    = b
+               | i < 24    = c
+               | otherwise = d
+          bitOffset = 8 * (7 - fromIntegral (i `mod` 8))
+      in into (fromIntegral (limb `shiftR` bitOffset) :: Word8)
+byteAt _ _ = 0
 
 byteStringSliceWithDefaultZeroes :: Int -> Int -> ByteString -> ByteString
 byteStringSliceWithDefaultZeroes offset size bs =
