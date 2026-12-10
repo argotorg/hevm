@@ -160,6 +160,9 @@ library
   if os(windows) && flag(static-secp256k1)
     cc-options: -DSECP256K1_STATIC
     cxx-options: -DSECP256K1_STATIC
+  if os(windows)
+    -- GHC links GMP statically; without this, MSYS2's gmp.h declares dllimport
+    cxx-options: -DGMP_STATICLIB
   if os(darwin)
     -- https://gitlab.haskell.org/ghc/ghc/-/issues/11829
     ld-options: -Wl,-keep_dwarf_unwind
