@@ -27,6 +27,7 @@ import EVM.Debugger.DebuggerFuzz qualified as DebuggerFuzz
 import EVM.Debugger.ProgressTests qualified as ProgressTests
 import EVM.Test.FoundryTests qualified as FoundryTests
 import EVM.Invariant.InvariantTests qualified as InvariantTests
+import EVM.Invariant.DriverFuzz qualified as DriverFuzz
 import EVM.Encoding.EncodingTests qualified as EncodingTests
 import EVM.Solidity.SolidityTests qualified as SolidityTests
 import EVM.SymExec.ArithTests qualified as ArithTests
@@ -76,6 +77,7 @@ tests = testGroup "hevm" $
   , FetchTests.tests
   , FoundryTests.tests
   , InvariantTests.tests
+  , DriverFuzz.tests
   ]
   ++ EncodingTests.tests
   ++ SolidityTests.tests

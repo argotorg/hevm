@@ -5,6 +5,34 @@ You can also check out a few [presentations](https://github.com/msooseth/hevm-pr
 
 # Debugging
 
+## Embedding the invariant driver
+
+`EVM.Invariant.Driver` exposes hevm's bounded invariant search to clients other
+than Foundry, such as Echidna. Create an `Exploration` from the target
+functions, allowed senders, a `CallConfig` and a postcondition for every call,
+then run `searchInvariant` over a depth range with one `Check` per property.
+Each depth is explored once and shared by all checks. Checks run on copies of
+the reached states, so they cannot change them. An `Exploration` is not
+thread-safe and must keep the same solver settings and fetcher.
+
+- `ExplorationConfig.postcondition` is checked after every call, successful or
+  not. Violations are reported as `Probe`s by `explorationStatus`.
+- `Check.postcondition` judges the property call made in a reached state.
+- `CallConfig` bounds the ETH value (`maxValue`, default 0) and the timestamp
+  and block-number increments (`maxTimeDelay`, `maxBlockDelay`) of each call.
+  `TransferValue` debits the origin. `MintValue` does not, as in Echidna.
+  `callerIsOrigin` needs `OneOf` senders.
+- `allowNoCalls` adds `NoCall` steps, which only advance time and block number
+  and use up one depth. `Check.checkAfterNoCall` sets whether properties are
+  checked right after such a step.
+- `pruneStates` skips states reached before. States differing only in time,
+  block number or origin count as the same unless some code can read them.
+
+Partial paths and solver issues, in `CheckResult` and `explorationStatus`, make
+the result inconclusive. Reaching the depth bound is not a proof.
+`concretizeCalls` turns a counterexample into concrete transactions, and
+`replayCalls` runs them.
+
 ## Printf-style debugging
 
 Haskell offers a way to print messages anywhere in the code with [Debug.Trace](https://hackage.haskell.org/package/base-4.20.0.1/docs/Debug-Trace.html).

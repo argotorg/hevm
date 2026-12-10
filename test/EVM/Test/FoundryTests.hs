@@ -11,6 +11,7 @@ import Control.Monad (forM_)
 import Control.Monad.Catch (MonadMask)
 import Control.Monad.IO.Class
 import Control.Monad.Reader (ReaderT)
+import Data.ByteString qualified as BS
 import Data.Foldable (toList)
 import Data.Map qualified as Map
 import Data.Text (Text, isPrefixOf, unpack)
@@ -58,6 +59,19 @@ tests = testGroup "Foundry tests"
           let resolved = [fp | sm <- toList c.runtimeSrcmap, Just (fp, _) <- [Map.lookup sm.file out.sources.files]]
           assertBool "the source map resolves" (not (null resolved))
           assertBool ("all of " <> unpack name <> " maps to " <> file) (all (== file) resolved)
+    , test "crlf-source-map" $ withSystemTempDirectory "crlf" $ \root -> do
+        liftIO $ do
+          createDirectory (root </> "src")
+          writeFile (root </> "foundry.toml") "[profile.default]\nast = true\n"
+          BS.writeFile (root </> "src" </> "A.sol") $
+            "contract A {\r\n function f(uint x) external pure returns(uint) {\r\n return x + 12345;\r\n }\r\n}\r\n"
+          callProcess "forge" ["build", "--root", root]
+        Right out <- readBuildOutput root Foundry
+        let Contracts cs = out.contracts
+            snippets = [BS.take sm.length (BS.drop sm.offset bytes)
+                       | Just c <- [Map.lookup "src/A.sol:A" cs], sm <- toList c.runtimeSrcmap
+                       , Just (_, bytes) <- [Map.lookup sm.file out.sources.files]]
+        liftIO $ assertBool ("source map excerpts: " <> show snippets) ("x + 12345" `elem` snippets)
     , test "Trivial-Pass" $ do
         let testFile = "test/contracts/pass/trivial.sol"
         executeSingleMethod testFile "prove_true" >>= assertRun "test result" (True, True)

@@ -102,7 +102,7 @@ WARNING-s related to `Branches too deep at program counter`.
 
 ## Progress, ``--no-progress``, ``--progress-log``, ``--progress-exprs``
 
-While `hevm symbolic` and `hevm equivalence` run, a status line on stderr
+While `hevm test`, `hevm symbolic` and `hevm equivalence` run, a status line on stderr
 shows the current phase, the number of finished paths, the SMT queries done,
 being solved and waiting for a free solver, the program counter whose queries
 took the most solver time in this phase, and the interpreter tasks. Finished
@@ -121,3 +121,10 @@ each worker and each running query is doing. Every line is flushed, so the log o
 was killed or timed out is still complete up to that point, which shows where
 it got stuck. `--progress-exprs` (or `--verb 4`) also logs the expressions and
 path conditions sent to the solver.
+
+During invariant tests, the status line also shows the call, wait or check
+being explored, its depth and its position among the states at that depth. The
+log gets `activity-start` and `activity-end` events for each search, depth,
+call, wait and check. Every other event, including solver queries, carries the
+enclosing `activity`. Library clients get this by wrapping their run in
+`EVM.Progress.withProgress`.
