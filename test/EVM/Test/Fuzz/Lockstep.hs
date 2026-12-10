@@ -212,8 +212,10 @@ lockstepCase solvers mode c = Progress.withProgressLogFromEnv "lockstep" $ do
           <> ", result " <> show (sessionVM s).result
           <> ", inputs satisfy the path conditions: " <> show (concretizeProps c c.inputs (sessionVM s).constraints)
           <> "\n    violated: " <> show [ p | p <- (sessionVM s).constraints, concretizeProps c c.inputs [p] == Just False ]
+        outOfFuel s tried = pure (Nothing, describe "out of fuel" s : tried)
+        -- a state that reaches the concrete one counts even when the fuel ran out on the way
         search s fuel tried
-          | fuel == 0 = pure (Nothing, describe "out of fuel" s : tried)
+          | hasPendingBranch s, fuel == 0 = outOfFuel s tried
           | hasPendingBranch s = do
               v <- liftIO $ mkView s
               let opts = maybe [] (.options) v.branch
@@ -228,6 +230,7 @@ lockstepCase solvers mode c = Progress.withProgressLogFromEnv "lockstep" $ do
               tryEach 0 sides tried
           | not (pathOk s) = pure (Nothing, describe "the inputs violate the path conditions" s : tried)
           | unfinished s || reached s = pure (Just (s, 0, 0), tried)
+          | fuel == 0 = outOfFuel s tried
           | midInstruction start (sessionVM s) = runCommand fetcher (Step 1) s >>= \s' -> search s' (fuel - 1) tried
           | otherwise = pure (Nothing, describe "elsewhere" s : tried)
     getOpW8' vm = case vm.state.code of
@@ -311,7 +314,7 @@ compareStates' pre c prevOp vc vs
   | vc.state.codeContract /= vs.state.codeContract = pure $ Left $ "code address differs: " <> show (vc.state.codeContract, vs.state.codeContract)
   | length vc.state.stack /= length vs.state.stack = pure $ Left $ "stack heights differ: " <> show (length vc.state.stack, length vs.state.stack)
   | otherwise = do
-      let words' = zip3 [0 :: Int ..] vc.state.stack (map (concretize c c.inputs . pre) vs.state.stack)
+      let words' = zip3 [0 :: Int ..] (map Lit vc.state.stack) (map (concretize c c.inputs . pre) vs.state.stack)
           badWords = [ (i, a, b) | (i, a@(Lit _), b@(Lit _)) <- words', a /= b ]
           nWords = length [ () | (_, Lit _, Lit _) <- words' ]
       mem <- if maybe True (`elem` memWriters) prevOp then compareMemory pre c vc vs else pure (Right 0)
@@ -389,7 +392,7 @@ compareMemory pre c vc vs = do
     _ -> Right 0
   where
     pad n b = BS.take n (b <> BS.replicate n 0)
-    memoryBytes :: (Expr Buf -> Expr Buf) -> Memory -> IO (Maybe ByteString)
+    memoryBytes :: (Expr Buf -> Expr Buf) -> Memory t -> IO (Maybe ByteString)
     memoryBytes f = \case
       ConcreteMemory m -> Just . BS.pack . VS.toList <$> stToIO (VS.freeze m)
       SymbolicMemory b -> pure $ case concretize c c.inputs (f b) of

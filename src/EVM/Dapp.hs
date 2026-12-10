@@ -1,24 +1,24 @@
 module EVM.Dapp where
 
 import EVM.ABI
-import EVM.Concrete
 import EVM.Solidity
 import EVM.Types
 import EVM.Expr (maybeLitByteSimp, maybeLitWordSimp)
 
+import Control.Applicative ((<|>))
 import Control.Arrow ((>>>), second)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.List (find, sort)
+import Data.List (find, sortOn)
 import Data.Map (Map)
 import Data.Map qualified as Map
-import Data.Maybe (mapMaybe, isJust)
+import Data.Maybe (isJust)
 import Data.Sequence qualified as Seq
 import Data.Text (Text, pack)
 import Data.Text.Encoding (encodeUtf8)
 import Data.Vector qualified as V
+import Data.Word (Word8)
 import Optics.Core
-import Witch (unsafeInto)
 
 data DappInfo = DappInfo
   { root       :: FilePath
@@ -119,11 +119,11 @@ srcMap dapp contr opIndex = do
       Seq.lookup opIndex sol.runtimeSrcmap
 
 findSrc :: Contract -> DappInfo -> Maybe SolcContract
-findSrc c dapp = do
-  hash <- maybeLitWordSimp c.codehash
-  case Map.lookup hash dapp.solcByHash of
-    Just (_, v) -> Just v
-    Nothing -> lookupCode c.code dapp
+findSrc c dapp = byHash <|> lookupCode c.code dapp
+  where
+    byHash = do
+      hash <- maybeLitWordSimp c.codehash
+      snd <$> Map.lookup hash dapp.solcByHash
 
 
 lookupCode :: ContractCode -> DappInfo -> Maybe SolcContract
@@ -134,18 +134,25 @@ lookupCode (RuntimeCode (ConcreteRuntimeCode c)) a =
   case snd <$> Map.lookup (keccak' (stripBytecodeMetadata c)) a.solcByHash of
     Just x -> pure x
     Nothing -> snd <$> find (compareCode c . fst) a.solcByCode
-lookupCode (RuntimeCode (SymbolicRuntimeCode c)) a = let
-    code = BS.pack $ mapMaybe maybeLitByteSimp $ V.toList c
-  in case snd <$> Map.lookup (keccak' (stripBytecodeMetadata code)) a.solcByHash of
-    Just x -> pure x
-    Nothing -> snd <$> find (compareCode code . fst) a.solcByCode
+lookupCode (RuntimeCode (SymbolicRuntimeCode c)) a =
+  let bytes = V.map maybeLitByteSimp c
+  in case traverse id (V.toList bytes) of
+    Just bs -> lookupCode (RuntimeCode (ConcreteRuntimeCode (BS.pack bs))) a
+    Nothing -> snd <$> find (matchesTemplate (V.length bytes) (bytes V.!) . fst) a.solcByCode
 
 compareCode :: ByteString -> Code -> Bool
-compareCode raw (Code template locs) =
-  let holes' = sort [(start, len) | (Reference start len) <- locs]
-      insert loc len' bs = writeMemory (BS.replicate len' 0) (unsafeInto len') 0 (unsafeInto loc) bs
-      refined = foldr (\(start, len) acc -> insert start len acc) raw holes'
-  in BS.length raw == BS.length template && template == refined
+compareCode raw = matchesTemplate (BS.length raw) (Just . BS.index raw)
+
+-- Unknown bytes are allowed only inside the compiler's immutable references.
+matchesTemplate :: Int -> (Int -> Maybe Word8) -> Code -> Bool
+matchesTemplate size byteAt (Code template refs) =
+  size == BS.length template && matchFrom 0 (sortOn (.start) refs)
+  where
+    matches start end = all (\i -> byteAt i == Just (BS.index template i)) [start .. end - 1]
+    matchFrom pos [] = matches pos size
+    matchFrom pos (Reference start len : rest) =
+      start >= 0 && start <= size && len >= 0 && len <= size - start
+      && matches pos start && matchFrom (max pos (start + len)) rest
 
 showTraceLocation :: DappInfo -> Trace -> Either Text Text
 showTraceLocation dapp trace =
