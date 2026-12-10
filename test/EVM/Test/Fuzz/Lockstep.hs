@@ -212,8 +212,10 @@ lockstepCase solvers mode c = Progress.withProgressLogFromEnv "lockstep" $ do
           <> ", result " <> show (sessionVM s).result
           <> ", inputs satisfy the path conditions: " <> show (concretizeProps c c.inputs (sessionVM s).constraints)
           <> "\n    violated: " <> show [ p | p <- (sessionVM s).constraints, concretizeProps c c.inputs [p] == Just False ]
+        outOfFuel s tried = pure (Nothing, describe "out of fuel" s : tried)
+        -- a state that reaches the concrete one counts even when the fuel ran out on the way
         search s fuel tried
-          | fuel == 0 = pure (Nothing, describe "out of fuel" s : tried)
+          | hasPendingBranch s, fuel == 0 = outOfFuel s tried
           | hasPendingBranch s = do
               v <- liftIO $ mkView s
               let opts = maybe [] (.options) v.branch
@@ -228,6 +230,7 @@ lockstepCase solvers mode c = Progress.withProgressLogFromEnv "lockstep" $ do
               tryEach 0 sides tried
           | not (pathOk s) = pure (Nothing, describe "the inputs violate the path conditions" s : tried)
           | unfinished s || reached s = pure (Just (s, 0, 0), tried)
+          | fuel == 0 = outOfFuel s tried
           | midInstruction start (sessionVM s) = runCommand fetcher (Step 1) s >>= \s' -> search s' (fuel - 1) tried
           | otherwise = pure (Nothing, describe "elsewhere" s : tried)
     getOpW8' vm = case vm.state.code of
