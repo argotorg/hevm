@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## Added
+- Foundry tests can make an account's storage symbolic once per path with
+  `setArbitraryStorage(address)` (alias `enableSymbolicStorage(address)`).
+  Later writes are preserved. Use `store` with `randomUint()` for a single slot.
+- `randomUint()`, `randomUint(min, max)` (inclusive), and `randomUint(bits)`
+  return independent symbolic words. Concrete counterexample replay restores
+  the chosen storage and words, including during test initialization.
 - Arithmetic abstraction now handles `MULMOD`, with exact 512-bit refinement,
   and adds cancellation, div/mod identity and multiplication/division round-trip lemmas.
 - A memory offset or size that depends on a subterm with at most

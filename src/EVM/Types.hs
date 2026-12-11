@@ -814,6 +814,8 @@ data CheatState = CheatState
   , osEnv          :: Map String String
   , expectedRevert :: Maybe ExpectedRevert
   -- ^ Active expectRevert/expectPartialRevert expectation, if any.
+  , randomCalls    :: Int -- ^ Call index shared by symbolic execution and concrete replay
+  , arbitraryAccounts :: Set Addr -- ^ Abstract store names already used on this path
   }
   deriving (Generic, Show)
 
@@ -888,6 +890,8 @@ data RuntimeConfig = RuntimeConfig
   { allowFFI :: Bool
   , baseState :: BaseState
   , recordKeccakPreImgs :: Bool
+  , arbitraryStorage :: Map Addr (Map W256 W256) -- ^ Concrete replay of arbitrary account storage
+  , randomValues :: Map (Expr EWord) W256 -- ^ Concrete replay of randomUint variables
   }
   deriving (Show)
 

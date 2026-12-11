@@ -88,6 +88,14 @@ tests = testGroup "Foundry tests"
         assertRun "both outcomes of setUp must reach the proofs" expected
           (Map.fromList [(name, result) | ((_, name), result) <- methods], output)
         liftIO $ assertEqual (unpack output) 2 (count "[validated]" output)
+    , test "arbitrary storage and random words" $ do
+        (methods, output) <- runForgeTestResultsWith id "test/contracts/fail/symbolicCheatInputs.sol"
+          (\(TestMethodInfo _ (Sig name _)) -> "prove_" `isPrefixOf` name || name == "invariant_prefixReplay") Nothing Nothing False Fetch.noRpc
+        let expected = Map.fromList [(name, (passes, True)) | (name, passes) <-
+              [("invariant_prefixReplay", False), ("prove_setupReplay", False), ("prove_fresh", False), ("prove_slotReplay", False),
+               ("prove_bounds", True), ("prove_writeAndRepeat", True)]]
+        assertRun "cheatcode properties" expected (Map.fromList [(n, r) | ((_, n), r) <- methods], output)
+        liftIO $ assertEqual (unpack output) 4 (count "[validated]" output)
     , test "bounded setup loop" $ do
         let run limit = runForgeTestResultsWith id "test/contracts/pass/boundedSetup.sol"
               (\(TestMethodInfo _ (Sig name _)) -> name == "prove_sum") Nothing (Just limit) False Fetch.noRpc
