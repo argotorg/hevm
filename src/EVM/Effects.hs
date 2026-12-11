@@ -18,6 +18,12 @@ module EVM.Effects where
 
 import Control.Monad.Reader
 import Control.Monad.IO.Unlift
+import Data.IORef (IORef, newIORef, readIORef, atomicModifyIORef')
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import EVM.Types (Expr, EType(EWord))
 import Data.Text (Text)
 import Data.Text.IO qualified as T
 import Numeric.Natural (Natural)
@@ -32,8 +38,31 @@ import System.IO (stderr)
 class Monad m => ReadConfig m where
   readConfig ::  m Config
 
+-- | Solidity uses separate instruction-indexed source maps for these phases.
+data CoveragePhase = CreationCoverage | RuntimeCoverage deriving (Eq, Ord, Show)
+
+-- | Distinct dispatched instruction indices by code phase and executing code hash.
+-- A handle can be shared across forks and successive symbolic transactions.
+newtype SymbolicCoverage = SymbolicCoverage (IORef (Map (CoveragePhase, Expr EWord) IntSet))
+  deriving (Eq)
+
+instance Show SymbolicCoverage where
+  show _ = "<symbolic coverage>"
+
+newSymbolicCoverage :: IO SymbolicCoverage
+newSymbolicCoverage = SymbolicCoverage <$> newIORef mempty
+
+readSymbolicCoverage :: SymbolicCoverage -> IO (Map (CoveragePhase, Expr EWord) IntSet)
+readSymbolicCoverage (SymbolicCoverage ref) = readIORef ref
+
+recordSymbolicInstruction :: SymbolicCoverage -> CoveragePhase -> Expr EWord -> Int -> IO ()
+recordSymbolicInstruction (SymbolicCoverage ref) phase hash ix =
+  atomicModifyIORef' ref $ \covered ->
+    (Map.insertWith IntSet.union (phase, hash) (IntSet.singleton ix) covered, ())
+
 data Config = Config
-  { dumpQueries      :: Bool
+  { symbolicCoverage :: Maybe SymbolicCoverage
+  , dumpQueries      :: Bool
   , dumpExprs        :: Bool
   , dumpEndStates    :: Bool
   , dumpUnsolved     :: Maybe FilePath
@@ -67,7 +96,8 @@ data Config = Config
 
 defaultConfig :: Config
 defaultConfig = Config
-  { dumpQueries = False
+  { symbolicCoverage = Nothing
+  , dumpQueries = False
   , dumpExprs = False
   , dumpEndStates = False
   , dumpUnsolved = Nothing

@@ -30,10 +30,11 @@ import EVM.Sign qualified
 import EVM.Concrete qualified as Concrete
 import EVM.Concrete.Memory qualified as Memory
 import EVM.CheatsTH
-import EVM.Effects (Config (..))
+import EVM.Effects (Config (..), CoveragePhase(..), recordSymbolicInstruction)
 
 import Control.Monad (unless, when)
 import Control.Monad.ST (ST, RealWorld)
+import GHC.IO (ioToST)
 import Control.Monad.State.Strict (MonadState, State, get, gets, lift, modify', put)
 import Data.Bits (FiniteBits, countLeadingZeros, finiteBitSize)
 import Data.ByteArray qualified as BA
@@ -488,6 +489,15 @@ exec1 conf = do
     else case splitMergedMemArg conf vm of
      Just split -> split
      Nothing -> do
+      case conf.symbolicCoverage of
+        Just coverage | Just Refl <- eqT @t @Symbolic
+                      , Just c <- currentContract vm
+                      , Just opIndex <- c.opIxMap VS.!? vm.state.pc ->
+          let phase = case vm.state.code of
+                InitCode{} -> CreationCoverage
+                _ -> RuntimeCoverage
+          in lift $ ioToST $ recordSymbolicInstruction coverage phase c.codehash opIndex
+        _ -> pure ()
       let ?conf = conf
       let ?op = getOpW8 vm.state
       case getOp (?op) of

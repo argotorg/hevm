@@ -11,12 +11,15 @@ import Control.Monad.Reader (ReaderT)
 import Control.Monad (filterM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.IntSet qualified as IntSet
+import Data.Map.Strict qualified as Map
 import Data.List qualified as List (isInfixOf)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Monoid (Any(..))
 import Data.String.Here
 import Data.Vector qualified as V
 
+import EVM (hashcode)
 import EVM.ABI
 import EVM.Effects qualified as Effects
 import EVM.Expr qualified as Expr
@@ -48,7 +51,18 @@ solidityExplorationTests = testGroup "Exploration of Solidity"
 
 basicTests :: TestTree
 basicTests = testGroup "simple-checks"
-  [ testCase "packed-array-conditional-index" $ do
+  [ testCase "symbolic instruction coverage includes both arms" $ do
+      coverage <- Effects.newSymbolicCoverage
+      let conf = Effects.defaultConfig { Effects.symbolicCoverage = Just coverage }
+          -- PUSH0; CALLDATALOAD; PUSH1 6; JUMPI; STOP; JUMPDEST; STOP; INVALID (unreachable)
+          code = BS.pack [0x5f, 0x35, 0x60, 6, 0x57, 0, 0x5b, 0, 0xfe]
+      _ <- Effects.runEnv (Effects.Env conf) $ withBitwuzla $ \s ->
+        getExpr s code Nothing [] defaultVeriOpts
+      hits <- Effects.readSymbolicCoverage coverage
+      assertEqual "instruction indices exclude PUSH data and unreachable code"
+        (Map.singleton (Effects.RuntimeCoverage, hashcode (RuntimeCode (ConcreteRuntimeCode code)))
+                       (IntSet.fromList [0..6])) hits
+  , testCase "packed-array-conditional-index" $ do
       Just c <- solcRuntime "C" [i|
         contract C {
           uint32[8] values;

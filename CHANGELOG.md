@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## Added
+- Library clients can set `Config.symbolicCoverage` to a handle from
+  `newSymbolicCoverage` and call `readSymbolicCoverage` to obtain the
+  instruction indices explored for each creation or runtime code hash.
+  This includes instructions visited during speculative execution.
 - Arithmetic abstraction now handles `MULMOD`, with exact 512-bit refinement,
   and adds cancellation, div/mod identity and multiplication/division round-trip lemmas.
 - A memory offset or size that depends on a subterm with at most
