@@ -1500,9 +1500,31 @@ word64Field x f = ((readNull 0) . T.unpack)
 
 newtype Addr = Addr { addressWord160 :: Word160 }
   deriving
-    ( Num, Integral, Real, Ord, Enum
+    ( Integral, Real, Enum
     , Eq, Generic, Bits, FiniteBits
     )
+
+instance Num Addr where
+  Addr a + Addr b = Addr (a + b)
+  Addr a - Addr b = Addr (a - b)
+  Addr a * Addr b = Addr (a * b)
+  negate (Addr a) = Addr (negate a)
+  abs = id
+  signum (Addr a) = Addr (signum a)
+
+  -- Expose the zero upper limbs of small address literals to GHC.
+  {-# INLINE fromInteger #-}
+  fromInteger n
+    | 0 <= n && n <= toInteger (maxBound :: Word64) = Addr (Word160 0 (Word128 0 (fromInteger n)))
+    | otherwise = Addr (fromInteger n)
+
+instance Ord Addr where
+  compare (Addr a) (Addr b) = compare a b
+
+  {-# INLINE (<=) #-}
+  Addr (Word160 hiA (Word128 midA loA)) <= Addr (Word160 hiB (Word128 midB loB))
+    | hiA == hiB = if midA == midB then loA <= loB else midA < midB
+    | otherwise = hiA < hiB
 
 instance Read Addr where
   readsPrec _ ('0':'x':s) = readHex s
