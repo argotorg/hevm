@@ -206,12 +206,16 @@ makeVm o = do
       { allowFFI = o.allowFFI
       , baseState = o.baseState
       , recordKeccakPreImgs = True
+      , arbitraryStorage = mempty
+      , randomValues = mempty
       }
     , forks = Seq.singleton (ForkState env block mempty "")
     , currentFork = 0
     , srcLookup = Nothing
     , labels = mempty
     , osEnv = mempty
+    , randomCalls = 0
+    , arbitraryAccounts = mempty
     , freshVar = 0
     , exploreDepth = 0
     , keccakPreImgs = fromList []
@@ -2260,6 +2264,20 @@ cheatActions = Map.fromList
           _ -> vmError (BadCheatCode "store(address,bytes32,bytes32) issue, address provided may not be an address?" sig)
         _ -> vmError (BadCheatCode "store(address,bytes32,bytes32) parameter decoding failed" sig)
 
+  , action "setArbitraryStorage(address)" arbitraryStorageH
+  , action "enableSymbolicStorage(address)" arbitraryStorageH
+  , action "randomUint()" $ \_ _ -> randomWord (Lit 0) (Lit maxBound)
+  , action "randomUint(uint256,uint256)" $ \sig input -> case decodeStaticArgs 0 2 input of
+      [lower, upper] -> branch (?conf).maxDepth (Expr.gt lower upper) $ \case
+        True -> frameRevert "randomUint: minimum exceeds maximum"
+        False -> randomWord lower upper
+      _ -> vmError (BadCheatCode "randomUint: invalid range arguments" sig)
+  , action "randomUint(uint256)" $ \sig input -> case decodeStaticArgs 0 1 input of
+      [bits] -> branch (?conf).maxDepth (Expr.gt bits (Lit 256)) $ \case
+        True -> frameRevert "randomUint: bit width exceeds 256"
+        False -> randomWord (Lit 0) (Expr.sub (Expr.shl bits (Lit 1)) (Lit 1))
+      _ -> vmError (BadCheatCode "randomUint: invalid bit width argument" sig)
+
   , action "load(address,bytes32)" $
       \sig input -> case decodeStaticArgs 0 2 input of
         [a, slot] -> case wordToAddr a of
@@ -2540,6 +2558,39 @@ cheatActions = Map.fromList
       assign #result Nothing
       cont
     doStop = finishFrame (FrameReturned mempty)
+    randomWord lower upper = do
+      n <- use #randomCalls
+      assign #randomCalls (n + 1)
+      let var = Var ("randomUint-" <> pack (show n))
+      resultWord <- whenSymbolicElse
+        (do
+          pushTo #constraints (PLEq lower var)
+          pushTo #constraints (PLEq var upper)
+          pure var)
+        (do
+          value <- use (#config % #randomValues % at var)
+          pure $ case (value, lower, upper) of
+            (Just v, Lit l, Lit h) | l <= v && v <= h -> Lit v
+            _ -> lower)
+      frameReturnExpr (writeWord (Lit 0) resultWord mempty)
+
+    arbitraryStorageH sig input = case decodeStaticArgs 0 1 input of
+      [a] | Just target@(LitAddr addr) <- wordToAddr a -> fetchAccount target $ \c -> do
+        used <- use #arbitraryAccounts
+        case c.code of
+          RuntimeCode (ConcreteRuntimeCode code) | BS.null code -> frameRevert "arbitrary storage requires deployed code"
+          _ | addr `member` used || isJust (Expr.getAddr c.storage) -> frameRevert "storage is already arbitrary"
+            | otherwise -> do
+                let install store = modifying (#env % #contracts % ix target) $ \account ->
+                      account & set #storage store & set #origStorage store
+                              & set #external False & set #chainStorage False
+                whenSymbolicElse (install (AbstractStore target Nothing)) $ do
+                  slots <- use (#config % #arbitraryStorage % at addr)
+                  maybe (pure ()) (install . ConcreteStore) slots
+                modifying #arbitraryAccounts (insert addr)
+                doStop
+      _ -> vmError (BadCheatCode "arbitrary storage requires a concrete address" sig)
+
     assertTrue sig input =
       case decodeBuf [AbiBoolType] input of
         (CAbi [AbiBool True],"") -> doStop

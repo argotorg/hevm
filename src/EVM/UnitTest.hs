@@ -230,7 +230,10 @@ replaySetup :: App m => UnitTestOptions -> SolcContract -> SMTCex -> m (Err (VM 
 replaySetup opts contract cex = do
   let concrete = replayOptions opts cex.addrs
   vm <- liftIO $ stToIO $ initialUnitTestVm concrete contract
-  done <- Stepper.interpret (Fetch.concreteOracle opts.sess opts.rpcInfo) vm $ do
+  let replayVm = vm & set (#config % #arbitraryStorage)
+                        (Map.fromList [(addr, slots) | (LitAddr addr, slots) <- Map.toList cex.store])
+                    & set (#config % #randomValues) cex.vars
+  done <- Stepper.interpret (Fetch.concreteOracle opts.sess opts.rpcInfo) replayVm $ do
     Stepper.enter contract.contractName
     initializeUnitTest concrete contract
     Stepper.evm get
