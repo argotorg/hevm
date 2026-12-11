@@ -156,7 +156,7 @@ data InvState = InvState
 
 -- | What determines how a state continues: the accounts, the block context
 -- and origin if any code can read them, and the path conditions on all of these
-data StateKey = StateKey [Account] [Expr EWord] (Maybe (Expr EAddr)) (Set Prop)
+data StateKey = StateKey (Set Addr) [Account] [Expr EWord] (Maybe (Expr EAddr)) (Set Prop)
   deriving (Eq, Ord)
 
 type Account = (Expr EAddr, Expr EWord, Expr Storage, Expr EWord, Maybe W64)
@@ -173,7 +173,7 @@ accountsOf vm =
       st -> st
 
 stateKey :: VM Symbolic -> StateKey
-stateKey vm = StateKey accounts context origin (Set.fromList (connected seed conds))
+stateKey vm = StateKey vm.arbitraryAccounts accounts context origin (Set.fromList (connected seed conds))
   where
     accounts = accountsOf vm
     -- Each call gets a fresh timestamp, so keying on it stops states reached
@@ -287,7 +287,7 @@ mergeStates vms = map (merge . snd) $ sortOn fst $ Map.elems $
   Map.fromListWith (\(_, new) (i, old) -> (i, old <> new)) [(sameAs vm, (i, [vm])) | (i, vm) <- zip [0 :: Int ..] vms]
   where
     sameAs vm = (accountsOf vm, vm.block.timestamp, vm.block.number, vm.env.callWorld,
-                 vm.env.callCounts, vm.env.freshAddresses, vm.freshVar)
+                 vm.env.callCounts, vm.env.freshAddresses, vm.freshVar, vm.randomCalls, vm.arbitraryAccounts)
     merge [vm] = vm
     merge group@(vm:_) =
       let conds = map (Set.fromList . (.constraints)) group

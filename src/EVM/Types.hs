@@ -808,6 +808,8 @@ data VM (t :: VMType) = VM
   , srcLookup      :: Maybe SrcLookup
   , labels         :: Map Addr Text
   , osEnv          :: Map String String
+  , randomCalls    :: Int -- ^ Call index shared by symbolic execution and concrete replay
+  , arbitraryAccounts :: Set Addr -- ^ Abstract store names already used on this path
   , freshVar       :: Int
   -- ^ used to generate fresh symbolic variable names for overapproximations
   --   during symbolic execution. See e.g. OpStaticcall
@@ -857,6 +859,8 @@ data RuntimeConfig = RuntimeConfig
   { allowFFI :: Bool
   , baseState :: BaseState
   , recordKeccakPreImgs :: Bool
+  , arbitraryStorage :: Map Addr (Map W256 W256) -- ^ Concrete replay of arbitrary account storage
+  , randomValues :: Map (Expr EWord) W256 -- ^ Concrete replay of randomUint variables
   }
   deriving (Show)
 
