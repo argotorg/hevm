@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e30e984c.js";
+            window.path_to_searchindex_js = "searchindex-c2c9e638.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-db290892.js"></script>
@@ -1834,6 +1834,9 @@ a.k.a <a href="https://book.getfoundry.sh/forge/forge-std">Foundry tests</a> on 
 start with <code>prove_</code>, and <a href="#invariant-tests">invariants</a>. This command supports both Foundry- and
 <a href="https://dapp.tools/">Dapptools-</a>based projects. For a full listing of options,
 see <code>hevm test --help</code>. For common options, see <a href="#common-options">here</a>.</p>
+<p>hevm runs the constructor and <code>setUp()</code> symbolically, including gas reads.
+Each proof starts from every feasible setup path. Counterexample validation
+replays setup and the test with the model’s concrete addresses.</p>
 <h2 id="simple-example-usage"><a class="header" href="#simple-example-usage">Simple example usage</a></h2>
 <p>If you are inside a forge project that has already been built via <code>forge build --ast</code>, you can:</p>
 <pre><code class="language-shell">$ hevm test
