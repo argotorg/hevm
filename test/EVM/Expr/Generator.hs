@@ -802,6 +802,12 @@ genBaseArithCase = oneof
   , withBindings "unsigned modulo" (Mod (Expr.mul arithA arithB) arithC) []
   , withBindings "mulmod" (MulMod arithA arithB arithC) []
   , withBindings "mulmod max modulus" (MulMod arithA arithB (Lit maxBound)) []
+  , do
+      y <- elements [arithB, Lit 100]
+      f <- if y == arithB then pure y else elements [y, arithB]
+      q <- elements [Div arithA y, Sub (Div arithA y) arithC]
+      (a, b) <- elements [(q, f), (f, q)]
+      withBindings "quotient mulmod collapse" (MulMod a b (Lit maxBound)) []
   , withBindings "div-mod identity"
       (Expr.add (Expr.mul (Div arithA arithB) arithB) (Mod arithA arithB)) []
   , withBindings "round-trip conditional"

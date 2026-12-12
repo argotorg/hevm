@@ -39,6 +39,9 @@ data LemmaInst
   | MulDivExact   (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)  -- ^ (x*y)/y == x (own-factor divisor)
   | DivModEuclid  (Expr EWord) (Expr EWord)                            -- ^ (a/b)*b + a%b == a
   | MulModCollapse (Expr EWord) (Expr EWord) (Expr EWord)              -- ^ mulmod(a,b,c) bounds and collapse
+  | DivMulModCollapse (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)]
+  | DivBound      (Expr EWord) (Expr EWord)
+  | ProductBound  (Expr EWord) (Expr EWord)
   | RoundTrip     (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)] -- ^ guarded ((x*A)/B * B)/A <= x
   | ConstMulMono  W256 (Expr EWord) (Expr EWord)                       -- ^ x<=y => c*x<=c*y
   | ConstCancel   (Expr EWord) W256 W256 (Expr EWord)                  -- ^ (c1*x)/c2 == (c1/c2)*x
@@ -66,6 +69,9 @@ lemmaFamily = \case
   MulDivExact{} -> "mulDiv cancellation"
   DivModEuclid{} -> "div-mod identity"
   MulModCollapse{} -> "mulmod collapse"
+  DivMulModCollapse{} -> "quotient mulmod collapse"
+  DivBound{} -> "quotient bound"
+  ProductBound{} -> "product bound"
   RoundTrip{} -> "round-trip bound"
   ConstMulMono{} -> "const-mul monotonicity"
   ConstCancel{} -> "const cancellation"
@@ -108,6 +114,14 @@ collectLemmas ctx =
   <> [ DivModEuclid a b | (a, b) <- ctx.acUDivs, (a', b') <- ctx.acUMods, a == a', b == b' ]
      -- mulmod bounds and collapse, one per mulmod term
   <> [ MulModCollapse a b c | (a, b, c) <- ctx.acMulMods ]
+  <> [ DivBound a b | (a, b) <- ctx.acUDivs ]
+  <> [ ProductBound a b | (a, b) <- ctx.acMuls ]
+  <> nubOrd [ DivMulModCollapse a b x guards
+            | (a, b, Lit m) <- ctx.acMulMods, m == maxBound
+            , (q, f) <- [(a, b), (b, a)]
+            , Just (x, y, subGuards) <- [quotient q]
+            , Just factorGuards <- [factorBound f y]
+            , let guards = subGuards <> factorGuards ]
      -- direct cross-divisor round trips matched on the nested shape
   <> [ RoundTrip outerNum aA x guards | (outerNum, aA, x, guards) <- roundTrips ]
      -- const-mul monotonicity over const-products sharing the same constant
@@ -143,6 +157,16 @@ collectLemmas ctx =
      | (a@(T.Add (Lit r) m), Lit c) <- ctx.acUDivs, Just (c', q) <- [asConstMul m]
      , c == c', r < c ]
   where
+    quotient :: Expr EWord -> Maybe (Expr EWord, Expr EWord, [(Expr EWord, Expr EWord)])
+    quotient = \case
+      T.Div x y -> Just (x, y, [])
+      T.Sub d@(T.Div x y) h -> Just (x, y, [(h, d)])
+      _ -> Nothing
+    -- Limit matches to the divisor itself or a factor bounded by a fixed scale.
+    factorBound :: Expr EWord -> Expr EWord -> Maybe [(Expr EWord, Expr EWord)]
+    factorBound f y | f == y = Just []
+    factorBound f y@Lit{} = Just [(f, y)]
+    factorBound _ _ = Nothing
     telescopes = nubOrd
       [ (a, b, k, c)
       | (sd, Lit c) <- ctx.acUDivs, c /= 0
@@ -263,6 +287,31 @@ emitLemma enc (MulModCollapse a b c) = do
       bnd  = SMTCommand $ "(assert (=>" `sp` nzc `sp` "(bvult" `sp` mm `sp` ce <> ")))"
       zeroMod = SMTCommand $ "(assert (=> (= " <> ce `sp` zero <> ") (= " <> mm `sp` zero <> ")))"
   pure (gen : bnd : zeroMod : big)
+
+-- With h <= x/y and f <= y, (x/y - h)*f <= x, including EVM DIV by zero.
+-- The exact product fits in a word. At the modulus itself its residue is zero.
+emitLemma enc (DivMulModCollapse a b x guards) = do
+  ae <- enc a; be <- enc b; xe <- enc x
+  bounds <- mapM (\(lo, hi) -> do
+    l <- enc lo; h <- enc hi
+    pure $ "(bvule" `sp` l `sp` h <> ")") guards
+  let m = wordAsBV (maxBound :: W256)
+      prod = mulSMT (a, ae) (b, be)
+      residue = "(ite (=" `sp` prod `sp` m <> ")" `sp` zero `sp` prod <> ")"
+      fact = "(and (bvule" `sp` prod `sp` xe <> ") (=" `sp` mulModSMT ae be m `sp` residue <> "))"
+  pure [SMTCommand $ "(assert" `sp` foldr (\g p -> "(=>" `sp` g `sp` p <> ")") fact bounds <> ")"]
+
+-- EVM DIV returns zero for a zero divisor.
+emitLemma enc (DivBound a b) = do
+  ae <- enc a; be <- enc b
+  pure [SMTCommand $ "(assert (bvule" `sp` udivSMT ae be `sp` ae <> "))"]
+
+-- Two uint128 operands attain their greatest product when both are maximal.
+emitLemma enc (ProductBound a b) = do
+  ae <- enc a; be <- enc b
+  let maxSquare = wordAsBV (((2 :: W256) ^ (128 :: Int) - 1) ^ (2 :: Int))
+  pure [SMTCommand $ "(assert (=>" `sp` mulNoOverflow ae be `sp` "(bvule"
+        `sp` mulSMT (a, ae) (b, be) `sp` maxSquare <> ")))"]
 
 -- floor(x*A/B)*B <= x*A, so dividing back by A cannot increase x.
 emitLemma enc (RoundTrip outerNum aA x guards) = do
