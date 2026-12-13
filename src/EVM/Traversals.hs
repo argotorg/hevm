@@ -7,14 +7,17 @@ module EVM.Traversals where
 import Prelude hiding (LT, GT)
 
 import Control.Monad (void, when)
+import Control.Monad.State.Strict (StateT, evalStateT, gets, lift, modify')
+import Data.IntMap.Strict qualified as IM
 import Data.IORef (newIORef, modifyIORef', readIORef)
 import System.IO.Unsafe (unsafePerformIO)
 import Control.Monad.Identity (Identity(Identity), runIdentity)
 import Data.Functor.Const (Const(..))
+import Unsafe.Coerce (unsafeCoerce)
 import GHC.StaticPtr (StaticPtr, deRefStaticPtr)
 
 import EVM.Types
-import EVM.HashCons (Rewrite, runRewrite, memoFixTraverse, memoMapExpr, hashConsEnabled, newSeen, firstVisit)
+import EVM.HashCons (AnyExpr(..), hashConsExpr, nodeId, Rewrite, runRewrite, memoFixTraverse, memoMapExpr, hashConsEnabled, newSeen, firstVisit)
 import EVM.Traversals.Children
 
 foldProp :: forall b . Monoid b => (forall a . Expr a -> b) -> b -> Prop -> b
@@ -150,6 +153,30 @@ mapPropM_ f expr = void ret
 
 mapPropM :: Monad m => (forall a . Expr a -> m (Expr a)) -> Prop -> m Prop
 mapPropM f = mapPropChildrenM (mapExprM f)
+
+-- | Bottom-up rewrite with one memo for the entire query. Effects of the
+-- rewrite run once per canonical input node, even across propositions.
+mapPropsSharedM :: forall m. Monad m => (forall a. Expr a -> m (Expr a)) -> [Prop] -> m [Prop]
+mapPropsSharedM f ps = evalStateT (traverse (mapPropChildrenM go) ps) IM.empty
+  where
+    go :: Expr a -> StateT (IM.IntMap AnyExpr) m (Expr a)
+    go e = case nodeId e of
+      Nothing -> rebuild e
+      Just i -> gets (IM.lookup i) >>= \case
+        -- A canonical id identifies a single expression, including its type.
+        Just (AnyExpr r) -> pure (unsafeCoerce r)
+        Nothing -> do
+          r <- rebuild e
+          modify' (IM.insert i (AnyExpr r))
+          pure r
+    rebuild :: Expr a -> StateT (IM.IntMap AnyExpr) m (Expr a)
+    rebuild e = do
+      new <- mapChildrenM go e
+      case e of
+        C {} -> pure new  -- as in mapExprM, only rewrite a contract's fields
+        _ -> do
+          r <- lift (f new)
+          pure $! hashConsExpr r
 
 mapEContractM :: Monad m => (forall a . Expr a -> m (Expr a)) -> Expr EContract -> m (Expr EContract)
 mapEContractM _ g@(GVar _) = pure g

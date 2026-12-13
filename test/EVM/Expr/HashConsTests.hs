@@ -113,6 +113,20 @@ tests = withResource (newMVar ()) (const (pure ())) $ \getLock ->
           interior = concatMap (foldExpr (\e -> [ show e | not (isLeaf e) ]) []) t.words
       fails <- retrying 5
       pure $ cover 80 (Set.size (Set.fromList interior) < length interior) "an interior subterm recurs" $ noFailures fails
+  , testCase "decompose-storage-keeps-sharing" $ withHC True $ do
+      -- A tree walk visits the load 2^60 times. Decomposition changes that
+      -- load to slot zero of the array's logical store in both propositions.
+      let chain :: Int -> Expr EWord -> IO (Expr EWord)
+          chain 0 e = pure e
+          chain n e = hashConsExprIO (Add e (Mul e (Lit 3))) >>= chain (n - 1)
+          store = AbstractStore (SymAddr "a")
+      input <- hashConsExprIO (SLoad (Expr.ArraySlotZero (word256Bytes 7)) (store Nothing)) >>= chain 60
+      expected <- hashConsExprIO (SLoad (Lit 0) (store (Just 7))) >>= chain 60
+      result <- timeout 10_000_000 $ evaluate $
+        case Expr.decomposeStorageProps [PEq input (Lit 0), PGT input (Lit 1)] of
+          Just [PEq a (Lit 0), PGT b (Lit 1)] -> same a expected && same b expected
+          _ -> False
+      assertEqual "both propositions must share the rewritten root" (Just True) result
   , testProperty "simplify-closed-agrees" $ \(t :: SharedTerms, c :: Closing, hc :: Bool, picks :: [(Int, Int, Small Int)]) -> ioProperty $
       withHC hc $ do
         let eval :: Expr a -> Expr a
