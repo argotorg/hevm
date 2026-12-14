@@ -4342,12 +4342,14 @@ instance VMOps Concrete where
               else 0
         c_xfer = if xValue /= 0  then g_callvalue else 0
         c_extra = call_base_gas + c_xfer + c_new
-        c_gascap =  if availableGas >= c_extra
-                    then capCallGas (availableGas - c_extra) xGas
-                    else xGas
-        c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
-    let (cost, gas') = (c_gascap + c_extra, c_callgas)
-    continue cost gas'
+    -- The caller must afford the full fee before a failed balance or depth
+    -- check can return the stipend without ever entering a child frame.
+    if availableGas < c_extra
+      then vmError (OutOfGas availableGas c_extra)
+      else do
+        let c_gascap = capCallGas (availableGas - c_extra) xGas
+            c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
+        continue (c_gascap + c_extra) c_callgas
 
   reclaimRemainingGasAllowance oldVm =
     modifying' (#state % #gas) (+ oldVm.state.gas)
