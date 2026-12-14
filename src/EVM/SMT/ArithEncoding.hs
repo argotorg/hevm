@@ -22,7 +22,7 @@ import Data.Text.Lazy.Builder (Builder, fromString)
 import EVM.SMT.AbstractBase
 import Data.Containers.ListUtils (nubOrd)
 
-import EVM.SMT.AbstractLemmas (collectLemmas, emitLemma, lemmaFamily, lemmaDivs)
+import EVM.SMT.AbstractLemmas (Clause(..), collectLemmas, emitLemma, lemmaFamily, lemmaDivs, clauseLabel, premiseProp, renderClause)
 import EVM.SMT.SMTLIB (sp, zero, wordAsBV)
 import EVM.SMT.Types
 import EVM.Types (Prop, EType(EWord), Err, W256, Expr, Expr(Lit), Expr(SHL))
@@ -31,14 +31,17 @@ import EVM.Types qualified as T
 -- | Lemmas for the initial abstract-multiplication phase. We add only the sound
 -- algebraic facts catalogued in
 -- "EVM.SMT.AbstractLemmas". 'saturate' closes the term set the lemmas range
--- over; 'collectLemmas' picks the instances; 'emitLemma' renders each to SMT.
--- Also returns the family of every instance, for reporting.
-mulEncoding :: Enc -> [Prop] -> Err ([String], [SMTEntry])
+-- over; 'collectLemmas' picks the instances; 'emitLemma' gives each its clauses.
+-- Also returns the family of every instance and the premises of every clause,
+-- for reporting.
+mulEncoding :: Enc -> [Prop] -> Err ([String], [(String, [Prop])], [SMTEntry])
 mulEncoding enc props = do
   let insts = collectLemmas (saturate props)
-  lemmas <- concat <$> mapM (emitLemma enc) insts
-  pure (fmap lemmaFamily insts, if null lemmas then []
-         else SMTComment "multiplication abstraction lemmas" : lemmas)
+  clauses <- concat <$> mapM (\i -> fmap (\c -> (i, c)) <$> emitLemma enc i) insts
+  lemmas <- mapM (renderClause enc . snd) clauses
+  pure ( fmap lemmaFamily insts
+       , [ (clauseLabel i c, fmap premiseProp c.premises) | (i, c) <- clauses ]
+       , if null lemmas then [] else SMTComment "multiplication abstraction lemmas" : lemmas )
 
 -- | The variables an op introduces, named from its index. 'mkCongruenceLinks'
 -- refers to the same ones, so both derive them here rather than agreeing by

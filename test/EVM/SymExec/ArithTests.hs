@@ -190,6 +190,33 @@ tests =
         forM_ [x, Lit 7] $ \factor -> do
           res <- abstractPhase (PNeg (PEq (MulMod factor y (Lit maxBound)) (Mul factor y)) : bounds)
           assertEqual "Must use the goal's product encoding" (Qed, PhaseAbstract) res
+    , testCase "quotient product collapses before refinement" $ do
+        let x = Var "x"; y = Var "y"; h = Var "h"; f = Var "f"
+            m = Lit maxBound
+            check q factor guards = do
+              let prod = Mul factor q
+                  residue = ITE (Eq prod m) (Lit 0) prod
+              res <- abstractPhase (PNeg (PAnd (PLEq prod x) (PEq (MulMod q factor m) residue)) : guards)
+              assertEqual "bounded product in either order" (Qed, PhaseAbstract) res
+        check (Div x y) y []
+        let q = Div x (Lit 3)
+        check (Sub q h) f [PLEq h q, PLEq f (Lit 3)]
+    , testCase "quotient product guards preserve concrete witnesses" $ do
+        let x = Var "x"; f = Var "f"; h = Var "h"; m = Lit maxBound
+            q = Sub (Div x (Lit 3)) h
+        forM_ [(6, 4, 0, 8), (6, 2, 3, 0), (maxBound, 3, 0, 0)] $ \(v, factor, delta, residue) -> do
+          (res, _) <- abstractPhase [PEq x (Lit v), PEq f (Lit factor), PEq h (Lit delta),
+                                     PEq (MulMod f q m) (Lit residue)]
+          assertBool "exact witness survives abstraction" (isCex res)
+    , testCase "product and quotient upper bounds before refinement" $ do
+        let x = Var "x"; y = Var "y"; z = Var "z"
+            limit = 2 ^ (128 :: Int) - 1
+        res <- abstractPhase [PLEq x (Lit limit), PLEq y (Lit limit),
+                              PGT (Div (Mul x y) z) (Lit (limit * limit))]
+        assertEqual "division including by zero preserves the bound" (Qed, PhaseAbstract) res
+        (outside, _) <- abstractPhase [PEq x (Lit maxBound), PEq y (Lit 1),
+                                       PGT (Mul x y) (Lit (limit * limit))]
+        assertBool "the bound needs both operands to fit in uint128" (isCex outside)
     , testCase "zero-modulus" $ do
         res <- abstractPhase
           [ PNeg (PEq (MulMod (Var "x") (Var "y") (Var "c")) (Lit 0))
