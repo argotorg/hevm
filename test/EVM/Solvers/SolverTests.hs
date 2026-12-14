@@ -39,7 +39,10 @@ import Data.String.Here
 import Data.Text (Text)
 import Data.Text qualified as T
 import Test.Tasty
-import Test.Tasty.QuickCheck hiding (Failure, Success)
+import Test.Tasty.QuickCheck
+  ( NonNegative(..), Property, QuickCheckTests(..), choose, conjoin, counterexample
+  , forAll, ioProperty, property, tabulate, testProperty, (===)
+  )
 import Test.Tasty.HUnit
 
 import EVM.ABI
