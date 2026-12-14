@@ -40,7 +40,7 @@ import EVM.Invariant.Driver qualified as Driver
 import EVM.Progress
 import EVM.Solvers (withSolvers, defMemLimit, Solver(..))
 import EVM.SymExec (VeriOpts(..), abstractVM, defaultVeriOpts)
-import EVM.Types (Expr(AbstractBuf, ConcreteBuf, LitAddr), FrameState(..), Prop(PBool), VM(..), internalError)
+import EVM.Types (Expr(AbstractBuf, ConcreteBuf, LitAddr), CallEnvironment(..), FrameState(..), Prop(PBool), VM(..), internalError)
 
 tests :: TestTree
 tests = after AllFinish "!/progress-global/" $ dependentTestGroup "progress-global" AllFinish
@@ -156,7 +156,7 @@ tests = after AllFinish "!/progress-global/" $ dependentTestGroup "progress-glob
           -- STOP accepts any call: a tiny fixture for progress, with no Solidity compiler.
           vm <- liftIO $ stToIO $ abstractVM (ConcreteBuf "", []) "\x00" Nothing False
           observations <- liftIO $ newIORef []
-          let target = Invariant.Target vm.state.contract "Progress" (Sig "advance" [])
+          let target = Invariant.Target vm.state.callEnv.contract "Progress" (Sig "advance" [])
               calls = (Invariant.defaultCallConfig maxBound) { Invariant.maxTimeDelay = Just 0, Invariant.maxBlockDelay = Just 0 }
               options = Driver.ExplorationConfig [target] (Invariant.OneOf [0x10000]) calls (\_ _ -> PBool True) False
               check = Driver.Check (target { Invariant.sig = Sig "invariant_ok" [] }) (LitAddr 0x10000)

@@ -671,14 +671,14 @@ abiCall params args =
 makeTxCall :: VMOps t => TestVMParams -> (Expr Buf, [Prop]) -> EVM t ()
 makeTxCall params (cd, cdProps) = do
   resetState
-  assign #iterations mempty
-  assign #pathsVisited mempty
-  assign #exploreDepth 0
+  assign (#exploration % #iterations) mempty
+  assign (#exploration % #pathsVisited) mempty
+  assign (#exploration % #exploreDepth) 0
   assign (#tx % #isCreate) False
   execState (loadContract params.address) <$> get >>= put
-  assign (#state % #calldata) cd
+  assign (#state % #callEnv % #calldata) cd
   #constraints %= (<> cdProps)
-  assign (#state % #caller) params.caller
+  assign (#state % #callEnv % #caller) params.caller
   assign (#state % #gas) (toGas params.gasCall)
   origin <- fromMaybe (initialContract (RuntimeCode (ConcreteRuntimeCode ""))) <$> use (#env % #contracts % at params.origin)
   let insufficientBal = maybe False (\b -> b < params.gasprice * (into params.gasCall)) (maybeLitWordSimp origin.balance)
@@ -834,7 +834,7 @@ invariantContext opts vm testContract sourceCache = runExceptT $ do
   exploration <- Invariant.newExploration
     (Invariant.ExplorationConfig (fromRight [] targets) senders
       (defaultCallConfig opts.testParams.gasCall) (testPostcondition opts.checkFailBit False) True)
-    (vm & set #exploreDepth 0 & set #srcLookup (Just $ makeSrcLookup opts.dapp sourceCache))
+    (vm & set (#exploration % #exploreDepth) 0 & set #srcLookup (Just $ makeSrcLookup opts.dapp sourceCache))
   pure InvariantContext { setupVm = vm, testContract, targets, unresolvedTargets, skipped, exploration }
   where
     getter sig ty
