@@ -44,34 +44,46 @@ findKeccakPropsExprs ps bufs stores = (execState action (KeccakStore mempty)).ke
 uniquePairs :: [a] -> [(a,a)]
 uniquePairs xs = [(x,y) | (x:ys) <- Data.List.tails xs, y <- ys]
 
-injProp :: Map.Map Int (Expr Buf) -> (Expr EWord, Expr EWord) -> Prop
-injProp env (k1@(Keccak b1), k2@(Keccak b2)) = PImpl (PEq k1 k2) (sameInput env b1 b2)
-injProp _ _ = internalError "expected keccak expression"
+-- | A keccak with its input and the input's length, computed once per keccak, not per pair
+data KeccakInput = KeccakInput { hash :: Expr EWord, input :: Expr Buf, len :: Expr EWord }
+
+keccakInput :: Map.Map Int (Expr Buf) -> Expr EWord -> KeccakInput
+keccakInput env k@(Keccak b) = KeccakInput k b (bufLength (resolveSpine b))
+  where
+    -- the buffers are often variables, whose definitions have concrete lengths. Only the
+    -- write chain down to the base buffer decides the length, so the values written, which
+    -- can nest every earlier keccak, are left alone
+    resolveSpine :: Expr Buf -> Expr Buf
+    resolveSpine = \case
+      GVar (BufVar n) | Just def <- Map.lookup n env -> resolveSpine def
+      WriteWord i v buf -> WriteWord i v (resolveSpine buf)
+      WriteByte i v buf -> WriteByte i v (resolveSpine buf)
+      CopySlice so d sz src dst -> CopySlice so d sz src (resolveSpine dst)
+      e -> e
+keccakInput _ _ = internalError "expected keccak expression"
+
+injProp :: (KeccakInput, KeccakInput) -> Prop
+injProp (k1, k2) = PImpl (PEq k1.hash k2.hash) (sameInput k1 k2)
 
 -- | The solver's arrays may differ past the hashed length, where keccak doesn't
 -- look, so with a concrete length compare only the bytes it hashes, and assert
 -- congruence: comparing whole arrays gives two hashes for one input.
-sameInput :: Map.Map Int (Expr Buf) -> Expr Buf -> Expr Buf -> Prop
-sameInput env a b = case (resolvedLength a, resolvedLength b) of
+sameInput :: KeccakInput -> KeccakInput -> Prop
+sameInput k1 k2 = case (k1.len, k2.len) of
   (Lit la, Lit lb) | la /= lb -> PBool False
   (Lit n, lb) | n <= maxComparedLen -> lb .== Lit n .&& bytesEq n
   (la, Lit n) | n <= maxComparedLen -> la .== Lit n .&& bytesEq n
   (la, lb) -> (a .== b) .&& (la .== lb)
   where
+    a = k1.input
+    b = k2.input
     bytesEq 0 = PBool True
     bytesEq n = foldr1 (.&&) [chunk n i a .== chunk n i b | i <- [0, 32 .. n - 1]]
     chunk n o = readBytes (unsafeInto (Prelude.min 32 (n - o))) (Lit o)
     maxComparedLen = 1024
-    -- the buffers are often variables, whose definitions have concrete lengths
-    resolvedLength = bufLength . resolve
-    resolve :: Expr Buf -> Expr Buf
-    resolve = mapExpr (\case
-      GVar (BufVar n) | Just def <- Map.lookup n env -> resolve def
-      e -> e)
 
-congruenceProp :: Map.Map Int (Expr Buf) -> (Expr EWord, Expr EWord) -> Prop
-congruenceProp env (k1@(Keccak b1), k2@(Keccak b2)) = PImpl (sameInput env b1 b2) (PEq k1 k2)
-congruenceProp _ _ = internalError "expected keccak expression"
+congruenceProp :: (KeccakInput, KeccakInput) -> Prop
+congruenceProp (k1, k2) = PImpl (sameInput k1 k2) (PEq k1.hash k2.hash)
 
 
 -- Takes a list of props, find all keccak occurrences and generates two kinds of assumptions:
@@ -88,9 +100,11 @@ keccakAssumptions env keccaks = injectivity <> congruence <> minValue <> minDiff
     (concrete, symbolic) = partition isConcrete (map concretizeKeccakParam keccaks)
     isConcrete (Keccak (ConcreteBuf _)) = True
     isConcrete _ = False
-    keccakPairs = uniquePairs symbolic <> [(s, c) | s <- symbolic, c <- concrete]
-    injectivity = map (injProp env) keccakPairs
-    congruence = map (congruenceProp env) keccakPairs
+    symInputs = map (keccakInput env) symbolic
+    concInputs = map (keccakInput env) concrete
+    keccakPairs = uniquePairs symInputs <> [(s, c) | s <- symInputs, c <- concInputs]
+    injectivity = map injProp keccakPairs
+    congruence = map congruenceProp keccakPairs
     minValue = map minProp symbolic
       where
         minProp :: Expr EWord -> Prop
@@ -98,12 +112,11 @@ keccakAssumptions env keccaks = injectivity <> congruence <> minValue <> minDiff
         minProp _ = internalError "expected keccak expression"
     minDiffOfPairs = map minDistance keccakPairs
      where
-      minDistance :: (Expr EWord, Expr EWord) -> Prop
-      minDistance (ka@(Keccak a), kb@(Keccak b)) = PImpl (PNeg (sameInput env a b)) (PAnd req1 req2)
+      minDistance :: (KeccakInput, KeccakInput) -> Prop
+      minDistance (ka, kb) = PImpl (PNeg (sameInput ka kb)) (PAnd req1 req2)
         where
-          req1 = (PGEq (Sub ka kb) (Lit fieldOffsetWindow))
-          req2 = (PGEq (Sub kb ka) (Lit fieldOffsetWindow))
-      minDistance _ = internalError "expected Keccak expression"
+          req1 = (PGEq (Sub ka.hash kb.hash) (Lit fieldOffsetWindow))
+          req2 = (PGEq (Sub kb.hash ka.hash) (Lit fieldOffsetWindow))
 
 concretizeKeccakParam :: Expr EWord -> Expr EWord
 concretizeKeccakParam (Keccak buf) = Keccak (concKeccakSimpExpr buf)
