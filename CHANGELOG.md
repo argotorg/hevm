@@ -283,6 +283,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of simplifying an ITE of them.
 
 ## Fixed
+- Exploration no longer hangs on path conditions with deeply shared terms, e.g. keccaks of memory
+  holding earlier keccaks built with `MSTORE8`: `JoinBytes` terms are now hash-consed, hash-consing
+  builds a shared non-canonical subterm once, and the path-condition simplifiers compare hash-consed
+  terms between rounds.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

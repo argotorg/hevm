@@ -151,6 +151,10 @@ mapPropM_ f expr = void ret
 mapPropM :: Monad m => (forall a . Expr a -> m (Expr a)) -> Prop -> m Prop
 mapPropM f = mapPropChildrenM (mapExprM f)
 
+-- | 'mapProp' with 'mapExprShared', so terms that share subterms stay DAGs
+mapPropShared :: StaticPtr Rewrite -> Prop -> Prop
+mapPropShared pass = runIdentity . mapPropChildrenM (Identity . mapExprShared pass)
+
 mapEContractM :: Monad m => (forall a . Expr a -> m (Expr a)) -> Expr EContract -> m (Expr EContract)
 mapEContractM _ g@(GVar _) = pure g
 mapEContractM f c = mapChildrenM (mapExprM f) c
