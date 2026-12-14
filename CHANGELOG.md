@@ -299,8 +299,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holding earlier keccaks built with `MSTORE8`: `JoinBytes` terms are now hash-consed, hash-consing
   builds a shared non-canonical subterm once, and the path-condition simplifiers compare hash-consed
   terms between rounds.
-- Rewriting and simplifying terms that are not hash-consed, e.g. the end states of `hevm equivalence`,
-  visits each shared subterm once instead of once per path to it.
+- Rewriting, folding, simplifying and storage decomposition of terms that are not hash-consed, e.g.
+  the end states of `hevm equivalence`, visit each shared subterm once instead of once per path to it.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

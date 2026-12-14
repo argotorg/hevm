@@ -1583,7 +1583,7 @@ decomposeStorage = go
 -- | Decomposes the storage of all the props, or of none of them
 decomposeStorageProps :: [Prop] -> Maybe [Prop]
 decomposeStorageProps props
-  | all safeToDecomposeProp props && noSlotClash = mapPropsSharedM decomposeStorage props
+  | all safeToDecomposeProp props && noSlotClash = mapPropsSharedM decomposeStorage (map hashConsProp props)
   | otherwise = Nothing
   where
     -- A logical store is named by its slot alone, so an array and a mapping on the same slot

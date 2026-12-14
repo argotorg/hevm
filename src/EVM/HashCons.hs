@@ -419,15 +419,19 @@ memoMapExpr f root = unsafePerformIO $ do
 {-# NOINLINE memoMapExpr #-}
 
 -- | The canonical nodes a traversal has visited
-newtype Seen = Seen (IORef IS.IntSet)
+data Seen = Seen (IORef IS.IntSet) (SNMemo ())
 
 newSeen :: IO Seen
-newSeen = Seen <$> newIORef IS.empty
+newSeen = Seen <$> newIORef IS.empty <*> newSNMemo
 
--- | Whether this is the first visit of the node; always for a node that is not canonical
+-- | Whether this is the first visit of the node
 firstVisit :: Seen -> Expr a -> IO Bool
-firstVisit (Seen ref) e = lookupSN e >>= \case
-  Nothing -> pure True
-  Just i -> do
-    s <- readIORef ref
-    if IS.member i s then pure False else writeIORef ref (IS.insert i s) >> pure True
+firstVisit (Seen ref other) e = do
+  sn <- stableName e
+  lookupSNOf sn >>= \case
+    Nothing -> snMemoLookup other sn >>= \case
+      Just () -> pure False
+      Nothing -> snMemoInsert other sn () >> pure True
+    Just i -> do
+      s <- readIORef ref
+      if IS.member i s then pure False else writeIORef ref (IS.insert i s) >> pure True
