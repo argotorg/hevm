@@ -106,6 +106,27 @@ tests = testGroup "Concrete execution tests"
             other -> assertFailure ("expected StackUnderrun with zero gas, got " <> show other)
       | depth <- [1..16]
       ]
+  , test "value calls must afford the full fee before returning the stipend" $ do
+      let run op requested available = do
+            vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+              { contract = runtimeContract [op, OpStop]
+              , otherContracts = [(LitAddr 0xbeef, runtimeContract [OpStop])]
+              , gas = available, gaslimit = available }
+            let args = [requested, 0xbeef, 1, 0, 0, 0, 0]
+                caller = set (#state % #stack) args vm
+            EVM.Stepper.interpret Fetch.noRpcConcreteFetcher caller EVM.Stepper.runFully
+      -- A cold value call costs 2,600 + 9,000 up front, even if the
+      -- caller's empty balance prevents the callee from running.
+      forM_ [OpCall, OpCallcode] $ \op -> forM_ [0, maxBound] $ \requested -> do
+        short <- run op requested 11_599
+        case short.result of
+          Just (VMFailure (OutOfGas _ _)) -> pure ()
+          other -> liftIO $ assertFailure $ "expected out of gas, got " <> show other
+        assertEqualM "burned on exceptional halt" 11_599 short.burned
+        exact <- run op requested 11_600
+        assertEqualM "insufficient balance" [0] exact.state.stack
+        assertEqualM "unused stipend" 2_300 exact.state.gas
+        assertEqualM "net call cost" 9_300 exact.burned
   , test "expectRevert keeps the gas charge for an exceptional DELEGATECALL" $ do
       vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
         { contract = runtimeContract [OpDelegatecall, OpStop]

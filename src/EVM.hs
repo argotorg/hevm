@@ -4392,7 +4392,8 @@ instance VMOps Concrete where
               else 0
         c_xfer = if xValue /= 0  then g_callvalue else 0
         c_extra = call_base_gas + c_xfer + c_new
-    -- The caller must afford the full upfront cost before the callee gets its stipend.
+    -- The caller must afford the full fee before a failed balance or depth
+    -- check can return the stipend without ever entering a child frame.
     if availableGas < c_extra
       then vmError (OutOfGas availableGas c_extra)
       else do
