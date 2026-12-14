@@ -152,5 +152,6 @@ checkNoSideEffects vm0 vmAfter =
                              && vm0.state.lastGasReading == vmAfter.state.lastGasReading
   in memoryUnchanged && memorySizeUnchanged && returndataUnchanged
      && storageUnchanged && logsUnchanged && constraintsUnchanged
+     && vm0.cheats.randomCalls == vmAfter.cheats.randomCalls && vm0.cheats.arbitraryAccounts == vmAfter.cheats.arbitraryAccounts
      && keccakUnchanged && freshVarUnchanged
      && framesUnchanged && subStateUnchanged && envCountersUnchanged

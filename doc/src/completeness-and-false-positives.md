@@ -59,3 +59,8 @@ Secondly, false positives can happen, because hevm approximates the Keccak
 that hevm does not precisely model the Keccak function, but instead treats it
 as a black box. This can lead to Keccak hash pairs that are not possible in the
 real world.
+
+Since `randomUint` values are arbitrary rather than random, hevm can report
+counterexamples that random sampling would practically never hit, for example
+two `randomUint()` salts being equal. If your test depends on two `randomUint`
+values `a` and `b` being different, add an explicit `vm.assume(a != b)`.
