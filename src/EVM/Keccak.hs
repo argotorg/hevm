@@ -4,7 +4,6 @@
 -}
 module EVM.Keccak (keccakAssumptions, concreteKeccaks, concreteKeccakValues, findKeccakPropsExprs) where
 
-import Control.Monad.State
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -17,28 +16,15 @@ import EVM.Expr
 import EVM.Keccak.Preimages
 
 
-newtype KeccakStore = KeccakStore
-  { keccakExprs :: Set (Expr EWord) }
-  deriving (Show)
-
-keccakFinder :: forall a. Expr a -> State KeccakStore ()
-keccakFinder = \case
-  e@(Keccak _) -> modify (\s -> s{keccakExprs=Set.insert e s.keccakExprs})
-  _ -> pure ()
-
-findKeccakExpr :: forall a. Expr a -> State KeccakStore ()
-findKeccakExpr e = mapExprM_ keccakFinder e
-
-findKeccakProp :: Prop -> State KeccakStore ()
-findKeccakProp p = mapPropM_ keccakFinder p
-
 findKeccakPropsExprs :: [Prop] -> [Expr Buf] -> [Expr Storage] -> Set (Expr EWord)
-findKeccakPropsExprs ps bufs stores = (execState action (KeccakStore mempty)).keccakExprs
+findKeccakPropsExprs ps bufs stores = Set.fromList $
+  concatMap (foldPropOnce keccaks []) ps
+  <> concatMap (foldExprOnce keccaks []) bufs
+  <> concatMap (foldExprOnce keccaks []) stores
   where
-    action = do
-      mapM_ findKeccakProp ps
-      mapM_ findKeccakExpr bufs
-      mapM_ findKeccakExpr stores
+    keccaks :: Expr a -> [Expr EWord]
+    keccaks e@(Keccak _) = [e]
+    keccaks _ = []
 
 
 uniquePairs :: [a] -> [(a,a)]
