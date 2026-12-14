@@ -6,6 +6,7 @@ module EVM.ConcreteExecution.ConcreteExecutionTests (tests) where
 import Control.Monad (forM_)
 import Control.Monad.ST (stToIO)
 import Control.Monad.State.Strict (execStateT, liftIO)
+import Data.Bits (bit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Functor ((<&>))
@@ -19,6 +20,7 @@ import Witch (into)
 
 import EVM.ABI
 import EVM.Assembler (assemble)
+import EVM.Concrete qualified as Concrete
 import EVM.ConsoleLog (formatConsoleLog)
 import EVM.Effects qualified as Effects
 import EVM.Exec (vmForEthrunCreation)
@@ -78,6 +80,28 @@ tests = testGroup "Concrete execution tests"
           replacement = AbiBytes 32 (BS.pack [32..63])
       res <- executeSingleCall unalignedMemoryExample "C" "overwrite" [original, replacement]
       expectValue (AbiTuple (V.fromList [replacement, original])) res
+  , testCase "byte-index-counts-from-the-most-significant-byte" $ do
+      let input = word (BS.pack [1..32])
+          bytesAt = map (`Concrete.byteAt` input)
+      assertEqual "all four limbs" [1..32] (bytesAt [0..31])
+      assertEqual "out-of-range indexes" (replicate 5 0)
+        (bytesAt [32, bit 64, bit 128, bit 192, maxBound])
+  , testGroup "SWAP"
+      [ testCase ("SWAP" <> show depth) $ do
+          vm :: VM Concrete <- stToIO $ vmForEthrunCreation (BS.singleton (0x8f + depth))
+          let step gas operands = stToIO $ execStateT (EVM.exec1 Effects.defaultConfig)
+                vm { state = vm.state { gas = gas, stack = operands } }
+              stack = [0..16]
+              target = into depth
+              expected = [target] <> [1..target - 1] <> [0] <> [target + 1..16]
+          swapped <- step vm.state.gas stack
+          assertEqual "complete stack after swap" expected swapped.state.stack
+          short <- step 0 (take (into depth) stack)
+          case short.result of
+            Just (VMFailure StackUnderrun) -> pure ()
+            other -> assertFailure ("expected StackUnderrun with zero gas, got " <> show other)
+      | depth <- [1..16]
+      ]
   , testCase "cheat-assume-satisfied" $ expectValue (AbiUInt 8 42) =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 42]
   , testCase "cheat-assume-failing" $ expectError AssumeCheatFailed =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 5]
   , testCase "console-log-does-not-revert" $ do

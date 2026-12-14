@@ -1,5 +1,6 @@
 module EVM.Encoding.EncodingTests (tests) where
 
+import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSLazy
@@ -126,6 +127,7 @@ tests =
     , testProperty "word256" $ \a ->
         word256 a == slow_word256 a
     ]
+  , addressLimbBoundaries
   , testGroup "RLP encodings"
     [ testProperty "decode-is-a-retraction-bytes" $ \(Bytes bs) ->
       rlpdecode (rlpencode (BS bs)) == Just (BS bs)
@@ -137,6 +139,17 @@ tests =
        rlpdecode (rlpencode r) == Just r
     ]
   ]
+
+addressLimbBoundaries :: TestTree
+addressLimbBoundaries = test "address-limb-boundaries" $ do
+  let boundaries = 0 : [2 ^ bits | bits <- [64, 128, 160 :: Int]]
+      inputs = [b + d | b <- boundaries, d <- [-1, 0, 1]]
+  forM_ inputs $ \x -> do
+    let a@(Addr wordA) = fromInteger x
+    assertEqualM ("fromInteger " <> show x) (Addr (fromInteger x)) a
+    forM_ inputs $ \y -> do
+      let b@(Addr wordB) = fromInteger y
+      assertEqualM (show x <> " <= " <> show y) (wordA <= wordB) (a <= b)
 
 -- includes shaving off 4 byte function sig
 decodeAbiValues :: [AbiType] -> ByteString -> [AbiValue]

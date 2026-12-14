@@ -311,12 +311,12 @@ setupTx origin coinbase gasPrice gasLimit prestate =
 initTx :: VM t -> VM t
 initTx vm =
   let
-    toAddr   = vm.state.contract
+    toAddr   = vm.state.callEnv.contract
     origin   = vm.tx.origin
     gasPrice = vm.tx.gasprice
     gasLimit = vm.tx.gaslimit
     coinbase = vm.block.coinbase
-    value    = vm.state.callvalue
+    value    = vm.state.callEnv.callvalue
     toContract = initialContract vm.state.code
     preState = setupTx origin coinbase gasPrice gasLimit vm.env.contracts
     oldBalance = view (accountAt toAddr % #balance) preState

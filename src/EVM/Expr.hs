@@ -159,7 +159,7 @@ import Data.Bits hiding (And, Xor, xor)
 import Data.Bits qualified (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.DoubleWord (Word160(..), Int256, Word256(Word256), Word128(Word128))
+import Data.DoubleWord (Word160(..), signedWord, unsignedWord, Int256, Word256(Word256), Word128(Word128))
 import Data.List (sort, sortOn, find, (\\))
 import Data.Map qualified as LMap
 import Data.Map.Strict qualified as Map
@@ -260,12 +260,15 @@ mul = commutativeWord Mul (*)
 div :: StackWord w => w -> w -> w
 div = binaryWord Div (\x y -> if y == 0 then 0 else Prelude.div x y)
 
+signed256 :: W256 -> Int256
+signed256 (W256 w) = signedWord w
+
 sdiv :: StackWord w => w -> w -> w
 sdiv = binaryWord SDiv (\x y ->
   let sx, sy :: Int256
-      sx = fromIntegral x
-      sy = fromIntegral y
-  in if y == 0 then 0 else fromIntegral (sx `quot` sy))
+      sx = signed256 x
+      sy = signed256 y
+  in if y == 0 then 0 else W256 (unsignedWord (sx `quot` sy)))
 
 mod :: StackWord w => w -> w -> w
 mod = binaryWord Mod (\x y -> if y == 0 then 0 else x `Prelude.mod` y)
@@ -273,11 +276,11 @@ mod = binaryWord Mod (\x y -> if y == 0 then 0 else x `Prelude.mod` y)
 smod :: StackWord w => w -> w -> w
 smod = binaryWord SMod (\x y ->
   let sx, sy :: Int256
-      sx = fromIntegral x
-      sy = fromIntegral y
+      sx = signed256 x
+      sy = signed256 y
   in if y == 0
      then 0
-     else fromIntegral (sx `rem` sy))
+     else W256 (unsignedWord (sx `rem` sy)))
 
 addmod :: StackWord w => w -> w -> w -> w
 addmod = ternaryWord AddMod (\x y z ->
@@ -292,10 +295,14 @@ mulmod = ternaryWord MulMod (\x y z ->
 exp :: StackWord w => w -> w -> w
 exp = binaryWord Exp (^)
 
+-- The caller has bounded the index to the width of an EVM word.
+boundedWordInt :: W256 -> Int
+boundedWordInt (W256 (Word256 _ (Word128 _ low))) = fromIntegral low
+
 sex :: StackWord w => w -> w -> w
 sex = binaryWord SEx (\bytes x ->
   if bytes >= 32 then x
-  else let n = unsafeInto bytes * 8 + 7 in
+  else let n = boundedWordInt bytes * 8 + 7 in
     if testBit x n
     then x .|. complement (bit n - 1)
     else x .&. (bit n - 1))
@@ -317,15 +324,15 @@ geq = op2 GEq (\x y -> if x >= y then 1 else 0)
 slt :: StackWord w => w -> w -> w
 slt = binaryWord SLT (\x y ->
   let sx, sy :: Int256
-      sx = fromIntegral x
-      sy = fromIntegral y
+      sx = signed256 x
+      sy = signed256 y
   in if sx < sy then 1 else 0)
 
 sgt :: StackWord w => w -> w -> w
 sgt = binaryWord SGT (\x y ->
   let sx, sy :: Int256
-      sx = fromIntegral x
-      sy = fromIntegral y
+      sx = signed256 x
+      sy = signed256 y
   in if sx > sy then 1 else 0)
 
 eq :: StackWord w => w -> w -> w
@@ -349,7 +356,7 @@ not :: StackWord w => w -> w
 not = unaryWord Not complement
 
 shl :: StackWord w => w -> w -> w
-shl = binaryWord SHL (\x y -> if x >= 256 then 0 else shiftL y (fromIntegral x))
+shl = binaryWord SHL (\x y -> if x >= 256 then 0 else shiftL y (boundedWordInt x))
 
 shr :: StackWord w => w -> w -> w
 shr = binaryWord
@@ -363,16 +370,16 @@ shr = binaryWord
                       , readByte (Lit $ idx + 2) buf
                       , readByte (Lit $ idx + 3) buf])
              _ -> SHR x y)
-  (\x y -> if x > 256 then 0 else shiftR y (fromIntegral x))
+  (\x y -> if x > 256 then 0 else shiftR y (boundedWordInt x))
 
 sar :: StackWord w => w -> w -> w
 sar = binaryWord SAR (\x y ->
   let msb = testBit y 255
-      asSigned = fromIntegral y :: Int256
+      asSigned = signed256 y
   in if x >= 255 then
        if msb then maxBound else 0
      else
-       fromIntegral $ shiftR asSigned (fromIntegral x))
+       W256 $ unsignedWord $ shiftR asSigned (boundedWordInt x))
 
 clz :: StackWord w => w -> w
 clz = unaryWord CLZ (\x -> if x == 0 then 256 else fromIntegral $ countLeadingZeros x)
