@@ -333,6 +333,32 @@ keccakTests = testGroup "Keccak execution"
           assertBool "constant hashes have concrete inputs"
             (not $ getAny $ foldExpr unresolved mempty out)
         _ -> assertFailure $ "expected one successful path, got " <> show paths
+  , testCase "merged-mapping-key-does-not-alias-literal-slot" $ do
+      Just c <- solcRuntime "C" [i|
+        contract C {
+          mapping(address => mapping(address => uint256)) allowance;
+          function f(uint256 k, uint256 amount) external {
+            assembly { sstore(0x0773e532dfede91f04b12a73d3d2acd361424f41f76b4fb79f090161e36b4e00, 1) }
+            address owner = k % 2 == 0 ? address(0x1312) : address(0xA11CE);
+            if (amount <= allowance[owner][address(0xBEEF)]) assert(amount == 0);
+          }
+        }
+      |]
+      let sig = Just (Sig "f(uint256,uint256)" [AbiUIntType 256, AbiUIntType 256])
+      paths <- executeWithBitwuzla $ \s ->
+        getExprEmptyStore s c sig [] defaultVeriOpts >>= reachable s
+      assertBool "only successful paths are reachable" (not (null paths) && all Expr.isSuccess paths)
+  , testCase "keccak-ite-split" $ do
+      let choices name n = foldr (\v rest -> ITE (Eq (Var name) (Lit v)) (Lit v) rest) (Lit n) [1..n-1]
+          split x y = Expr.keccakIteSplit $ WriteWord (Lit 0) x (WriteWord (Lit 32) y mempty)
+          key = ITE (Var "c") (WAddr (LitAddr 1)) (Lit 2)
+          hash x = Keccak (ConcreteBuf (word256Bytes x <> word256Bytes 3))
+      assertEqual "branch order" (Just (ITE (Var "c") (hash 1) (hash 2))) (fst <$> split key (Lit 3))
+      assertEqual "all 16 preimages across both writes"
+        (Just [word256Bytes x <> word256Bytes y | x <- [1..4], y <- [1..4]])
+        (snd <$> split (choices "x" 4) (choices "y" 4))
+      assertEqual "too many combinations" Nothing (split (choices "x" 4) (choices "y" 5))
+      assertEqual "symbolic leaf" Nothing (split (ITE (Var "c") (Lit 1) (Var "x")) (Lit 2))
   , testCase "nested-concrete-keccak-keeps-assumptions" $ do
       Just c <- solcRuntime "C" [i|
         contract C {
