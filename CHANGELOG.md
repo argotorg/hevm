@@ -178,6 +178,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes of zero.
 
 ## Changed
+- `hevm equivalence` first checks whether the path conditions of a pair of end states can hold together,
+  and only then whether their results differ, so pairs of exclusive paths skip the larger query.
 - A word subterm that a solver query uses more than once is defined once with
   `define-fun` and referred to by name, instead of being written out at every use.
 - `mapExpr` visits each hash-consed node once per call, and the simplifier's
