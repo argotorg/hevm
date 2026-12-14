@@ -303,6 +303,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the end states of `hevm equivalence`, visit each shared subterm once instead of once per path to it.
 - The keccak injectivity and distance assumptions compute the length of each keccak's input once, from
   its chain of writes, instead of rewriting the whole input for every pair of keccaks.
+- SMT queries no longer repeat shared terms in the keccak assumptions and the abstract arithmetic
+  lemmas: these now name buffers and shared words as the rest of the query does, instead of writing
+  out e.g. a copy into memory byte by byte in each lemma.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

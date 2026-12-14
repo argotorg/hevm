@@ -139,6 +139,7 @@ module EVM.Expr
   , concKeccakSimpExpr
   , concKeccakProps
   , concKeccakSimpProps
+  , hashConsProp
   , concKeccakOnePass
   , checkLHSConstProp
   , checkLHSConst
