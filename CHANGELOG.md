@@ -294,7 +294,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SMT queries no longer repeat shared terms in the keccak assumptions and the abstract arithmetic
   lemmas: these now name buffers and shared words as the rest of the query does, instead of writing
   out e.g. a copy into memory byte by byte in each lemma.
-- Collecting the variables an SMT query declares is linear in the number of props, instead of quadratic.
+- Collecting the variables and buffer reads an SMT query declares is linear in the number of props,
+  instead of quadratic.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.
