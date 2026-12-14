@@ -337,8 +337,9 @@ keccakTests = testGroup "Keccak execution"
       Just c <- solcRuntime "C" [i|
         contract C {
           mapping(address => mapping(address => uint256)) allowance;
+          uint256[257] other;
           function f(uint256 k, uint256 amount) external {
-            assembly { sstore(0x0773e532dfede91f04b12a73d3d2acd361424f41f76b4fb79f090161e36b4e00, 1) }
+            other[256] = 1; // Slot 257 is the first possible symbolic Keccak result.
             address owner = k % 2 == 0 ? address(0x1312) : address(0xA11CE);
             if (amount <= allowance[owner][address(0xBEEF)]) assert(amount == 0);
           }
