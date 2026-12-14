@@ -363,7 +363,7 @@ findStorageReads p = foldPropOnce go mempty p
     baseIsAbstractStore (GVar _) = internalError "Unexpected GVar"
 
 findBufferAccess :: TraversableTerm a => [a] -> [(Expr EWord, Expr EWord, Expr Buf)]
-findBufferAccess = foldl' (foldTermOnce go) mempty
+findBufferAccess = concatMap (foldTermOnce go mempty)
   where
     go :: Expr a -> [(Expr EWord, Expr EWord, Expr Buf)]
     go = \case
