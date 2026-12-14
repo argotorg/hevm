@@ -800,8 +800,14 @@ genBaseArithCase = oneof
   , withBindings "signed division and modulo"
       (Expr.add (SDiv arithA arithB) (SMod arithA arithB)) signedEdges
   , withBindings "unsigned modulo" (Mod (Expr.mul arithA arithB) arithC) []
-  , withBindings "mulmod" (MulMod arithA arithB arithC) []
+  , withBindings "mulmod" (MulMod arithA arithB arithC) [zeroModulus]
   , withBindings "mulmod max modulus" (MulMod arithA arithB (Lit maxBound)) []
+  , do
+      y <- elements [arithB, Lit 3, Lit 100]
+      f <- if y == arithB then pure y else elements [y, arithB]
+      q <- elements [Div arithA y, Sub (Div arithA y) arithC]
+      (a, b) <- elements [(q, f), (f, q)]
+      withBindings "quotient mulmod collapse" (MulMod a b (Lit maxBound)) [atModulus]
   , withBindings "div-mod identity"
       (Expr.add (Expr.mul (Div arithA arithB) arithB) (Mod arithA arithB)) []
   , withBindings "round-trip conditional"
@@ -824,6 +830,20 @@ genBaseArithCase = oneof
       bs <- genArithBindings
       bs' <- foldr (=<<) (pure bs) adjust
       pure $ AbstractArithCase shape [shape] e [e] bs'
+
+    -- A divisor of 2^256-1 makes the quotient product reach the modulus.
+    atModulus bs = frequency
+      [ (2, pure bs)
+      , (1, do
+          d <- elements [1, 3, 5, 15, 17, 255, 257, 65537]
+          pure $ replaceBinding arithAName maxBound $ replaceBinding arithBName d
+               $ replaceBinding arithCName 0 bs)
+      ]
+
+    zeroModulus bs = frequency
+      [ (3, pure bs)
+      , (1, pure $ replaceBinding arithCName 0 bs)
+      ]
 
     identityCase = do
       identity <- elements [0, 1]
@@ -857,10 +877,12 @@ genBaseArithCase = oneof
         [nearOverflow arithAName coeff]
 
     ceilDivCase = do
-      divisor <- genArithConst
+      base <- genArithConst
       factor <- genSmallFactor
-      let coeff = divisor * factor
-      withBindings "ceil-div cancellation"
+      (shape, coeff, divisor) <- elements
+        [ ("ceil-div cancellation", base * factor, base)
+        , ("ceil-div fraction reduction", base, base * factor) ]
+      withBindings shape
         (Expr.add (Lit 1) (Div (Sub (Expr.mul (Lit coeff) arithA) (Lit 1)) (Lit divisor)))
         [nearOverflow arithAName coeff, nearValue arithAName 1]
 
