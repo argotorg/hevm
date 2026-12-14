@@ -163,6 +163,8 @@ data AbstractQuery = AbstractQuery
     -- ^ the same for every term the lemmas mention, see 'saturatedGroundTruth'
   , lemmaFamilies :: [String]
     -- ^ the family of each lemma instance in the query
+  , lemmaClauses :: [(String, [Prop])]
+    -- ^ each lemma assertion, labelled by family and case, with its premises
   }
 
 -- | Assert props with abstract div/mod/mul (uninterpreted functions + lemmas).
@@ -176,7 +178,7 @@ assertPropsAbstract conf ps = do
       enc = exprToSMTWith AbstractArith . share
   termDefs <- mapM defineTerm terms
   shiftBounds <- divModEncoding enc goalPs
-  (families, mulLemmas) <- mulEncoding enc goalPs
+  (families, clauses, mulLemmas) <- mulEncoding enc goalPs
   divTruth <- divModGroundTruth enc goalPs
   mulTruth <- mulGroundTruth enc goalPs
   mulModTruth <- mulModGroundTruth enc goalPs
@@ -186,6 +188,7 @@ assertPropsAbstract conf ps = do
     , refinement = divTruth <> mulTruth <> mulModTruth
     , saturatedTruth = saturated
     , lemmaFamilies = families
+    , lemmaClauses = clauses
     }
   where
     (psDecomp, decompStores) = if conf.simp then decompose conf ps else (ps, mempty)

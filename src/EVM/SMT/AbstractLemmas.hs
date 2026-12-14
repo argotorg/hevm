@@ -6,7 +6,7 @@
    symbolic product during the proof phase; we add only /sound/ algebraic facts
    about @abst_evm_bvmul@/@abst_evm_bvudiv@. Each lemma is a 'LemmaInst'
    constructor, a 'collectLemmas' clause (its trigger) and an 'emitLemma'
-   clause (the SMT it emits + why it is sound); GHC's exhaustiveness checker
+   clause (its premises and conclusions + why it is sound); GHC's exhaustiveness checker
    ties the three together. To audit soundness, read 'emitLemma': every
    emitted assertion is true of ordinary arithmetic, so anything derived from
    them holds for the real operations too.
@@ -17,14 +17,20 @@ module EVM.SMT.AbstractLemmas
   , lemmaFamily
   , lemmaDivs
   , emitLemma
+  , Clause(..)
+  , Premise(..)
+  , premiseProp
+  , clauseLabel
+  , renderClause
   ) where
 
 import Data.Containers.ListUtils (nubOrd)
+import Data.Text.Lazy.Builder (Builder)
 
 import EVM.SMT.AbstractBase
 import EVM.SMT.SMTLIB (sp, zero, one, wordAsBV)
 import EVM.SMT.Types (SMTEntry(..))
-import EVM.Types (EType(EWord), Err, W256, Expr, Expr(Lit))
+import EVM.Types (EType(EWord), Err, W256, Expr, Expr(Lit), Prop(..))
 import EVM.Types qualified as T
 
 -- | A single firing of a lemma family, carrying the sub-terms it matched.
@@ -184,9 +190,70 @@ collectLemmas ctx =
       , innerNum <- unIte innerNum0
       , (x, aA') <- mulPairs innerNum, aA == aA' ]
 
--- | Emit the SMT assertion(s) for a single lemma instance. Each clause is the
--- sound fact, with its no-overflow / divisor guard where one is required.
-emitLemma :: Enc -> LemmaInst -> Err [SMTEntry]
+-- | One assertion of a lemma instance: @premises => conclusion@. The premises
+-- are data, so the test suite can evaluate them at a concrete point and count
+-- which clauses were actually exercised rather than merely emitted.
+data Clause = Clause
+  { name       :: String
+  , premises   :: [Premise]
+  , conclusion :: Builder
+  }
+
+data Premise
+  = Le    (Expr EWord) (Expr EWord)
+  | Equal (Expr EWord) (Expr EWord)
+  | Differ (Expr EWord) (Expr EWord)
+
+premiseProp :: Premise -> Prop
+premiseProp = \case
+  Le a b -> PLEq a b
+  Equal a b -> PEq a b
+  Differ a b -> PNeg (PEq a b)
+
+-- | The family, and the clause when the lemma has several.
+clauseLabel :: LemmaInst -> Clause -> String
+clauseLabel inst c = lemmaFamily inst <> (if null c.name then "" else ": " <> c.name)
+
+renderClause :: Enc -> Clause -> Err SMTEntry
+renderClause enc c = do
+  ps <- mapM premise c.premises
+  pure $ SMTCommand $ "(assert" `sp` guarded ps <> ")"
+  where
+    guarded [] = c.conclusion
+    guarded [p] = "(=>" `sp` p `sp` c.conclusion <> ")"
+    guarded ps = "(=> (and" <> foldMap (" " <>) ps <> ")" `sp` c.conclusion <> ")"
+    premise = \case
+      Le a b -> rel "bvule" a b
+      Equal a b -> rel "=" a b
+      Differ a b -> rel "distinct" a b
+    rel op a b = do
+      ae <- enc a; be <- enc b
+      pure $ "(" <> op `sp` ae `sp` be <> ")"
+
+fitsU128 :: Expr EWord -> Premise
+fitsU128 x = Le x (Lit (2 ^ (128 :: Int) - 1))
+
+-- | A /sufficient/ condition for x*y not to overflow 256 bits: both operands
+-- fit in 128 bits. Deliberately cheaper than the exact predicate
+-- @extract 511 256 (bvmul (zext x) (zext y)) = 0@, which forces a 512-bit
+-- multiply per lemma instance and times out on large operands. SOUND: when the
+-- guard holds there is genuinely no overflow; the cost is completeness for
+-- operands above 2^128 (callers bound operands, e.g. @require(x < 2**128)@).
+noOverflow :: Expr EWord -> Expr EWord -> [Premise]
+noOverflow x y = [fitsU128 x, fitsU128 y]
+
+nonZero :: Expr EWord -> Premise
+nonZero x = Differ x (Lit 0)
+
+atMost :: W256 -> Expr EWord -> Premise
+atMost bound x = Le x (Lit bound)
+
+atLeast :: W256 -> Expr EWord -> Premise
+atLeast k x = Le (Lit k) x
+
+-- | The clauses of a single lemma instance. Each is the sound fact, with its
+-- no-overflow / divisor guard as premises where one is required.
+emitLemma :: Enc -> LemmaInst -> Err [Clause]
 
 -- commutativity: abst_evm_bvmul(a,b) = abst_evm_bvmul(b,a), so lemma terms
 -- match the props regardless of operand order.
@@ -194,16 +261,16 @@ emitLemma enc (Comm a b) = do
   aenc <- enc a; benc <- enc b
   let m1 = mulSMT (a, aenc) (b, benc)
       m2 = mulSMT (b, benc) (a, aenc)
-  pure [ SMTCommand $ "(assert (=" `sp` m1 `sp` m2 <> "))" ]
+  pure [ Clause "" [] $ "(=" `sp` m1 `sp` m2 <> ")" ]
 
 -- 0/1 identities pinning the otherwise-free UF: x*0 = 0*y = 0, x*1 = x, 1*y = y
 emitLemma enc (Identity a b) = do
   aenc <- enc a; benc <- enc b
   let m = mulSMT (a, aenc) (b, benc)
-  pure [ SMTCommand $ "(assert (=> (=" `sp` aenc `sp` zero <> ") (=" `sp` m `sp` zero  <> ")))"
-       , SMTCommand $ "(assert (=> (=" `sp` benc `sp` zero <> ") (=" `sp` m `sp` zero  <> ")))"
-       , SMTCommand $ "(assert (=> (=" `sp` aenc `sp` one  <> ") (=" `sp` m `sp` benc  <> ")))"
-       , SMTCommand $ "(assert (=> (=" `sp` benc `sp` one  <> ") (=" `sp` m `sp` aenc  <> ")))"
+  pure [ Clause "x = 0" [Equal a (Lit 0)] $ "(=" `sp` m `sp` zero <> ")"
+       , Clause "y = 0" [Equal b (Lit 0)] $ "(=" `sp` m `sp` zero <> ")"
+       , Clause "x = 1" [Equal a (Lit 1)] $ "(=" `sp` m `sp` benc <> ")"
+       , Clause "y = 1" [Equal b (Lit 1)] $ "(=" `sp` m `sp` aenc <> ")"
        ]
 
 -- div<->mul link (sound unconditionally, (a/b)*b <= a < 2^256 cannot
@@ -213,7 +280,7 @@ emitLemma enc (DivMulLink a b) = do
   aenc <- enc a; benc <- enc b
   let q  = udivSMT aenc benc
       qb = mulSMT (T.Div a b, q) (b, benc)
-  pure [ SMTCommand $ "(assert (bvule" `sp` qb `sp` aenc <> "))" ]
+  pure [ Clause "" [] $ "(bvule" `sp` qb `sp` aenc <> ")" ]
 
 -- mul monotonicity (no-overflow guarded, hence sound):
 --   x <= y => x*z <= y*z
@@ -221,8 +288,8 @@ emitLemma enc (MulMono x y z) = do
   xenc <- enc x; yenc <- enc y; zenc <- enc z
   let mxz = mulSMT (x, xenc) (z, zenc)
       myz = mulSMT (y, yenc) (z, zenc)
-  pure [ SMTCommand $ "(assert (=> (and" `sp` mulNoOverflow xenc zenc `sp` mulNoOverflow yenc zenc
-         <> " (bvule" `sp` xenc `sp` yenc <> ")) (bvule" `sp` mxz `sp` myz <> ")))" ]
+  pure [ Clause "" (noOverflow x z <> noOverflow y z <> [Le x y]) $
+           "(bvule" `sp` mxz `sp` myz <> ")" ]
 
 -- div monotonicity in the dividend (sound unconditionally):
 --   x <= y => floor(x/z) <= floor(y/z)
@@ -230,7 +297,7 @@ emitLemma enc (DivMono x y z) = do
   xenc <- enc x; yenc <- enc y; zenc <- enc z
   let dxz = udivSMT xenc zenc
       dyz = udivSMT yenc zenc
-  pure [ SMTCommand $ "(assert (=> (bvule" `sp` xenc `sp` yenc <> ") (bvule" `sp` dxz `sp` dyz <> ")))" ]
+  pure [ Clause "" [Le x y] $ "(bvule" `sp` dxz `sp` dyz <> ")" ]
 
 -- div anti-monotonicity in the divisor (sound for nonzero divisors): a bigger
 -- divisor yields a smaller-or-equal quotient.
@@ -239,8 +306,7 @@ emitLemma enc (DivisorMono y1 y2 x) = do
   y1e <- enc y1; y2e <- enc y2; xe <- enc x
   let dxy1 = udivSMT xe y1e
       dxy2 = udivSMT xe y2e
-  pure [ SMTCommand $ "(assert (=> (and (distinct" `sp` y1e `sp` zero <> ")"
-         <> " (bvule" `sp` y1e `sp` y2e <> ")) (bvule" `sp` dxy2 `sp` dxy1 <> ")))" ]
+  pure [ Clause "" [nonZero y1, Le y1 y2] $ "(bvule" `sp` dxy2 `sp` dxy1 <> ")" ]
 
 -- mulDiv bound (sound under no-overflow of x*z): if one factor is <= the
 -- divisor then dividing the product by it cannot exceed the other factor.
@@ -249,19 +315,15 @@ emitLemma enc (DivisorMono y1 y2 x) = do
 emitLemma enc (MulDivBound a x y z) = do
   ae <- enc a; xe <- enc x; ye <- enc y; ze <- enc z
   let dv = udivSMT ae ze
-  pure [ SMTCommand $ "(assert (=> (and (bvule" `sp` ye `sp` ze <> ")" `sp` mulNoOverflow xe ze
-           <> ") (bvule" `sp` dv `sp` xe <> ")))"
-       , SMTCommand $ "(assert (=> (and (bvule" `sp` xe `sp` ze <> ")" `sp` mulNoOverflow ye ze
-           <> ") (bvule" `sp` dv `sp` ye <> ")))" ]
+  pure [ Clause "y <= z" (Le y z : noOverflow x z) $ "(bvule" `sp` dv `sp` xe <> ")"
+       , Clause "x <= z" (Le x z : noOverflow y z) $ "(bvule" `sp` dv `sp` ye <> ")" ]
 
 -- Cancelling a nonzero factor is exact when the product cannot overflow.
 emitLemma enc (MulDivExact a x y z) = do
   ae <- enc a; xe <- enc x; ye <- enc y; ze <- enc z
   let dv = udivSMT ae ze
-      nz = "(distinct" `sp` ze `sp` zero <> ")"
-      lemma other = SMTCommand $ "(assert (=> (and" `sp` nz `sp` mulNoOverflow xe ye
-                      <> ") (=" `sp` dv `sp` other <> ")))"
-  pure $ [ lemma xe | y == z ] <> [ lemma ye | x == z ]
+      lemma n other = Clause n (nonZero z : noOverflow x y) $ "(=" `sp` dv `sp` other <> ")"
+  pure $ [ lemma "y = z" xe | y == z ] <> [ lemma "x = z" ye | x == z ]
 
 -- b != 0 => (a/b)*b + a%b == a; the quotient product cannot overflow.
 emitLemma enc (DivModEuclid a b) = do
@@ -269,8 +331,7 @@ emitLemma enc (DivModEuclid a b) = do
   let q  = udivSMT ae be
       qb = mulSMT (T.Div a b, q) (b, be)
       r  = "(" <> abstFnName IsUMod `sp` ae `sp` be <> ")"
-  pure [ SMTCommand $ "(assert (=> (distinct" `sp` be `sp` zero <> ") (= (bvadd"
-         `sp` qb `sp` r <> ")" `sp` ae <> ")))" ]
+  pure [ Clause "" [nonZero b] $ "(= (bvadd" `sp` qb `sp` r <> ")" `sp` ae <> ")" ]
 
 -- Without overflow, MULMOD equals the ordinary product's remainder.
 -- For modulus 2^256-1, two 128-bit factors give a product below the modulus.
@@ -278,51 +339,42 @@ emitLemma enc (MulModCollapse a b c) = do
   ae <- enc a; be <- enc b; ce <- enc c
   let mm   = mulModSMT ae be ce
       prod = mulSMT (a, ae) (b, be)
-      nzc  = "(distinct" `sp` ce `sp` zero <> ")"
-      gen  = SMTCommand $ "(assert (=> (and" `sp` nzc `sp` mulNoOverflow ae be
-               <> ") (=" `sp` mm `sp` "(" <> abstFnName IsUMod `sp` prod `sp` ce <> ")" <> ")))"
-      big  = [ SMTCommand $ "(assert (=>" `sp` mulNoOverflow ae be
-                 `sp` "(=" `sp` mm `sp` prod <> ")))"
-             | Lit m <- [c], m == maxBound ]
-      bnd  = SMTCommand $ "(assert (=>" `sp` nzc `sp` "(bvult" `sp` mm `sp` ce <> ")))"
-      zeroMod = SMTCommand $ "(assert (=> (= " <> ce `sp` zero <> ") (= " <> mm `sp` zero <> ")))"
-  pure (gen : bnd : zeroMod : big)
+  pure $ [ Clause "remainder" (nonZero c : noOverflow a b) $
+             "(=" `sp` mm `sp` "(" <> abstFnName IsUMod `sp` prod `sp` ce <> "))"
+         , Clause "below modulus" [nonZero c] $ "(bvult" `sp` mm `sp` ce <> ")"
+         , Clause "zero modulus" [Equal c (Lit 0)] $ "(=" `sp` mm `sp` zero <> ")" ]
+      <> [ Clause "max modulus" (noOverflow a b) $ "(=" `sp` mm `sp` prod <> ")"
+         | Lit m <- [c], m == maxBound ]
 
 -- With h <= x/y and f <= y, (x/y - h)*f <= x, including EVM DIV by zero.
 -- The exact product fits in a word. At the modulus itself its residue is zero.
 emitLemma enc (DivMulModCollapse a b x guards) = do
   ae <- enc a; be <- enc b; xe <- enc x
-  bounds <- mapM (\(lo, hi) -> do
-    l <- enc lo; h <- enc hi
-    pure $ "(bvule" `sp` l `sp` h <> ")") guards
   let m = wordAsBV (maxBound :: W256)
       prod = mulSMT (a, ae) (b, be)
-      residue = "(ite (=" `sp` prod `sp` m <> ")" `sp` zero `sp` prod <> ")"
-      fact = "(and (bvule" `sp` prod `sp` xe <> ") (=" `sp` mulModSMT ae be m `sp` residue <> "))"
-  pure [SMTCommand $ "(assert" `sp` foldr (\g p -> "(=>" `sp` g `sp` p <> ")") fact bounds <> ")"]
+      bounds = [ Le lo hi | (lo, hi) <- guards ]
+      atModulus = T.Mul a b
+      fact residue = "(and (bvule" `sp` prod `sp` xe <> ") (=" `sp` mulModSMT ae be m `sp` residue <> "))"
+  pure [ Clause "product = modulus" (bounds <> [Equal atModulus (Lit maxBound)]) (fact zero)
+       , Clause "product < modulus" (bounds <> [Differ atModulus (Lit maxBound)]) (fact prod) ]
 
 -- EVM DIV returns zero for a zero divisor.
 emitLemma enc (DivBound a b) = do
   ae <- enc a; be <- enc b
-  pure [SMTCommand $ "(assert (bvule" `sp` udivSMT ae be `sp` ae <> "))"]
+  pure [ Clause "" [] $ "(bvule" `sp` udivSMT ae be `sp` ae <> ")" ]
 
 -- Two uint128 operands attain their greatest product when both are maximal.
 emitLemma enc (ProductBound a b) = do
   ae <- enc a; be <- enc b
   let maxSquare = wordAsBV (((2 :: W256) ^ (128 :: Int) - 1) ^ (2 :: Int))
-  pure [SMTCommand $ "(assert (=>" `sp` mulNoOverflow ae be `sp` "(bvule"
-        `sp` mulSMT (a, ae) (b, be) `sp` maxSquare <> ")))"]
+  pure [ Clause "" (noOverflow a b) $ "(bvule" `sp` mulSMT (a, ae) (b, be) `sp` maxSquare <> ")" ]
 
 -- floor(x*A/B)*B <= x*A, so dividing back by A cannot increase x.
 emitLemma enc (RoundTrip outerNum aA x guards) = do
   oe <- enc outerNum; ae <- enc aA; xe <- enc x
-  matches <- mapM (\(whole, branch) -> do
-    we <- enc whole; be <- enc branch
-    pure $ "(=" `sp` we `sp` be <> ")") guards
   let dv = udivSMT oe ae
-      nz = "(distinct" `sp` ae `sp` zero <> ")"
-  pure [ SMTCommand $ "(assert (=> (and" `sp` nz `sp` mulNoOverflow xe ae
-         <> foldMap (" " <>) matches <> ") (bvule" `sp` dv `sp` xe <> ")))" ]
+  pure [ Clause "" (nonZero aA : noOverflow x aA <> [ Equal whole branch | (whole, branch) <- guards ]) $
+           "(bvule" `sp` dv `sp` xe <> ")" ]
 
 -- const-mul monotonicity (sound, no-overflow guarded): x <= y => c*x <= c*y.
 -- c is concrete, so the exact bound floor((2^256-1)/c) is computed at encode
@@ -333,9 +385,8 @@ emitLemma enc (ConstMulMono c x y) = do
   let cbv  = wordAsBV c
       cx   = "(bvmul" `sp` cbv `sp` xe <> ")"
       cy   = "(bvmul" `sp` cbv `sp` ye <> ")"
-      bnd  = wordAsBV ((maxBound :: W256) `div` c)  -- largest x with c*x < 2^256
-  pure [ SMTCommand $ "(assert (=> (and (bvule" `sp` xe `sp` bnd <> ") (bvule" `sp` ye `sp` bnd <> ")"
-         <> " (bvule" `sp` xe `sp` ye <> ")) (bvule" `sp` cx `sp` cy <> ")))" ]
+      bnd  = (maxBound :: W256) `div` c  -- largest x with c*x < 2^256
+  pure [ Clause "" [atMost bnd x, atMost bnd y, Le x y] $ "(bvule" `sp` cx `sp` cy <> ")" ]
 
 -- const cancellation (sound, no-overflow guarded): (c1*x)/c2 == (c1/c2)*x
 -- when c2 | c1 — the precision-scaling wrapper, e.g. amount*1e18/1e6.
@@ -346,8 +397,7 @@ emitLemma enc (ConstCancel a c1 c2 x) = do
       k    = c1 `div` c2                 -- exact, since c2 | c1
       rhs  = if k == 1 then xe else "(bvmul" `sp` wordAsBV k `sp` xe <> ")"
       dv   = udivSMT ae c2bv
-      bnd  = wordAsBV ((maxBound :: W256) `div` c1)  -- largest x with c1*x < 2^256
-  pure [ SMTCommand $ "(assert (=> (bvule" `sp` xe `sp` bnd <> ") (=" `sp` dv `sp` rhs <> ")))" ]
+  pure [ Clause "" [atMost ((maxBound :: W256) `div` c1) x] $ "(=" `sp` dv `sp` rhs <> ")" ]
 
 -- nested-division collapse (sound floor identity, no guard needed):
 -- (A/c1)/c2 == A/(c1*c2) for literal c1,c2 with c1*c2 < 2^256,
@@ -357,7 +407,7 @@ emitLemma enc (NestedDiv innerA c1 c2) = do
   let inner     = udivSMT ae (wordAsBV c1)
       outer     = udivSMT inner (wordAsBV c2)
       collapsed = udivSMT ae (wordAsBV (c1 * c2))
-  pure [ SMTCommand $ "(assert (=" `sp` outer `sp` collapsed <> "))" ]
+  pure [ Clause "" [] $ "(=" `sp` outer `sp` collapsed <> ")" ]
 
 -- fraction-reduce (sound, no-overflow guarded): (c1*x)/c2 == x/(c2/c1) when
 -- c1 | c2 — the mirror of const-cancel (multiply by small, divide by large,
@@ -368,8 +418,7 @@ emitLemma enc (FracReduce a c1 c2 x) = do
   let k    = c2 `div` c1                 -- exact and >= 2, since c1 | c2 and c2 /= c1
       dv   = udivSMT ae (wordAsBV c2)   -- (c1*x)/c2
       rhs  = udivSMT xe (wordAsBV k)    -- x/(c2/c1)
-      bnd  = wordAsBV ((maxBound :: W256) `div` c1)  -- largest x with c1*x < 2^256
-  pure [ SMTCommand $ "(assert (=> (bvule" `sp` xe `sp` bnd <> ") (=" `sp` dv `sp` rhs <> ")))" ]
+  pure [ Clause "" [atMost ((maxBound :: W256) `div` c1) x] $ "(=" `sp` dv `sp` rhs <> ")" ]
 
 -- ceilDiv-cancel (sound, guarded): pins the abstracted divide inside
 -- OpenZeppelin's Math.ceilDiv(c1*x, c2) = (c1*x - 1)/c2 + 1. When c2 | c1,
@@ -382,9 +431,8 @@ emitLemma enc (CeilDivCancel a c1 c2 x) = do
       mx   = if m == 1 then xe else "(bvmul" `sp` wordAsBV m `sp` xe <> ")"
       dv   = udivSMT ae (wordAsBV c2)   -- (c1*x - 1)/c2
       rhs  = "(bvsub" `sp` mx `sp` one <> ")"                     -- (c1/c2)*x - 1
-      bnd  = wordAsBV ((maxBound :: W256) `div` c1)  -- largest x with c1*x < 2^256
-  pure [ SMTCommand $ "(assert (=> (and (bvuge" `sp` xe `sp` one <> ")"
-         <> " (bvule" `sp` xe `sp` bnd <> ")) (=" `sp` dv `sp` rhs <> ")))" ]
+  pure [ Clause "" [atLeast 1 x, atMost ((maxBound :: W256) `div` c1) x] $
+           "(=" `sp` dv `sp` rhs <> ")" ]
 
 -- scaled-product telescoping (sound, no-overflow guarded). For products
 -- sharing factor a whose other factors differ by a literal k with c | k:
@@ -403,8 +451,7 @@ emitLemma enc (Telescope a b k c) = do
       dStep   = udivSMT stepped cbv
       coeff   = if m == 1 then ae else "(bvmul" `sp` wordAsBV m `sp` ae <> ")"
       rhs     = "(bvadd" `sp` dStep `sp` coeff <> ")"
-  pure [ SMTCommand $ "(assert (=> (and" `sp` mulNoOverflow ae be
-         <> " (bvuge" `sp` be `sp` wordAsBV k <> ")) (=" `sp` dFull `sp` rhs <> ")))" ]
+  pure [ Clause "" (noOverflow a b <> [atLeast k b]) $ "(=" `sp` dFull `sp` rhs <> ")" ]
 
 -- dividend step (sound, guarded): dividends k apart give quotients at most
 -- ceil(k/z) <= k apart, so with k = 1 a ceilDiv (x - 1)/z + 1 is at least x/z.
@@ -415,17 +462,17 @@ emitLemma enc (DivStep x k z) = do
   let kbv  = wordAsBV k
       dx   = udivSMT xe ze
       ds   = udivSMT se ze
-      grd  = "(and (distinct" `sp` ze `sp` zero <> ") (bvuge" `sp` xe `sp` kbv <> "))"
-  pure [ SMTCommand $ "(assert (=>" `sp` grd `sp` "(bvule" `sp` ds `sp` dx <> ")))"
-       , SMTCommand $ "(assert (=>" `sp` grd `sp` "(bvule" `sp` dx `sp` "(bvadd" `sp` ds `sp` kbv <> "))))" ]
+      grd  = [nonZero z, atLeast k x]
+  pure [ Clause "lower" grd $ "(bvule" `sp` ds `sp` dx <> ")"
+       , Clause "upper" grd $ "(bvule" `sp` dx `sp` "(bvadd" `sp` ds `sp` kbv <> "))" ]
 
 -- remainder cancellation (sound, no-overflow guarded): when c*q + r is exact
 -- and r < c, floor((c*q + r)/c) = q. `a` is the (r + c*q) dividend expr.
 emitLemma enc (RemCancel a r c q) = do
   ae <- enc a; qe <- enc q
   let dv  = udivSMT ae (wordAsBV c)
-      bnd = wordAsBV (((maxBound :: W256) - r) `div` c)  -- largest q with c*q + r < 2^256
-  pure [ SMTCommand $ "(assert (=> (bvule" `sp` qe `sp` bnd <> ") (=" `sp` dv `sp` qe <> ")))" ]
+      bnd = ((maxBound :: W256) - r) `div` c  -- largest q with c*q + r < 2^256
+  pure [ Clause "" [atMost bnd q] $ "(=" `sp` dv `sp` qe <> ")" ]
 
 -- const-div bound (sound, no-overflow guarded): dividing by c undoes
 -- multiplying by c, and division is monotone, so
@@ -434,11 +481,11 @@ emitLemma enc (RemCancel a r c q) = do
 emitLemma enc (ConstDivBound a c x) = do
   ae <- enc a; xe <- enc x
   let cbv = wordAsBV c
-      cx  = "(bvmul" `sp` cbv `sp` xe <> ")"
       dv  = udivSMT ae cbv
-      grd = "(bvule" `sp` xe `sp` wordAsBV ((maxBound :: W256) `div` c) <> ")"
-  pure [ SMTCommand $ "(assert (=> (and" `sp` grd `sp` "(bvule" `sp` ae `sp` cx <> ")) (bvule" `sp` dv `sp` xe <> ")))"
-       , SMTCommand $ "(assert (=> (and" `sp` grd `sp` "(bvule" `sp` cx `sp` ae <> ")) (bvule" `sp` xe `sp` dv <> ")))" ]
+      grd = atMost ((maxBound :: W256) `div` c) x
+      cx  = T.Mul (Lit c) x
+  pure [ Clause "a <= c*x" [grd, Le a cx] $ "(bvule" `sp` dv `sp` xe <> ")"
+       , Clause "c*x <= a" [grd, Le cx a] $ "(bvule" `sp` xe `sp` dv <> ")" ]
 
 -- ceilDiv fraction reduction (sound, guarded): the mirror of ceilDiv-cancel,
 -- for c1 | c2 with k = c2/c1, e.g. ceilDiv(x*1e27, 1e30) against x/1000.
@@ -448,17 +495,16 @@ emitLemma enc (CeilFracReduce a c1 c2 x) = do
   ae <- enc a; xe <- enc x
   let dv  = udivSMT ae (wordAsBV c2)
       xk  = udivSMT xe (wordAsBV (c2 `div` c1))
-      bnd = wordAsBV ((maxBound :: W256) `div` c1)
-  pure [ SMTCommand $ "(assert (=> (and (bvuge" `sp` xe `sp` one <> ") (bvule" `sp` xe `sp` bnd <> "))"
-         <> " (and (bvule" `sp` dv `sp` xk <> ") (bvule" `sp` xk `sp` "(bvadd" `sp` dv `sp` one <> ")))))" ]
+  pure [ Clause "" [atLeast 1 x, atMost ((maxBound :: W256) `div` c1) x] $
+           "(and (bvule" `sp` dv `sp` xk <> ") (bvule" `sp` xk `sp` "(bvadd" `sp` dv `sp` one <> ")))" ]
 
 -- remainder bound (sound; a%0 = 0 in the EVM): a%b <= a, and a%b < b for
 -- b /= 0, e.g. what forge-std's bound() returns stays within its range.
 emitLemma enc (RemBound a b) = do
   ae <- enc a; be <- enc b
   let r = "(" <> abstFnName IsUMod `sp` ae `sp` be <> ")"
-  pure [ SMTCommand $ "(assert (bvule" `sp` r `sp` ae <> "))"
-       , SMTCommand $ "(assert (=> (distinct" `sp` be `sp` zero <> ") (bvult" `sp` r `sp` be <> ")))" ]
+  pure [ Clause "a%b <= a" [] $ "(bvule" `sp` r `sp` ae <> ")"
+       , Clause "a%b < b" [nonZero b] $ "(bvult" `sp` r `sp` be <> ")" ]
 
 -- | @x - 1@, also in the @x + (2^256-1)@ form the simplifier may leave.
 minusOne :: Expr EWord -> Maybe (Expr EWord)

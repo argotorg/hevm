@@ -2729,13 +2729,15 @@ abstractArithmeticFuzzTests = testGroup "AbstractArithmeticPropertyTests"
               assignments = fmap (\(name, value) -> PEq (Var name) (Lit value)) bindings
               counterexampleQuery rhs = PNeg (PEq expr (Lit rhs)) : assignments
               nearbyQuery = counterexampleQuery (expected + 1)
-          ((exactResult, exactPhase), (nearbyResult, nearbyPhase), families, lemmaResult) <-
+          ((exactResult, exactPhase), (nearbyResult, nearbyPhase), (families, clauses), lemmaResult) <-
             runAbstractArith abstractConfig 5 $ \solvers -> do
               exact <- checkSatWithPropsPhase solvers Nothing (counterexampleQuery expected)
               nearby <- checkSatWithPropsPhase solvers Nothing nearbyQuery
-              (families, lemmaResult) <- checkLemmasAtPoint solvers nearbyQuery
-              pure (exact, nearby, families, lemmaResult)
+              (lemmas, lemmaResult) <- checkLemmasAtPoint solvers nearbyQuery
+              pure (exact, nearby, lemmas, lemmaResult)
+          let exercised = [ clause | (clause, premises) <- clauses, all (holdsAt bindings) premises ]
           pure $ tabulate "lemma family" (nubOrd families)
+               $ tabulate "lemma clause (premises hold)" (nubOrd exercised)
                $ tabulate "decided by" [show exactPhase, show nearbyPhase]
                $ counterexample (unlines
             [ "shape: " <> kind <> " " <> show parts
@@ -2806,6 +2808,11 @@ evalWithBindings bindings expr =
     Lit value -> value
     other -> internalError $ "targeted arithmetic expression did not concretize: " <> show other
 
+-- | Whether a lemma premise holds at the case's point, so the clause's
+-- conclusion is actually tested there.
+holdsAt :: [(Text, W256)] -> Prop -> Bool
+holdsAt bindings p = Expr.simplifyProp (mapProp (substituteBindings bindings) p) == PBool True
+
 substituteBindings :: [(Text, W256)] -> Expr a -> Expr a
 substituteBindings bindings (Var name) = case lookup name bindings of
   Just value -> Lit value
@@ -2819,12 +2826,12 @@ runAbstractArith cfg timeout = runEnv (Env {config = cfg}) . withSolvers Bitwuzl
 -- the native op. The props hold at a point, so a Qed means some lemma instance
 -- is false there. The refinement cannot show this for a lemma about a
 -- synthesized term, which it leaves uninterpreted.
-checkLemmasAtPoint :: SolverGroup -> [Prop] -> ReaderT Env IO ([String], SMTResult)
+checkLemmasAtPoint :: SolverGroup -> [Prop] -> ReaderT Env IO (([String], [(String, [Prop])]), SMTResult)
 checkLemmasAtPoint solvers props = case assertPropsAbstract abstractConfig props of
   Left e -> internalError $ "could not encode abstract query: " <> e
   Right q -> do
     res <- liftIO $ Solvers.checkSat solvers Nothing (Right (q.query <> SMT2 (SMTScript q.saturatedTruth) mempty mempty))
-    pure (q.lemmaFamilies, res)
+    pure ((q.lemmaFamilies, q.lemmaClauses), res)
 
 
 -- | Checked multiplications @x == (x * d) / d@, also with literals folded, as the simplifier leaves them

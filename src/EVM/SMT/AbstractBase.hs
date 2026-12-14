@@ -12,7 +12,6 @@
 module EVM.SMT.AbstractBase
   ( Enc
   , divModAbstractDecls
-  , mulNoOverflow
     -- * Div/mod taxonomy
   , DivModKind(..)
   , DivModOp
@@ -74,17 +73,6 @@ divModAbstractDecls =
   where
     declareBinOp fn = SMTCommand $
       "(declare-fun" `sp` fn `sp` "((_ BitVec 256) (_ BitVec 256)) (_ BitVec 256))"
-
--- | A /sufficient/ condition for x*y not to overflow 256 bits: both operands
--- fit in 128 bits. Deliberately cheaper than the exact predicate
--- @extract 511 256 (bvmul (zext x) (zext y)) = 0@, which forces a 512-bit
--- multiply per lemma instance and times out on large operands. SOUND: when the
--- guard holds there is genuinely no overflow; the cost is completeness for
--- operands above 2^128 (callers bound operands, e.g. @require(x < 2**128)@).
-mulNoOverflow :: Builder -> Builder -> Builder
-mulNoOverflow x y =
-  "(and (bvule " <> x <> " " <> maxU128 <> ") (bvule " <> y <> " " <> maxU128 <> "))"
-  where maxU128 = "(_ bv340282366920938463463374607431768211455 256)"
 
 data DivModKind = IsSDiv | IsSMod | IsUDiv | IsUMod
   deriving (Eq, Ord, Enum, Bounded)
