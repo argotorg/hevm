@@ -213,14 +213,14 @@ assertPropsHelperShared arithEnc simp extraDecls psPreConc = do
    pure $ SMTCommand $ "(define-fun " <> fromText name <> " () (_ BitVec 256) " <> encoded <> ")") wordDefs
  readAssumes' <- readAssumes
  keccakAssertions' <- keccakAssertions
- frameCtxs <- (declareFrameContext . nubOrd $ foldl' (<>) [] frameCtx)
- blockCtxs <- (declareBlockContext . nubOrd $ foldl' (<>) [] blockCtx)
+ frameCtxs <- (declareFrameContext . nubOrd $ concat frameCtx)
+ blockCtxs <- (declareBlockContext . nubOrd $ concat blockCtx)
  pure . (, encodedPs) $ prelude
   <> SMT2 (SMTScript extraDecls) mempty mempty
   <> SMT2 (SMTScript (declareAbstractStores abstractStores)) mempty mempty
   <> declareConstrainAddrs addresses
   <> (declareBufs toDeclarePsElim bufs stores)
-  <> (declareVars . nubOrd $ foldl' (<>) [] allVars)
+  <> (declareVars . nubOrd $ concat allVars)
   <> frameCtxs
   <> blockCtxs
   <> SMT2 (SMTScript intermediates) mempty mempty
