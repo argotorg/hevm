@@ -25,6 +25,7 @@ module EVM.HashCons
   , setHashConsLimit
   , memoFixTraverse
   , memoMapExpr
+  , memoMapExprMaybe
   , AnyExpr(..)
   , nodeId
   , Seen
@@ -41,6 +42,8 @@ import Data.IntSet qualified as IS
 import Control.Concurrent (yield)
 import Control.Exception (evaluate, mask_)
 import Control.Monad (unless, when)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Maybe (MaybeT(..))
 import Data.Word (Word8)
 import Data.Text (Text)
 import Data.ByteString (ByteString)
@@ -181,7 +184,7 @@ shape = \case
   Xor{} -> ew P0; SHL{} -> ew P0; SHR{} -> ew P0; SAR{} -> ew P0
   EqByte{} -> ew P0; ReadWord{} -> ew P0; SLoad{} -> ew P0
   AddMod{} -> ew P0; MulMod{} -> ew P0; ITE{} -> ew P0
-  JoinBytes{} -> Unkeyed wordT
+  JoinBytes{} -> ew P0
   LitByte w -> Keyed byteT (PB8 w); IndexWord{} -> Keyed byteT P0; ReadByte{} -> Keyed byteT P0
   SymAddr t -> Keyed addrT (PT t); LitAddr a -> Keyed addrT (PAddr a)
   ConcreteBuf bs -> Keyed bufT (PBS bs); AbstractBuf t -> Keyed bufT (PT t)
@@ -207,7 +210,7 @@ hashConsExpr e = unsafePerformIO (hashConsExprIO e)
 hashConsExprIO :: Expr a -> IO (Expr a)
 hashConsExprIO e = do
   en <- readIORef hcEnabled
-  if en then fst <$> go e else pure e
+  if en then do { built <- newSNMemo; fst <$> go built e } else pure e
 
 -- GHC's makeStableName# reads the stable name table after releasing its lock, so a
 -- concurrent call that grows (reallocates) the table makes it read freed memory,
@@ -232,18 +235,18 @@ stableName e = do
 
 -- A hit means the node is already canonical
 lookupSN :: Expr a -> IO (Maybe Int)
-lookupSN e = do
-  sn <- stableName e
+lookupSN e = stableName e >>= lookupSNOf
+
+lookupSNOf :: StableName (Expr a) -> IO (Maybe Int)
+lookupSNOf sn = do
   st <- readIORef hcState
-  pure $ case IM.lookup (hashStableName sn) st.hcSns of
-    Nothing -> Nothing
-    Just bucket -> lookupBucket sn bucket
+  pure $ IM.lookup (hashStableName sn) st.hcSns >>= lookupBucket sn
   where
     lookupBucket :: StableName x -> [(SomeSN, Int)] -> Maybe Int
     lookupBucket _ [] = Nothing
-    lookupBucket sn ((SomeSN sn', i):rest)
-      | eqStableName sn sn' = Just i
-      | otherwise = lookupBucket sn rest
+    lookupBucket sn' ((SomeSN sn'', i):rest)
+      | eqStableName sn' sn'' = Just i
+      | otherwise = lookupBucket sn' rest
 
 recordSN :: Expr a -> Int -> IO ()
 recordSN e i = do
@@ -272,25 +275,51 @@ freshOpaque e = do
   bounded i
   pure (e, i)
 
-go :: Expr a -> IO (Expr a, Int)
-go e = do
-  m <- lookupSN e
-  case m of
-    Just i  -> pure (e, i)
-    Nothing -> goBuild e
+-- | Results for the nodes met so far in one traversal, by StableName: nodes that are not
+-- canonical have no id to memoize by, and without it a shared one is redone once per path to it
+type SNMemo v = IORef (IM.IntMap [(SomeSN, v)])
 
-goBuild :: Expr a -> IO (Expr a, Int)
-goBuild e = case shape e of
+newSNMemo :: IO (SNMemo v)
+newSNMemo = newIORef IM.empty
+
+snMemoLookup :: SNMemo v -> StableName x -> IO (Maybe v)
+snMemoLookup ref sn = find . IM.findWithDefault [] (hashStableName sn) <$> readIORef ref
+  where
+    find [] = Nothing
+    find ((SomeSN sn', v):rest)
+      | eqStableName sn sn' = Just v
+      | otherwise = find rest
+
+snMemoInsert :: SNMemo v -> StableName x -> v -> IO ()
+snMemoInsert ref sn v = modifyIORef' ref (IM.insertWith (++) (hashStableName sn) [(SomeSN sn, v)])
+
+-- | Canonical copies of the non-canonical nodes met so far in one 'hashConsExprIO' call
+type Built = SNMemo (AnyExpr, Int)
+
+go :: Built -> Expr a -> IO (Expr a, Int)
+go built e = do
+  sn <- stableName e
+  lookupSNOf sn >>= \case
+    Just i  -> pure (e, i)
+    Nothing -> snMemoLookup built sn >>= \case
+      Just (AnyExpr c, i) -> pure (unsafeCoerce c, i)
+      Nothing -> do
+        r@(c, i) <- goBuild built e
+        snMemoInsert built sn (AnyExpr c, i)
+        pure r
+
+goBuild :: Built -> Expr a -> IO (Expr a, Int)
+goBuild built e = case shape e of
   Untabled -> freshOpaque e
   Unkeyed _ -> freshOpaque e
   Keyed tab payload -> case e of
     -- the traversals treat it as a leaf, but its address is a term
     AbstractStore a mw -> do
-      (a', ia) <- go a
+      (a', ia) <- go built a
       recanon tab (exprRank e, payload, [ia]) (AbstractStore a' mw)
     _ -> do
       ids <- newIORef []
-      e' <- mapChildrenM (\c -> do (c', i) <- go c; modifyIORef' ids (i :); pure c') e
+      e' <- mapChildrenM (\c -> do (c', i) <- go built c; modifyIORef' ids (i :); pure c') e
       childIds <- readIORef ids
       recanon tab (exprRank e, payload, reverse childIds) e'
 
@@ -305,28 +334,35 @@ runRewrite (Rewrite f) = f
 -- original object when nothing changed, so 'untilFixpoint' sees convergence by pointer equality.
 -- Results are forced: a thunk never has the pointer identity of the node it evaluates to.
 memoFixTraverse :: StaticPtr Rewrite -> Expr b -> Expr b
-memoFixTraverse pass root = unsafePerformIO (goM root)
+memoFixTraverse pass root = unsafePerformIO $ do
+  local <- newSNMemo
+  let goM :: Expr x -> IO (Expr x)
+      goM n = do
+        sn <- stableName n
+        mid <- lookupSNOf sn
+        case (mid, memoTable n) of
+          (Just i, Just tab) -> do
+            memos <- readIORef passMemos
+            case IM.lookup i (tab.memo (M.findWithDefault emptyMT key memos)) of
+              Just r  -> pure r
+              Nothing -> do
+                r <- rebuild goM n
+                atomicModifyIORef' passMemos $ \ms ->
+                  let mt = M.findWithDefault emptyMT key ms
+                  in (M.insert key (tab.setMemo mt (IM.insert i r (tab.memo mt))) ms, ())
+                pure r
+          _ -> snMemoLookup local sn >>= \case
+            Just (AnyExpr r) -> pure (unsafeCoerce r)
+            Nothing -> do
+              r <- rebuild goM n
+              snMemoInsert local sn (AnyExpr r)
+              pure r
+  goM root
   where
     key = staticKey pass
 
     fi :: Expr x -> Expr x
     fi x = hashConsExpr (runRewrite (deRefStaticPtr pass) x)
-
-    goM :: Expr x -> IO (Expr x)
-    goM n = do
-      mid <- lookupSN n
-      case (mid, memoTable n) of
-        (Just i, Just tab) -> do
-          memos <- readIORef passMemos
-          case IM.lookup i (tab.memo (M.findWithDefault emptyMT key memos)) of
-            Just r  -> pure r
-            Nothing -> do
-              r <- rebuild n
-              atomicModifyIORef' passMemos $ \ms ->
-                let mt = M.findWithDefault emptyMT key ms
-                in (M.insert key (tab.setMemo mt (IM.insert i r (tab.memo mt))) ms, ())
-              pure r
-        _ -> rebuild n
 
     memoTable :: Expr x -> Maybe (Table x)
     memoTable n = case shape n of
@@ -334,8 +370,8 @@ memoFixTraverse pass root = unsafePerformIO (goM root)
       Unkeyed tab -> Just tab
       Untabled -> Nothing
 
-    rebuild :: Expr x -> IO (Expr x)
-    rebuild orig = do
+    rebuild :: (forall y . Expr y -> IO (Expr y)) -> Expr x -> IO (Expr x)
+    rebuild goM orig = do
       changed <- newIORef False
       new <- mapChildrenM (\c -> do c' <- goM c; unless (ptrEq c' c) (writeIORef changed True); pure c') orig
       isChanged <- readIORef changed
@@ -347,6 +383,27 @@ memoFixTraverse pass root = unsafePerformIO (goM root)
 {-# NOINLINE memoFixTraverse #-}
 
 data AnyExpr = forall x. AnyExpr (Expr x)
+
+-- | 'mapExprM' in 'Maybe', visiting each shared node once: Nothing as soon as the function is
+-- Nothing anywhere. The results are not hash-consed.
+memoMapExprMaybe :: (forall a . Expr a -> Maybe (Expr a)) -> Expr b -> Maybe (Expr b)
+memoMapExprMaybe f root = unsafePerformIO $ do
+  local <- newSNMemo
+  let goM :: Expr x -> MaybeT IO (Expr x)
+      goM n = do
+        sn <- lift (stableName n)
+        lift (snMemoLookup local sn) >>= \case
+          Just (AnyExpr r) -> pure (unsafeCoerce r)
+          Nothing -> do
+            new <- mapChildrenM goM n
+            -- as in mapExprM, the function is not applied to a contract itself
+            r <- case n of
+              C {} -> pure new
+              _ -> MaybeT (pure (f new))
+            lift (snMemoInsert local sn (AnyExpr r))
+            pure r
+  runMaybeT (goM root)
+{-# NOINLINE memoMapExprMaybe #-}
 
 -- | The id of a canonical node. Ids only grow, so a node keeps its id, or loses it when
 -- the tables are reset: a memo keyed by it misses then, but is never wrong.
@@ -360,9 +417,15 @@ nodeId e = unsafePerformIO (lookupSN e)
 memoMapExpr :: (forall a . Expr a -> Expr a) -> Expr b -> Expr b
 memoMapExpr f root = unsafePerformIO $ do
   memo <- newIORef IM.empty
+  local <- newSNMemo
   let goM :: Expr x -> IO (Expr x)
-      goM n = lookupSN n >>= \case
-        Nothing -> rebuild n
+      goM n = stableName n >>= \sn -> lookupSNOf sn >>= \case
+        Nothing -> snMemoLookup local sn >>= \case
+          Just (AnyExpr r) -> pure (unsafeCoerce r)
+          Nothing -> do
+            r <- rebuild n
+            snMemoInsert local sn (AnyExpr r)
+            pure r
         Just i -> IM.lookup i <$> readIORef memo >>= \case
           -- equal ids are the same node, so of the same type
           Just (AnyExpr r) -> pure (unsafeCoerce r)
@@ -380,15 +443,19 @@ memoMapExpr f root = unsafePerformIO $ do
 {-# NOINLINE memoMapExpr #-}
 
 -- | The canonical nodes a traversal has visited
-newtype Seen = Seen (IORef IS.IntSet)
+data Seen = Seen (IORef IS.IntSet) (SNMemo ())
 
 newSeen :: IO Seen
-newSeen = Seen <$> newIORef IS.empty
+newSeen = Seen <$> newIORef IS.empty <*> newSNMemo
 
--- | Whether this is the first visit of the node; always for a node that is not canonical
+-- | Whether this is the first visit of the node
 firstVisit :: Seen -> Expr a -> IO Bool
-firstVisit (Seen ref) e = lookupSN e >>= \case
-  Nothing -> pure True
-  Just i -> do
-    s <- readIORef ref
-    if IS.member i s then pure False else writeIORef ref (IS.insert i s) >> pure True
+firstVisit (Seen ref other) e = do
+  sn <- stableName e
+  lookupSNOf sn >>= \case
+    Nothing -> snMemoLookup other sn >>= \case
+      Just () -> pure False
+      Nothing -> snMemoInsert other sn () >> pure True
+    Just i -> do
+      s <- readIORef ref
+      if IS.member i s then pure False else writeIORef ref (IS.insert i s) >> pure True

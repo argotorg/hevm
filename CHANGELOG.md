@@ -178,6 +178,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes of zero.
 
 ## Changed
+- `hevm equivalence` first checks whether the path conditions of a pair of end states can hold together,
+  and only then whether their results differ, so pairs of exclusive paths skip the larger query.
 - A word subterm that a solver query uses more than once is defined once with
   `define-fun` and referred to by name, instead of being written out at every use.
 - `mapExpr` visits each hash-consed node once per call, and the simplifier's
@@ -281,6 +283,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of simplifying an ITE of them.
 
 ## Fixed
+- Exploration no longer hangs on path conditions with deeply shared terms, e.g. keccaks of memory
+  holding earlier keccaks built with `MSTORE8`: `JoinBytes` terms are now hash-consed, hash-consing
+  builds a shared non-canonical subterm once, and the path-condition simplifiers compare hash-consed
+  terms between rounds.
+- Rewriting, folding, simplifying and storage decomposition of terms that are not hash-consed, e.g.
+  the end states of `hevm equivalence`, visit each shared subterm once instead of once per path to it.
+- The keccak injectivity and distance assumptions compute the length of each keccak's input once, from
+  its chain of writes, instead of rewriting the whole input for every pair of keccaks.
+- SMT queries no longer repeat shared terms in the keccak assumptions and the abstract arithmetic
+  lemmas: these now name buffers and shared words as the rest of the query does, instead of writing
+  out e.g. a copy into memory byte by byte in each lemma.
+- Collecting the variables and buffer reads an SMT query declares is linear in the number of props,
+  instead of quadratic.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

@@ -64,6 +64,7 @@ import Numeric (readHex, readBin, showHex)
 import Witch (into, unsafeInto)
 import EVM.Format (formatProp)
 
+import Data.Bifunctor (first)
 import EVM.CSE
 import EVM.Expr (bufLengthEnv, bufLength, minLength, inRange)
 import EVM.Expr qualified as Expr
@@ -170,10 +171,9 @@ data AbstractQuery = AbstractQuery
 -- | Assert props with abstract div/mod/mul (uninterpreted functions + lemmas).
 assertPropsAbstract :: Config -> [Prop] -> Err AbstractQuery
 assertPropsAbstract conf ps = do
-  base@(SMT2 _ _ goalPs) <- (<> SMT2 mempty decompStores mempty) <$> assertPropsHelperWith AbstractArith conf.simp divModAbstractDecls psDecomp
-  -- Lemmas and ground truth come from the helper's concretized props, the ones
-  -- the goal is encoded from: raw props can keep storage reads that simplify
-  -- away in the goal, so their terms would not match.
+  (base, goalPs) <- first (<> SMT2 mempty decompStores mempty) <$> assertPropsHelperShared AbstractArith conf.simp divModAbstractDecls psDecomp
+  -- Lemmas and ground truth come from the terms the goal is encoded from, after CSE: raw
+  -- props keep storage reads that simplify away, and inline every buffer in every lemma.
   let (share, terms) = shareTerms goalPs
       enc = exprToSMTWith AbstractArith . share
   termDefs <- mapM defineTerm terms
@@ -200,7 +200,12 @@ assertPropsAbstract conf ps = do
 -- because we make use of it to verify the correctness of our simplification
 -- passes through property-based testing.
 assertPropsHelperWith :: ArithEncoding -> Bool -> [SMTEntry] -> [Prop]  -> Err SMT2
-assertPropsHelperWith arithEnc simp extraDecls psPreConc = do
+assertPropsHelperWith arithEnc simp extraDecls ps = fst <$> assertPropsHelperShared arithEnc simp extraDecls ps
+
+-- | Also returns the props as encoded, after CSE, with the definitions of the names they
+-- use as equalities: together, every term the query mentions. The equalities are not asserted.
+assertPropsHelperShared :: ArithEncoding -> Bool -> [SMTEntry] -> [Prop]  -> Err (SMT2, [Prop])
+assertPropsHelperShared arithEnc simp extraDecls psPreConc = do
  encs <- mapM (propToSMTWith arithEnc) psShared
  intermediates <- declareIntermediatesWith arithEnc bufs stores
  sharedDefs <- mapM (\(name, body) -> do
@@ -208,14 +213,14 @@ assertPropsHelperWith arithEnc simp extraDecls psPreConc = do
    pure $ SMTCommand $ "(define-fun " <> fromText name <> " () (_ BitVec 256) " <> encoded <> ")") wordDefs
  readAssumes' <- readAssumes
  keccakAssertions' <- keccakAssertions
- frameCtxs <- (declareFrameContext . nubOrd $ foldl' (<>) [] frameCtx)
- blockCtxs <- (declareBlockContext . nubOrd $ foldl' (<>) [] blockCtx)
- pure $ prelude
+ frameCtxs <- (declareFrameContext . nubOrd $ concat frameCtx)
+ blockCtxs <- (declareBlockContext . nubOrd $ concat blockCtx)
+ pure . (, encodedPs) $ prelude
   <> SMT2 (SMTScript extraDecls) mempty mempty
   <> SMT2 (SMTScript (declareAbstractStores abstractStores)) mempty mempty
   <> declareConstrainAddrs addresses
   <> (declareBufs toDeclarePsElim bufs stores)
-  <> (declareVars . nubOrd $ foldl' (<>) [] allVars)
+  <> (declareVars . nubOrd $ concat allVars)
   <> frameCtxs
   <> blockCtxs
   <> SMT2 (SMTScript intermediates) mempty mempty
@@ -227,8 +232,14 @@ assertPropsHelperWith arithEnc simp extraDecls psPreConc = do
   where
     ps = if simp then Expr.concKeccakSimpProps psPreConc else Expr.concKeccakProps psPreConc
     (psElim, bufs, stores) = eliminateProps ps
-    -- declarations come from psElim: the shared names are defined, not declared
-    (psShared, wordDefs) = shareWords psElim
+    -- declarations come from psElim: the shared names are defined, not declared. The keccak
+    -- assumptions share too: each pair of keccaks repeats both inputs' words
+    (sharedAll, wordDefs) = shareWords (psElim <> map Expr.hashConsProp keccAssump)
+    (psShared, keccAssumpShared) = splitAt (length psElim) sharedAll
+    encodedPs = psShared
+      <> [PEq (Var n) b | (n, b) <- wordDefs]
+      <> [PEq (GVar (BufVar i)) b | (i, b) <- Map.toList bufs]
+      <> [PEq (GVar (StoreVar i)) b | (i, b) <- Map.toList stores]
 
     -- Props storing info that need declaration(s)
     toDeclarePs     = ps <> keccAssump <> keccComp
@@ -253,7 +264,7 @@ assertPropsHelperWith arithEnc simp extraDecls psPreConc = do
     keccAssump = keccakAssumptions bufs $ Set.toList allKeccaks
     keccComp = [(PEq (Lit l) (Keccak buf)) | (buf, l) <- Set.toList concreteKecc]
     keccakAssertions = do
-      assumps <- mapM (assertSMTWith arithEnc) keccAssump
+      assumps <- mapM (assertSMTWith arithEnc) keccAssumpShared
       comps <- mapM (assertSMTWith arithEnc) keccComp
       pure $ ((SMTComment "keccak assumptions") : assumps) <> ((SMTComment "keccak computations") : comps)
 
@@ -352,7 +363,7 @@ findStorageReads p = foldPropOnce go mempty p
     baseIsAbstractStore (GVar _) = internalError "Unexpected GVar"
 
 findBufferAccess :: TraversableTerm a => [a] -> [(Expr EWord, Expr EWord, Expr Buf)]
-findBufferAccess = foldl' (foldTermOnce go) mempty
+findBufferAccess = concatMap (foldTermOnce go mempty)
   where
     go :: Expr a -> [(Expr EWord, Expr EWord, Expr Buf)]
     go = \case

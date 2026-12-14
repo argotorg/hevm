@@ -139,6 +139,7 @@ module EVM.Expr
   , concKeccakSimpExpr
   , concKeccakProps
   , concKeccakSimpProps
+  , hashConsProp
   , concKeccakOnePass
   , checkLHSConstProp
   , checkLHSConst
@@ -1583,7 +1584,7 @@ decomposeStorage = go
 -- | Decomposes the storage of all the props, or of none of them
 decomposeStorageProps :: [Prop] -> Maybe [Prop]
 decomposeStorageProps props
-  | all safeToDecomposeProp props && noSlotClash = mapM (mapPropM decomposeStorage) props
+  | all safeToDecomposeProp props && noSlotClash = mapM (mapPropChildrenM (HC.memoMapExprMaybe decomposeStorage)) props
   | otherwise = Nothing
   where
     -- A logical store is named by its slot alone, so an array and a mapping on the same slot
@@ -2131,7 +2132,7 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
 simplifyProps :: [Prop] -> [Prop]
 simplifyProps ps = if cannotBeSat then [PBool False] else simplified
   where
-    simplified = untilFixpoint goOne ps
+    simplified = untilFixpoint (map hashConsProp . goOne) (map hashConsProp ps)
     cannotBeSat = PBool False `elem` simplified || contradicts (shiftedBounds simplified)
     -- a term's bounds exclude each other, or every value its structure allows
     contradicts bs = any (\(Bounds l h _) -> l > h) bs || any (isNothing . wrapInterval bs) (Map.keys bs)
@@ -2142,10 +2143,11 @@ simplifyProps ps = if cannotBeSat then [PBool False] else simplified
 -- | Evaluate the provided proposition down to its most concrete result
 -- Also simplifies the inner Expr, if it exists
 simplifyProp :: Prop -> Prop
-simplifyProp prop =
-  let new = mapProp' go (simpInnerExpr prop)
-  in if (new == prop) then prop else simplifyProp new
+simplifyProp = fixp . hashConsProp
   where
+    fixp prop =
+      let new = hashConsProp (mapProp' go (simpInnerExpr prop))
+      in if new == prop then prop else fixp new
     isBoolLike :: Expr EWord -> Bool
     isBoolLike = \case
       LT{} -> True
@@ -2717,11 +2719,16 @@ concKeccakSimpExpr orig = untilFixpoint (simplifyNoLitToKeccak . (mapExprShared 
 -- Needed because if it also simplified, we may not find some simplification errors, as
 -- simplification would always be ON
 concKeccakProps :: [Prop] -> [Prop]
-concKeccakProps orig = untilFixpoint (map (mapProp concKeccakOnePass)) orig
+concKeccakProps orig = untilFixpoint (map (hashConsProp . mapPropShared (static (HC.Rewrite concKeccakOnePass)))) (map hashConsProp orig)
 
 -- As above, but also simplify, to fixedpoint
 concKeccakSimpProps :: [Prop] -> [Prop]
-concKeccakSimpProps orig = untilFixpoint (simplifyProps . map (mapProp concKeccakOnePass)) orig
+concKeccakSimpProps orig = untilFixpoint (map hashConsProp . simplifyProps . map (mapPropShared (static (HC.Rewrite concKeccakOnePass)))) (map hashConsProp orig)
+
+-- | Canonical props converge by pointer equality in 'untilFixpoint'; a structural '==' on
+-- equal but separately built DAGs walks them as trees
+hashConsProp :: Prop -> Prop
+hashConsProp = runIdentity . mapPropChildrenM (Identity . HC.hashConsExpr)
 
 -- Simplifies in case the input to the Keccak is of specific array/map format and
 --            can be simplified into a concrete value
