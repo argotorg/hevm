@@ -1370,13 +1370,7 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
                 pushTrace $ ErrorTrace CallDepthLimitReached
                 next
               else continue (toGas gas')
-        case (fromBal, xValue) of
-          -- we're not transferring any value, and can skip the balance check
-          (_, Lit 0) -> burn (cost - gas') checkCallDepth
-
-          -- from is in the state, we check if they have enough balance
-          (Just fb, _) -> do
-            burn (cost - gas') $
+            checkBalance fb = burn (cost - gas') $
               branch (?conf).maxDepth (Expr.gt xValue fb) $ \case
                 True -> do
                   assign' (#state % #stack) (literalWord 0 : xs)
@@ -1384,17 +1378,18 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
                   pushTrace $ ErrorTrace (BalanceTooLow xValue this.balance)
                   next
                 False -> checkCallDepth
-
-          -- from is not in the state, we insert it if safe to do so and run the checks again
+        case (fromBal, xValue) of
+          (_, Lit 0) -> burn (cost - gas') checkCallDepth
+          (Just fb, _) -> checkBalance fb
           (Nothing, _) -> case from of
             LitAddr _ -> do
-              -- insert an entry in the state
+              -- A prank can introduce a new caller. Reuse the original fee
+              -- because costOfCall has already warmed the target.
               let contract = case vm.config.baseState of
                     AbstractBase -> unknownContract from
                     EmptyBase -> emptyContract
               (#env % #contracts) %= (Map.insert from contract)
-              -- run callChecks again
-              callChecks this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs continue
+              checkBalance contract.balance
 
             -- adding a symbolic address into the state here would be unsound (due to potential aliasing)
             SymAddr _ -> unexpectedSymArg "Attempting to transfer eth from a symbolic address that is not present in the state" [from]
