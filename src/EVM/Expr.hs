@@ -73,6 +73,7 @@ module EVM.Expr
   , maxBytes
   , copySlice
   , canonKeccakBuf
+  , keccakIteSplit
   , writeByte
   , writeWord
   , bufLength
@@ -933,6 +934,27 @@ canonKeccakBuf buf = case bufLength buf of
       ReadWord _ _ -> True
       ReadByte _ _ -> True
       _ -> False
+
+-- | A merged mapping key can select among literal words. Keep each concrete
+-- preimage so the solver can distinguish its hash from literal storage slots.
+keccakIteSplit :: Expr Buf -> Maybe (Expr EWord, [ByteString])
+keccakIteSplit buf = do
+  result@(_, _ : _ : _) <- go 16 id buf
+  pure result
+  where
+    -- Apply outer writes last so overlapping writes retain their order.
+    go :: Int -> (Expr Buf -> Expr Buf) -> Expr Buf -> Maybe (Expr EWord, [ByteString])
+    go _ writes base@(ConcreteBuf _) = case writes base of
+      input@(ConcreteBuf bs) -> Just (Keccak input, [bs])
+      _ -> Nothing
+    go limit writes (WriteWord i@(Lit _) (ITE c t f) b) | limit > 1 = do
+      -- Reserve one leaf for the other branch before descending.
+      (yes, xs) <- go (limit - 1) writes (WriteWord i t b)
+      (no, ys) <- go (limit - length xs) writes (WriteWord i f b)
+      pure (if yes == no then yes else ITE c yes no, xs <> ys)
+    go limit writes (WriteWord i@(Lit _) w b)
+      | isLitWord w = go limit (writes . writeWord i w) b
+    go _ _ _ = Nothing
 
 -- | Known differences in keccak inputs, checking lengths and at most eight words.
 keccakInputsDiffer :: Expr Buf -> Expr Buf -> Bool
