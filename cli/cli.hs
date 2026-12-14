@@ -1,8 +1,8 @@
 -- Main file of the hevm CLI program
 
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveAnyClass #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Main where
@@ -23,7 +23,9 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Data.Version (showVersion)
 import Data.Word (Word64)
+#ifdef GIT_INFO
 import GitHash
+#endif
 import Numeric.Natural (Natural)
 import Optics.Core ((&), set)
 import Options.Generic as OptionsGeneric
@@ -338,12 +340,12 @@ data InitialStorage
   deriving (Show, Read, OptionsGeneric.ParseField)
 
 getFullVersion :: [Char]
-getFullVersion = showVersion Paths.version <> " [" <> gitVersion <> "]"
+getFullVersion = showVersion Paths.version
+#ifdef GIT_INFO
+  <> either (const "") formatGitInfo $$tGitInfoCwdTry
   where
-    gitInfo = $$tGitInfoCwdTry
-    gitVersion = case gitInfo of
-      Right val -> "git rev " <> giBranch val <>  "@" <> giHash val
-      Left _ -> "no git revision present"
+    formatGitInfo gitInfo = " [git rev " <> giBranch gitInfo <> "@" <> giHash gitInfo <> "]"
+#endif
 
 main :: IO ()
 main = do

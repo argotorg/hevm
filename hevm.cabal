@@ -45,6 +45,11 @@ flag debug
   default:     False
   manual:      True
 
+flag git-info
+  description: Include the Git branch and revision in the output of hevm version
+  default:     True
+  manual:      True
+
 source-repository head
   type:     git
   location: https://github.com/argotorg/hevm.git
@@ -244,6 +249,10 @@ executable hevm
   ghc-options: -threaded "-with-rtsopts=-N -A32m"
   if flag(devel)
     ghc-options: -rtsopts
+  if flag(git-info)
+    default-extensions: TemplateHaskell
+    cpp-options: -DGIT_INFO
+    build-depends: githash >= 0.1.5 && < 0.2
   other-modules:
     Paths_hevm
   autogen-modules:
@@ -261,7 +270,6 @@ executable hevm
     text,
     mtl,
     optics-core,
-    githash                           >= 0.1.5 && < 0.2,
     witch,
     unliftio-core,
     split,

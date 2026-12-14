@@ -78,9 +78,10 @@
 
         # base hevm derivation.
         # parameterized on the pkgs definition to allow use of `pkgsStatic` or `pkgs` as needed.
-        hevmBase = ps :
+        hevmBase = hevmWithOptions "-f-git-info";
+        hevmWithOptions = options: ps:
           ps.lib.pipe
-            (((hspkgs ps).callCabal2nix "hevm" ./. {
+            (((hspkgs ps).callCabal2nixWithOptions "hevm" ./. options {
               secp256k1 = ps.secp256k1;
             }).overrideAttrs(final: prev: {
               HEVM_SOLIDITY_REPO = solidity;
@@ -207,7 +208,8 @@
         devShells.default = let
           libraryPath = "${pkgs.lib.makeLibraryPath [ pkgs.libff pkgs.secp256k1 pkgs.gmp ]}";
         in (hspkgs pkgs).shellFor {
-          packages = _: [ (hevmBase pkgs) ];
+          # Cabal runs in the checkout here, so include its default Git dependencies.
+          packages = _: [ (hevmWithOptions "" pkgs) ];
           doBenchmark = true;
           buildInputs = [
             pkgs.curl
