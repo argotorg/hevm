@@ -73,7 +73,7 @@
           configureFlags = attrs.configureFlags ++ [ "--enable-static" ];
         }));
 
-        hspkgs = ps: ps.haskell.packages.ghc912;
+        hspkgs = ps: ps.haskell.packages.ghc9124;
         hlib = pkgs.haskell.lib;
 
         # base hevm derivation.
@@ -207,7 +207,17 @@
 
         devShells.default = let
           libraryPath = "${pkgs.lib.makeLibraryPath [ pkgs.libff pkgs.secp256k1 pkgs.gmp ]}";
-        in (hspkgs pkgs).shellFor {
+          devPackages = (hspkgs pkgs).override {
+            overrides = final: prev: {
+              # Match GHC 9.12.4's Cabal for both the CLI and Hoogle's dependencies.
+              cabal-install = final.cabal-install_3_14_2_0;
+              # GHC 9.12.4 panics when profiling ghcide. Its consumers must match.
+              ghcide = hlib.disableLibraryProfiling prev.ghcide;
+              hls-test-utils = hlib.disableLibraryProfiling prev.hls-test-utils;
+              haskell-language-server = hlib.disableLibraryProfiling prev.haskell-language-server;
+            };
+          };
+        in devPackages.shellFor {
           # Cabal runs in the checkout here, so include its default Git dependencies.
           packages = _: [ (hevmWithOptions "" pkgs) ];
           doBenchmark = true;
@@ -216,9 +226,9 @@
             pkgs.mdbook
             pkgs.mdbook-mermaid
             pkgs.yarn
-            (hspkgs pkgs).cabal-install
-            (hspkgs pkgs).eventlog2html
-            (hspkgs pkgs).haskell-language-server
+            devPackages.cabal-install
+            devPackages.eventlog2html
+            devPackages.haskell-language-server
             empty-smt-solver.packages.${system}.default
           ] ++ testDeps;
           withHoogle = true;
