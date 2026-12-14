@@ -207,7 +207,7 @@ hashConsExpr e = unsafePerformIO (hashConsExprIO e)
 hashConsExprIO :: Expr a -> IO (Expr a)
 hashConsExprIO e = do
   en <- readIORef hcEnabled
-  if en then do { built <- newIORef IM.empty; fst <$> go built e } else pure e
+  if en then do { built <- newSNMemo; fst <$> go built e } else pure e
 
 -- GHC's makeStableName# reads the stable name table after releasing its lock, so a
 -- concurrent call that grows (reallocates) the table makes it read freed memory,
@@ -272,30 +272,38 @@ freshOpaque e = do
   bounded i
   pure (e, i)
 
--- | Canonical copies of the non-canonical nodes met so far in one 'hashConsExprIO' call, by the
--- StableName of the original: without it a shared subterm is rebuilt once per path to it
-type Built = IORef (IM.IntMap [(SomeSN, AnyExpr, Int)])
+-- | Results for the nodes met so far in one traversal, by StableName: nodes that are not
+-- canonical have no id to memoize by, and without it a shared one is redone once per path to it
+type SNMemo v = IORef (IM.IntMap [(SomeSN, v)])
+
+newSNMemo :: IO (SNMemo v)
+newSNMemo = newIORef IM.empty
+
+snMemoLookup :: SNMemo v -> StableName x -> IO (Maybe v)
+snMemoLookup ref sn = find . IM.findWithDefault [] (hashStableName sn) <$> readIORef ref
+  where
+    find [] = Nothing
+    find ((SomeSN sn', v):rest)
+      | eqStableName sn sn' = Just v
+      | otherwise = find rest
+
+snMemoInsert :: SNMemo v -> StableName x -> v -> IO ()
+snMemoInsert ref sn v = modifyIORef' ref (IM.insertWith (++) (hashStableName sn) [(SomeSN sn, v)])
+
+-- | Canonical copies of the non-canonical nodes met so far in one 'hashConsExprIO' call
+type Built = SNMemo (AnyExpr, Int)
 
 go :: Built -> Expr a -> IO (Expr a, Int)
 go built e = do
   sn <- stableName e
-  m <- lookupSNOf sn
-  case m of
+  lookupSNOf sn >>= \case
     Just i  -> pure (e, i)
-    Nothing -> do
-      done <- IM.lookup (hashStableName sn) <$> readIORef built
-      case done >>= findBuilt sn of
-        Just (AnyExpr c, i) -> pure (unsafeCoerce c, i)
-        Nothing -> do
-          r@(c, i) <- goBuild built e
-          modifyIORef' built (IM.insertWith (++) (hashStableName sn) [(SomeSN sn, AnyExpr c, i)])
-          pure r
-  where
-    findBuilt :: StableName x -> [(SomeSN, AnyExpr, Int)] -> Maybe (AnyExpr, Int)
-    findBuilt _ [] = Nothing
-    findBuilt sn' ((SomeSN sn'', c, i):rest)
-      | eqStableName sn' sn'' = Just (c, i)
-      | otherwise = findBuilt sn' rest
+    Nothing -> snMemoLookup built sn >>= \case
+      Just (AnyExpr c, i) -> pure (unsafeCoerce c, i)
+      Nothing -> do
+        r@(c, i) <- goBuild built e
+        snMemoInsert built sn (AnyExpr c, i)
+        pure r
 
 goBuild :: Built -> Expr a -> IO (Expr a, Int)
 goBuild built e = case shape e of
@@ -323,28 +331,35 @@ runRewrite (Rewrite f) = f
 -- original object when nothing changed, so 'untilFixpoint' sees convergence by pointer equality.
 -- Results are forced: a thunk never has the pointer identity of the node it evaluates to.
 memoFixTraverse :: StaticPtr Rewrite -> Expr b -> Expr b
-memoFixTraverse pass root = unsafePerformIO (goM root)
+memoFixTraverse pass root = unsafePerformIO $ do
+  local <- newSNMemo
+  let goM :: Expr x -> IO (Expr x)
+      goM n = do
+        sn <- stableName n
+        mid <- lookupSNOf sn
+        case (mid, memoTable n) of
+          (Just i, Just tab) -> do
+            memos <- readIORef passMemos
+            case IM.lookup i (tab.memo (M.findWithDefault emptyMT key memos)) of
+              Just r  -> pure r
+              Nothing -> do
+                r <- rebuild goM n
+                atomicModifyIORef' passMemos $ \ms ->
+                  let mt = M.findWithDefault emptyMT key ms
+                  in (M.insert key (tab.setMemo mt (IM.insert i r (tab.memo mt))) ms, ())
+                pure r
+          _ -> snMemoLookup local sn >>= \case
+            Just (AnyExpr r) -> pure (unsafeCoerce r)
+            Nothing -> do
+              r <- rebuild goM n
+              snMemoInsert local sn (AnyExpr r)
+              pure r
+  goM root
   where
     key = staticKey pass
 
     fi :: Expr x -> Expr x
     fi x = hashConsExpr (runRewrite (deRefStaticPtr pass) x)
-
-    goM :: Expr x -> IO (Expr x)
-    goM n = do
-      mid <- lookupSN n
-      case (mid, memoTable n) of
-        (Just i, Just tab) -> do
-          memos <- readIORef passMemos
-          case IM.lookup i (tab.memo (M.findWithDefault emptyMT key memos)) of
-            Just r  -> pure r
-            Nothing -> do
-              r <- rebuild n
-              atomicModifyIORef' passMemos $ \ms ->
-                let mt = M.findWithDefault emptyMT key ms
-                in (M.insert key (tab.setMemo mt (IM.insert i r (tab.memo mt))) ms, ())
-              pure r
-        _ -> rebuild n
 
     memoTable :: Expr x -> Maybe (Table x)
     memoTable n = case shape n of
@@ -352,8 +367,8 @@ memoFixTraverse pass root = unsafePerformIO (goM root)
       Unkeyed tab -> Just tab
       Untabled -> Nothing
 
-    rebuild :: Expr x -> IO (Expr x)
-    rebuild orig = do
+    rebuild :: (forall y . Expr y -> IO (Expr y)) -> Expr x -> IO (Expr x)
+    rebuild goM orig = do
       changed <- newIORef False
       new <- mapChildrenM (\c -> do c' <- goM c; unless (ptrEq c' c) (writeIORef changed True); pure c') orig
       isChanged <- readIORef changed
@@ -378,9 +393,15 @@ nodeId e = unsafePerformIO (lookupSN e)
 memoMapExpr :: (forall a . Expr a -> Expr a) -> Expr b -> Expr b
 memoMapExpr f root = unsafePerformIO $ do
   memo <- newIORef IM.empty
+  local <- newSNMemo
   let goM :: Expr x -> IO (Expr x)
-      goM n = lookupSN n >>= \case
-        Nothing -> rebuild n
+      goM n = stableName n >>= \sn -> lookupSNOf sn >>= \case
+        Nothing -> snMemoLookup local sn >>= \case
+          Just (AnyExpr r) -> pure (unsafeCoerce r)
+          Nothing -> do
+            r <- rebuild n
+            snMemoInsert local sn (AnyExpr r)
+            pure r
         Just i -> IM.lookup i <$> readIORef memo >>= \case
           -- equal ids are the same node, so of the same type
           Just (AnyExpr r) -> pure (unsafeCoerce r)
