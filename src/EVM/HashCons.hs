@@ -25,6 +25,7 @@ module EVM.HashCons
   , setHashConsLimit
   , memoFixTraverse
   , memoMapExpr
+  , memoMapExprMaybe
   , AnyExpr(..)
   , nodeId
   , Seen
@@ -41,6 +42,8 @@ import Data.IntSet qualified as IS
 import Control.Concurrent (yield)
 import Control.Exception (evaluate, mask_)
 import Control.Monad (unless, when)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Maybe (MaybeT(..))
 import Data.Word (Word8)
 import Data.Text (Text)
 import Data.ByteString (ByteString)
@@ -381,6 +384,27 @@ memoFixTraverse pass root = unsafePerformIO $ do
 
 data AnyExpr = forall x. AnyExpr (Expr x)
 
+-- | 'mapExprM' in 'Maybe', visiting each shared node once: Nothing as soon as the function is
+-- Nothing anywhere. The results are not hash-consed.
+memoMapExprMaybe :: (forall a . Expr a -> Maybe (Expr a)) -> Expr b -> Maybe (Expr b)
+memoMapExprMaybe f root = unsafePerformIO $ do
+  local <- newSNMemo
+  let goM :: Expr x -> MaybeT IO (Expr x)
+      goM n = do
+        sn <- lift (stableName n)
+        lift (snMemoLookup local sn) >>= \case
+          Just (AnyExpr r) -> pure (unsafeCoerce r)
+          Nothing -> do
+            new <- mapChildrenM goM n
+            -- as in mapExprM, the function is not applied to a contract itself
+            r <- case n of
+              C {} -> pure new
+              _ -> MaybeT (pure (f new))
+            lift (snMemoInsert local sn (AnyExpr r))
+            pure r
+  runMaybeT (goM root)
+{-# NOINLINE memoMapExprMaybe #-}
+
 -- | The id of a canonical node. Ids only grow, so a node keeps its id, or loses it when
 -- the tables are reset: a memo keyed by it misses then, but is never wrong.
 nodeId :: Expr a -> Maybe Int
@@ -419,15 +443,19 @@ memoMapExpr f root = unsafePerformIO $ do
 {-# NOINLINE memoMapExpr #-}
 
 -- | The canonical nodes a traversal has visited
-newtype Seen = Seen (IORef IS.IntSet)
+data Seen = Seen (IORef IS.IntSet) (SNMemo ())
 
 newSeen :: IO Seen
-newSeen = Seen <$> newIORef IS.empty
+newSeen = Seen <$> newIORef IS.empty <*> newSNMemo
 
--- | Whether this is the first visit of the node; always for a node that is not canonical
+-- | Whether this is the first visit of the node
 firstVisit :: Seen -> Expr a -> IO Bool
-firstVisit (Seen ref) e = lookupSN e >>= \case
-  Nothing -> pure True
-  Just i -> do
-    s <- readIORef ref
-    if IS.member i s then pure False else writeIORef ref (IS.insert i s) >> pure True
+firstVisit (Seen ref other) e = do
+  sn <- stableName e
+  lookupSNOf sn >>= \case
+    Nothing -> snMemoLookup other sn >>= \case
+      Just () -> pure False
+      Nothing -> snMemoInsert other sn () >> pure True
+    Just i -> do
+      s <- readIORef ref
+      if IS.member i s then pure False else writeIORef ref (IS.insert i s) >> pure True
