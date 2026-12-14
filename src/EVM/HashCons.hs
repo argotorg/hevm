@@ -181,7 +181,7 @@ shape = \case
   Xor{} -> ew P0; SHL{} -> ew P0; SHR{} -> ew P0; SAR{} -> ew P0
   EqByte{} -> ew P0; ReadWord{} -> ew P0; SLoad{} -> ew P0
   AddMod{} -> ew P0; MulMod{} -> ew P0; ITE{} -> ew P0
-  JoinBytes{} -> Unkeyed wordT
+  JoinBytes{} -> ew P0
   LitByte w -> Keyed byteT (PB8 w); IndexWord{} -> Keyed byteT P0; ReadByte{} -> Keyed byteT P0
   SymAddr t -> Keyed addrT (PT t); LitAddr a -> Keyed addrT (PAddr a)
   ConcreteBuf bs -> Keyed bufT (PBS bs); AbstractBuf t -> Keyed bufT (PT t)
@@ -207,7 +207,7 @@ hashConsExpr e = unsafePerformIO (hashConsExprIO e)
 hashConsExprIO :: Expr a -> IO (Expr a)
 hashConsExprIO e = do
   en <- readIORef hcEnabled
-  if en then fst <$> go e else pure e
+  if en then do { built <- newIORef IM.empty; fst <$> go built e } else pure e
 
 -- GHC's makeStableName# reads the stable name table after releasing its lock, so a
 -- concurrent call that grows (reallocates) the table makes it read freed memory,
@@ -232,18 +232,18 @@ stableName e = do
 
 -- A hit means the node is already canonical
 lookupSN :: Expr a -> IO (Maybe Int)
-lookupSN e = do
-  sn <- stableName e
+lookupSN e = stableName e >>= lookupSNOf
+
+lookupSNOf :: StableName (Expr a) -> IO (Maybe Int)
+lookupSNOf sn = do
   st <- readIORef hcState
-  pure $ case IM.lookup (hashStableName sn) st.hcSns of
-    Nothing -> Nothing
-    Just bucket -> lookupBucket sn bucket
+  pure $ IM.lookup (hashStableName sn) st.hcSns >>= lookupBucket sn
   where
     lookupBucket :: StableName x -> [(SomeSN, Int)] -> Maybe Int
     lookupBucket _ [] = Nothing
-    lookupBucket sn ((SomeSN sn', i):rest)
-      | eqStableName sn sn' = Just i
-      | otherwise = lookupBucket sn rest
+    lookupBucket sn' ((SomeSN sn'', i):rest)
+      | eqStableName sn' sn'' = Just i
+      | otherwise = lookupBucket sn' rest
 
 recordSN :: Expr a -> Int -> IO ()
 recordSN e i = do
@@ -272,25 +272,43 @@ freshOpaque e = do
   bounded i
   pure (e, i)
 
-go :: Expr a -> IO (Expr a, Int)
-go e = do
-  m <- lookupSN e
+-- | Canonical copies of the non-canonical nodes met so far in one 'hashConsExprIO' call, by the
+-- StableName of the original: without it a shared subterm is rebuilt once per path to it
+type Built = IORef (IM.IntMap [(SomeSN, AnyExpr, Int)])
+
+go :: Built -> Expr a -> IO (Expr a, Int)
+go built e = do
+  sn <- stableName e
+  m <- lookupSNOf sn
   case m of
     Just i  -> pure (e, i)
-    Nothing -> goBuild e
+    Nothing -> do
+      done <- IM.lookup (hashStableName sn) <$> readIORef built
+      case done >>= findBuilt sn of
+        Just (AnyExpr c, i) -> pure (unsafeCoerce c, i)
+        Nothing -> do
+          r@(c, i) <- goBuild built e
+          modifyIORef' built (IM.insertWith (++) (hashStableName sn) [(SomeSN sn, AnyExpr c, i)])
+          pure r
+  where
+    findBuilt :: StableName x -> [(SomeSN, AnyExpr, Int)] -> Maybe (AnyExpr, Int)
+    findBuilt _ [] = Nothing
+    findBuilt sn' ((SomeSN sn'', c, i):rest)
+      | eqStableName sn' sn'' = Just (c, i)
+      | otherwise = findBuilt sn' rest
 
-goBuild :: Expr a -> IO (Expr a, Int)
-goBuild e = case shape e of
+goBuild :: Built -> Expr a -> IO (Expr a, Int)
+goBuild built e = case shape e of
   Untabled -> freshOpaque e
   Unkeyed _ -> freshOpaque e
   Keyed tab payload -> case e of
     -- the traversals treat it as a leaf, but its address is a term
     AbstractStore a mw -> do
-      (a', ia) <- go a
+      (a', ia) <- go built a
       recanon tab (exprRank e, payload, [ia]) (AbstractStore a' mw)
     _ -> do
       ids <- newIORef []
-      e' <- mapChildrenM (\c -> do (c', i) <- go c; modifyIORef' ids (i :); pure c') e
+      e' <- mapChildrenM (\c -> do (c', i) <- go built c; modifyIORef' ids (i :); pure c') e
       childIds <- readIORef ids
       recanon tab (exprRank e, payload, reverse childIds) e'
 
