@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c2c9e638.js";
+            window.path_to_searchindex_js = "searchindex-08ad2f72.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-db290892.js"></script>
@@ -235,6 +235,10 @@ overapproximation happens mostly with a STATICCALL to an unknown address.</p>
 that hevm does not precisely model the Keccak function, but instead treats it
 as a black box. This can lead to Keccak hash pairs that are not possible in the
 real world.</p>
+<p>Since <code>randomUint</code> values are arbitrary rather than random, hevm can report
+counterexamples that random sampling would practically never hit, for example
+two <code>randomUint()</code> salts being equal. If your test depends on two <code>randomUint</code>
+values <code>a</code> and <code>b</code> being different, add an explicit <code>vm.assume(a != b)</code>.</p>
 
                     </main>
 
