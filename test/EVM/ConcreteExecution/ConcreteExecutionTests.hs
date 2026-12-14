@@ -71,6 +71,9 @@ executeSingleCall src name func args = setupAndRunCall src name func args EVM.St
 executeSingleCallVM :: SourceCode -> ContractName -> FunctionName -> Args -> IO (VM Concrete)
 executeSingleCallVM src name func args = setupAndRunCall src name func args EVM.Stepper.runFully
 
+runtimeContract :: [Op] -> Contract
+runtimeContract = initialContract . RuntimeCode . ConcreteRuntimeCode . assembleBytes
+
 tests :: TestTree
 tests = testGroup "Concrete execution tests"
   [ testCase "return-updated-input-argument" $ expectValue (AbiUInt 8 3) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 1]
@@ -103,6 +106,23 @@ tests = testGroup "Concrete execution tests"
             other -> assertFailure ("expected StackUnderrun with zero gas, got " <> show other)
       | depth <- [1..16]
       ]
+  , test "expectRevert keeps the gas charge for an exceptional DELEGATECALL" $ do
+      vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+        { contract = runtimeContract [OpDelegatecall, OpStop]
+        , otherContracts = [(LitAddr 0xbeef, runtimeContract [OpPush0, OpInvalid])]
+        , gas = 6_400, gaslimit = 6_400 }
+      let expected = ExpectedRevert Nothing 1 False (Just vm.state.callEnv.contract) Nothing
+          caller = vm
+            { state = vm.state { stack = [200, 0xbeef, 0, 0, 0, 0] }
+            , cheats = vm.cheats { expectedRevert = Just expected } }
+      child <- liftIO $ stToIO $ execStateT (EVM.exec1 Effects.defaultConfig) caller
+      assertEqualM "only the cold access is spent on entry" 2_600 child.burned
+      assertEqualM "forwarded gas" 200 child.state.gas
+      assertEqualM "saved caller gas" [3_600] (map (.state.gas) child.frames)
+      result <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher child EVM.Stepper.runFully
+      assertEqualM "matched the caller's execution address" [1] result.state.stack
+      assertEqualM "no gas returned" 3_600 result.state.gas
+      assertEqualM "call cost plus the entire allowance" 2_800 result.burned
   , testCase "cheatcode returns unused gas to its caller" $ do
       let runWarp allowance = do
             vm <- executeSingleCallVM cheatGasExample "C" "warp" [AbiUInt 256 allowance]
@@ -118,10 +138,9 @@ tests = testGroup "Concrete execution tests"
         assertEqual "cost is independent of unused allowance" cost actual
   , test "failed cheatcode consumes exactly its capped allowance" $ do
       let available = 6_401
-          code = assembleBytes [OpStaticcall, OpStop]
       forM_ [(0, 0), (200, 200), (maxBound, 6_301)] $ \(requested, consumed) -> do
         vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
-          { contract = initialContract (RuntimeCode (ConcreteRuntimeCode code))
+          { contract = runtimeContract [OpStaticcall, OpStop]
           , gas = available, gaslimit = available }
         -- Start at STATICCALL with an unknown four-byte selector in empty memory.
         let args = [requested, forceLit (forceEAddrToEWord EVM.cheatCode), 0, 4, 0, 0]
