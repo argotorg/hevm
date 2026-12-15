@@ -11,6 +11,16 @@ import Data.DoubleWord (Word128(..), Word256(..))
 import Data.Word (Word8)
 import Witch (unsafeInto, into)
 
+-- Decode a PUSH immediate starting at the first data byte. At the end of
+-- bytecode, the EVM reads missing low-order bytes as zero.
+pushImmediate :: ByteString -> Int -> Int -> W256
+pushImmediate bytes offset width
+  | width == 2, offset < BS.length bytes - 1 =
+      let highByte = into (BS.index bytes offset)
+          lowByte = into (BS.index bytes (offset + 1))
+      in W256 (Word256 (Word128 0 0) (Word128 0 (highByte * 256 + lowByte)))
+  | otherwise = word (padRight width (BS.take width (BS.drop offset bytes)))
+
 -- BYTE counts from the most significant byte and zero-extends the result.
 byteAt :: W256 -> W256 -> W256
 byteAt (W256 (Word256 (Word128 0 0) (Word128 0 i)))
