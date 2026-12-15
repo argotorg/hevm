@@ -7,12 +7,13 @@ import Control.Monad.ST (stToIO)
 import Control.Monad.State.Strict (evalStateT, execStateT, runStateT)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as U
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
-import Witch (unsafeInto)
+import Witch (into, unsafeInto)
 
 import EVM (cheatCode, defaultVMOpts, exec1, initialContract, makeVm, readMemory)
 import EVM.Concrete.Blocks (newProgramCache, newScratch, prepareProgram, runConcreteBlocks)
@@ -28,22 +29,29 @@ tests = testGroup "Concrete stack blocks"
       scratch <- newScratch
       cache <- newProgramCache
       let straightLine = [0x60,0xa5,0x80,0x90,0x01,0x50,0x5b,0x00] -- PUSH, DUP, SWAP, ADD, POP
+          division = [0x60,2,0x60,7,0x04,0]
           programs =
             [ straightLine
+            , [0x8f,0x50,0] -- DUP16 and POP reuse the entire entry stack
+            , [0x8f,0x01,0] -- keep the prefix result above a shared suffix
+            , division
+            , [0x60,0,0x60,7,0x04,0] -- zero divisor
             , [0x5b,0x60,0,0x56]                        -- backward jump until out of gas
             , [0x60,0x5b,0x60,1,0x56]                    -- jump into PUSH data
             , [0x60,0,0x60,0xff,0x57,0x5b,0]             -- false condition, invalid destination
             , [0x9f,0x8f,0x03,0x15,0x19,0x1b,0]
             , [0x62,0x11,0x22]                           -- truncated immediate
+            , replicate 63 0x50 ++ [0x9f,0]                 -- highest scratch input: 63 POPs then SWAP16
+            , replicate 64 0x19 ++ [0]                       -- sixty-four dependent temporaries
             , replicate 65 0x5f ++ replicate 65 0x50 ++ [0]
             ]
           single op = [op,0]
           oneStep = stToIO . execStateT (exec1 defaultConfig)
           observe v = (v.state.pc, v.state.gas, v.burned, v.state.stack)
-      forM_ (programs ++ map single ([1,3,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
+      forM_ (programs ++ map single ([1,3,4,0x33,0x34,0x35,0x36,0x3d,0x5a] ++ [0x10..0x19] ++ [0x80..0x9f])) $ \ops -> do
         let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack ops))
         plan <- prepareProgram cache code
-        forM_ [0,1,2,17,1023,1024] $ \depth -> forM_ [0,2,3,7,141] $ \gas -> do
+        forM_ [0,1,2,17,80,1023,1024] $ \depth -> forM_ [0,2,3,7,141,200] $ \gas -> do
           let stack = take depth (cycle [3,2^(255::Int),0])
               frame = base.state { EVM.code = code, EVM.stack = stack, EVM.gas = gas
                                  , EVM.callEnv = base.state.callEnv { EVM.calldata = EVM.ConcreteBuf (BS.pack [1..36])
@@ -66,6 +74,10 @@ tests = testGroup "Concrete stack blocks"
             assertEqual "taken jump reenters the destination" [0,1,3,0] (take 4 (reverse reversePCs))
           when (ops == [0x60,0x5b,0x60,1,0x56] && depth == 0 && gas == 141) $
             assertEqual "jump into PUSH data is handed to exec1" 4 got.state.pc
+          when (length ops == 65 && depth == 80 && gas == 200) $
+            assertEqual "full scratch-boundary block" [0..63] (reverse reversePCs)
+          when (ops == division && depth == 0 && gas == 141) $
+            assertEqual "division stays in the decoded loop" [0,2,4] (reverse reversePCs)
           when (ops == straightLine && depth == 0 && gas == 141) $
             assertEqual "full affordable block" [0,2,3,4,5,6] (reverse reversePCs)
   , testCase "literal calldata offsets include partially padded and very large reads" $ do
@@ -161,6 +173,32 @@ tests = testGroup "Concrete stack blocks"
       assertEqual "original bytes" (EVM.ConcreteBuf (BS.pack [20,30])) snapshot
       assertEqual "extends past backing" (EVM.ConcreteBuf (BS.pack [99,0])) =<< readAt 1 2
       assertEqual "wide offset" (EVM.ConcreteBuf (BS.singleton 0)) =<< readAt (2^(64::Int)) 1
+  , testCase "short Keccak keeps its input snapshot and honors preimage recording" $ do
+      vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
+      scratch <- newScratch
+      cache <- newProgramCache
+      let code = EVM.RuntimeCode (EVM.ConcreteRuntimeCode (BS.pack [0x20,0]))
+          bytes = BS.pack [0..159]
+      plan <- prepareProgram cache code
+      forM_ [(1,135,60,False,True), (1,135,59,False,False), (0,136,60,False,False)
+            ,(127,33,42,False,True), (128,33,42,False,False), (0,64,42,True,False), (0,0,30,False,False)] $
+        \(off,len,gas,record,expectedVisit) -> do
+          mem <- VS.thaw (VS.fromList (BS.unpack bytes))
+          let frame = vm.state { EVM.code = code, EVM.pc = 0, EVM.gas = gas
+                               , EVM.stack = [unsafeInto off, unsafeInto len]
+                               , EVM.memory = EVM.ConcreteMemory mem, EVM.memorySize = 160 }
+              start = vm { EVM.state = frame, EVM.config = vm.config { EVM.recordKeccakPreImgs = record } }
+                      :: EVM.VM EVM.Concrete
+          (got, visited) <- runConcreteBlocks scratch plan (\pc _ -> pure [pc]) (\_ xs -> pure xs) start []
+          assertEqual "only complete short reads use the block" [0 | expectedVisit] visited
+          reference <- if expectedVisit then stToIO (execStateT (exec1 defaultConfig) start) else pure start
+          VSM.set mem 255
+          assertEqual "PC, gas, stack and preimages"
+            (reference.state.pc, reference.state.gas, reference.burned, reference.state.memorySize, reference.state.stack, reference.keccakPreImgs)
+            (got.state.pc, got.state.gas, got.burned, got.state.memorySize, got.state.stack, got.keccakPreImgs)
+          when expectedVisit $
+            assertEqual "hash of bytes before mutation"
+              [EVM.word (EVM.keccakBytes (BS.take len (BS.drop off bytes)))] got.state.stack
   , testCase "replaying a fresh VM or a pre-write query starts with zeroed memory" $ do
       execute <- newConcreteExec
       -- Save word zero at offset 32, overwrite it with 42 and return the saved word.
@@ -207,6 +245,47 @@ tests = testGroup "Concrete stack blocks"
         \(args, wanted) -> run (EVM.ConcreteBuf args) >>= assertEqual "constructor bytes and padding" [EVM.Lit wanted]
       actual <- run (Expr.writeByte (EVM.Lit 0) arg mempty)
       assertEqual "symbolic byte followed by zero padding" [Expr.joinBytes [EVM.LitByte 0x11, arg, EVM.LitByte 0]] actual
+  , testCase "warm SLOAD under DELEGATECALL reads the caller's storage" $ do
+      let runtime = EVM.RuntimeCode . EVM.ConcreteRuntimeCode . BS.pack
+          target = EVM.LitAddr 0xca11
+          account code value = (initialContract code)
+            { EVM.storage = EVM.ConcreteStore (Map.singleton 7 value) } :: EVM.Contract
+          snapshot (v :: EVM.VM EVM.Concrete) =
+            (v.state.pc, v.state.gas, v.burned, v.state.stack, v.tx.subState.accessedStorageKeys)
+          step = stToIO . execStateT (exec1 defaultConfig)
+      scratch <- newScratch
+      cache <- newProgramCache
+      forM_ [7,8] $ \slot -> do
+        let code = runtime [0x60,slot,0x54,0]
+        vm <- stToIO (makeVm defaultVMOpts
+          { EVM.contract = account (runtime [0xf4,0]) 42
+          , EVM.otherContracts = [(target, account code 99)] }) :: IO (EVM.VM EVM.Concrete)
+        let owner = vm.state.callEnv.contract
+        delegated <- step vm { EVM.state = vm.state { EVM.stack = [10000,0xca11,0,0,0,0] } }
+        assertEqual "delegated code" target delegated.state.callEnv.codeContract
+        assertEqual "storage owner" owner delegated.state.callEnv.contract
+        loaded <- step delegated -- PUSH the slot
+        plan <- prepareProgram cache code
+        forM_ [False,True] $ \warm ->
+          forM_ [False,True] $ \external ->
+            forM_ [99,100,101] $ \gas -> do
+              let keys = Set.fromList $ (target, into slot) : [(owner, into slot) | warm]
+                  sub = loaded.tx.subState { EVM.accessedStorageKeys = keys }
+                  accounts = Map.adjust (\a -> a { EVM.external = external }) owner loaded.env.contracts
+                  start = loaded { EVM.state = loaded.state { EVM.gas = gas }
+                                 , EVM.env = loaded.env { EVM.contracts = accounts }
+                                 , EVM.tx = loaded.tx { EVM.subState = sub } } :: EVM.VM EVM.Concrete
+              (after, pcs) <- runConcreteBlocks scratch plan (\pc seen -> pure (pc:seen))
+                                (\positions seen -> pure (U.toList positions ++ seen)) start []
+              if warm && not external && gas >= 100
+                then do
+                  reference <- step start
+                  assertEqual "covered SLOAD" [2] pcs
+                  assertEqual "scalar state" (snapshot reference) (snapshot after)
+                  assertEqual "caller slot or zero" [if slot == 7 then 42 else 0] after.state.stack
+                else do
+                  assertEqual "fallback covers its own PC" [] pcs
+                  assertEqual "before scalar dispatch" (snapshot start) (snapshot after)
   , testCase "a plan for other runtime bytecode falls back" $ do
       vm <- stToIO (vmForEthrunCreation BS.empty) :: IO (EVM.VM EVM.Concrete)
       scratch <- newScratch
