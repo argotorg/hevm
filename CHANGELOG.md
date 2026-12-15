@@ -281,6 +281,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of simplifying an ITE of them.
 
 ## Fixed
+- Concrete execution counts gas consumed in nested calls and contract creation
+  once. Native cheatcode calls cap the forwarded gas and return the unused
+  allowance to the caller.
+- Value transfers via `CALL` and `CALLCODE` require the full upfront fee
+  before the VM returns any unused stipend. Adding a new `prank` caller
+  no longer makes a cold target appear warm.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

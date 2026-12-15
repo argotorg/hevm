@@ -16,10 +16,12 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Tree (flatten)
 import Data.Vector qualified as V
+import Data.Word (Word64)
+import Optics.Core (set, (%))
 import Witch (into)
 
 import EVM.ABI
-import EVM.Assembler (assemble)
+import EVM.Assembler (assemble, assembleBytes)
 import EVM.Concrete qualified as Concrete
 import EVM.ConsoleLog (formatConsoleLog)
 import EVM.Effects qualified as Effects
@@ -70,6 +72,19 @@ executeSingleCall src name func args = setupAndRunCall src name func args EVM.St
 executeSingleCallVM :: SourceCode -> ContractName -> FunctionName -> Args -> IO (VM Concrete)
 executeSingleCallVM src name func args = setupAndRunCall src name func args EVM.Stepper.runFully
 
+runtimeContract :: [Op] -> Contract
+runtimeContract = initialContract . RuntimeCode . ConcreteRuntimeCode . assembleBytes
+
+runValueCall :: Effects.App m => Op -> W256 -> Word64 -> PrankState -> m (VM Concrete)
+runValueCall op requested available prank = do
+  vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+    { contract = runtimeContract [op, OpStop]
+    , otherContracts = [(LitAddr 0xbeef, runtimeContract [OpStop])]
+    , gas = available, gaslimit = available }
+  let args = [requested, 0xbeef, 1, 0, 0, 0, 0]
+      caller = set (#state % #prank) prank $ set (#state % #stack) args vm
+  EVM.Stepper.interpret Fetch.noRpcConcreteFetcher caller EVM.Stepper.runFully
+
 tests :: TestTree
 tests = testGroup "Concrete execution tests"
   [ testCase "return-updated-input-argument" $ expectValue (AbiUInt 8 3) =<< executeSingleCall simpleUncheckedArithmeticExample "C" "a" [AbiUInt 8 1]
@@ -102,6 +117,69 @@ tests = testGroup "Concrete execution tests"
             other -> assertFailure ("expected StackUnderrun with zero gas, got " <> show other)
       | depth <- [1..16]
       ]
+  , test "value calls must afford the full fee before returning the stipend" $ do
+      -- A cold value call costs 2,600 + 9,000 up front, even if the
+      -- caller's empty balance prevents the callee from running.
+      forM_ [OpCall, OpCallcode] $ \op -> forM_ [0, maxBound] $ \requested -> do
+        short <- runValueCall op requested 11_599 noPrank
+        case short.result of
+          Just (VMFailure (OutOfGas _ _)) -> pure ()
+          other -> liftIO $ assertFailure $ "expected out of gas, got " <> show other
+        assertEqualM "burned on exceptional halt" 11_599 short.burned
+        exact <- runValueCall op requested 11_600 noPrank
+        assertEqualM "insufficient balance" [0] exact.state.stack
+        assertEqualM "unused stipend" 2_300 exact.state.gas
+        assertEqualM "net call cost" 9_300 exact.burned
+  , test "value calls from a new prank address pay the cold access fee" $
+      forM_ [OpCall, OpCallcode] $ \op -> do
+        let prank = PrankState (Just (LitAddr 0xcafe)) True
+        result <- runValueCall op 0 11_600 prank
+        assertEqualM "insufficient balance" [0] result.state.stack
+        assertEqualM "cold access plus value fee minus stipend" 9_300 result.burned
+        assertEqualM "unused stipend" 2_300 result.state.gas
+  , test "expectRevert keeps the gas charge for an exceptional DELEGATECALL" $ do
+      vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+        { contract = runtimeContract [OpDelegatecall, OpStop]
+        , otherContracts = [(LitAddr 0xbeef, runtimeContract [OpPush0, OpInvalid])]
+        , gas = 6_400, gaslimit = 6_400 }
+      let expected = ExpectedRevert Nothing 1 False (Just vm.state.callEnv.contract) Nothing
+          caller = vm
+            { state = vm.state { stack = [200, 0xbeef, 0, 0, 0, 0] }
+            , cheats = vm.cheats { expectedRevert = Just expected } }
+      child <- liftIO $ stToIO $ execStateT (EVM.exec1 Effects.defaultConfig) caller
+      assertEqualM "only the cold access is spent on entry" 2_600 child.burned
+      assertEqualM "forwarded gas" 200 child.state.gas
+      assertEqualM "saved caller gas" [3_600] (map (.state.gas) child.frames)
+      result <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher child EVM.Stepper.runFully
+      assertEqualM "matched the caller's execution address" [1] result.state.stack
+      assertEqualM "no gas returned" 3_600 result.state.gas
+      assertEqualM "call cost plus the entire allowance" 2_800 result.burned
+  , testCase "cheatcode returns unused gas to its caller" $ do
+      let runWarp allowance = do
+            vm <- executeSingleCallVM cheatGasExample "C" "warp" [AbiUInt 256 allowance]
+            case vm.result of
+              Just (VMSuccess (ConcreteBuf "")) -> pure ()
+              other -> assertFailure $ "warp failed: " <> show other
+            assertEqual "cheatcode ran" (Lit 123) vm.block.timestamp
+            assertEqual "gas charged once" (maxBound - vm.state.gas) vm.burned
+            pure vm.burned
+      cost <- runWarp 0
+      forM_ [10_000, maxBound] $ \allowance -> do
+        actual <- runWarp allowance
+        assertEqual "cost is independent of unused allowance" cost actual
+  , test "failed cheatcode consumes exactly its capped allowance" $ do
+      let available = 6_401
+      forM_ [(0, 0), (200, 200), (maxBound, 6_301)] $ \(requested, consumed) -> do
+        vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+          { contract = runtimeContract [OpStaticcall, OpStop]
+          , gas = available, gaslimit = available }
+        -- Start at STATICCALL with an unknown four-byte selector in empty memory.
+        let args = [requested, forceLit (forceEAddrToEWord EVM.cheatCode), 0, 4, 0, 0]
+            caller = set (#state % #stack) args vm
+        result <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher caller EVM.Stepper.runFully
+        assertEqualM "failed subcall" [0] result.state.stack
+        assertEqualM "gas retained by caller" (available - consumed) result.state.gas
+        assertEqualM "gas burned" consumed result.burned
   , testCase "cheat-assume-satisfied" $ expectValue (AbiUInt 8 42) =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 42]
   , testCase "cheat-assume-failing" $ expectError AssumeCheatFailed =<< executeSingleCall assumeCheatCodeExample "C" "a" [AbiUInt 8 5]
   , testCase "console-log-does-not-revert" $ do
@@ -314,6 +392,17 @@ unalignedMemoryExample = [here|
         mstore(33, saved)
         return(1, 64)
       }
+    }
+  }
+|]
+
+cheatGasExample :: SourceCode
+cheatGasExample = [here|
+  contract C {
+    function warp(uint256 allowance) external {
+      address cheats = 0x7109709ECfa91a80626fF3989D68f67F5b1DD12D;
+      (bool ok,) = cheats.call{gas: allowance}(abi.encodeWithSignature("warp(uint256)", uint256(123)));
+      require(ok);
     }
   }
 |]

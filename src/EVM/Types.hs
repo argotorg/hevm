@@ -797,6 +797,7 @@ data VM (t :: VMType) = VM
   , logs           :: [Expr Log]
   , traces         :: Zipper.TreePos Zipper.Empty Trace
   , burned         :: !(Gas t)
+  -- ^ Gas consumed across all frames, before transaction refunds.
   , exploration    :: ExplorationState
   , constraints    :: [Prop]
   , config         :: RuntimeConfig
@@ -1067,6 +1068,7 @@ class StackWord w where
 
 class StackWord (Operand t) => VMOps (t :: VMType) where
   burn' :: Gas t -> EVM t () -> EVM t ()
+  capCallGas :: Gas t -> Gas t -> Gas t
   burnExp :: Operand t -> EVM t () -> EVM t ()
   burnSha3 :: Expr EWord -> EVM t () -> EVM t ()
   burnCalldatacopy :: Expr EWord -> EVM t () -> EVM t ()
