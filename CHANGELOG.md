@@ -284,6 +284,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the solver finds no possible call target, hevm stops exploring that
   path. This avoids spurious symbolic call failures and unnecessary forks
   with `--only-deployed` (#1292).
+- State merging stops speculative execution at the end of a call so a
+  discarded branch cannot change the caller's memory.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

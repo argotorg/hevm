@@ -3374,15 +3374,19 @@ finishFrame how = do
 finishFrameNoExpectation :: VMOps t => FrameResult -> EVM t ()
 finishFrameNoExpectation how = do
   oldVm <- get
+  let halt = assign #result . Just $ case how of
+        FrameReturned output -> VMSuccess output
+        FrameReverted buffer -> VMFailure (Revert buffer)
+        FrameErrored e       -> VMFailure e
 
   case oldVm.frames of
-    -- Is the current frame the only one?
-    [] -> do
-      case how of
-          FrameReturned output -> assign #result . Just $ VMSuccess output
-          FrameReverted buffer -> assign #result . Just $ VMFailure (Revert buffer)
-          FrameErrored e       -> assign #result . Just $ VMFailure e
-      finalize
+    [] -> halt >> finalize
+
+    -- Speculation must stop before copying return data or executing the caller.
+    -- Restoring the VM cannot undo writes to the caller's mutable memory.
+    _ : remainingFrames | oldVm.exploration.mergeState.msActive -> do
+      assign #frames remainingFrames
+      halt
 
     -- Are there some remaining frames?
     nextFrame : remainingFrames -> do
