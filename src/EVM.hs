@@ -3374,15 +3374,19 @@ finishFrame how = do
 finishFrameNoExpectation :: VMOps t => FrameResult -> EVM t ()
 finishFrameNoExpectation how = do
   oldVm <- get
+  let halt = assign #result . Just $ case how of
+        FrameReturned output -> VMSuccess output
+        FrameReverted buffer -> VMFailure (Revert buffer)
+        FrameErrored e       -> VMFailure e
 
   case oldVm.frames of
-    -- Is the current frame the only one?
-    [] -> do
-      case how of
-          FrameReturned output -> assign #result . Just $ VMSuccess output
-          FrameReverted buffer -> assign #result . Just $ VMFailure (Revert buffer)
-          FrameErrored e       -> assign #result . Just $ VMFailure e
-      finalize
+    [] -> halt >> finalize
+
+    -- Speculation must stop before copying return data or executing the caller.
+    -- Restoring the VM cannot undo writes to the caller's mutable memory.
+    _ : remainingFrames | oldVm.exploration.mergeState.msActive -> do
+      assign #frames remainingFrames
+      halt
 
     -- Are there some remaining frames?
     nextFrame : remainingFrames -> do
@@ -4335,12 +4339,13 @@ instance VMOps Concrete where
               else 0
         c_xfer = if xValue /= 0  then g_callvalue else 0
         c_extra = call_base_gas + c_xfer + c_new
-        c_gascap =  if availableGas >= c_extra
-                    then min xGas (allButOne64th (availableGas - c_extra))
-                    else xGas
-        c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
-    let (cost, gas') = (c_gascap + c_extra, c_callgas)
-    continue cost gas'
+    -- The caller must afford the full upfront cost before the callee gets its stipend.
+    if availableGas < c_extra
+      then vmError (OutOfGas availableGas c_extra)
+      else do
+        let c_gascap = min xGas (allButOne64th (availableGas - c_extra))
+            c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
+        continue (c_gascap + c_extra) c_callgas
 
   -- When entering a call, the gas allowance is counted as burned
   -- in advance; this unburns the remainder and adds it to the
