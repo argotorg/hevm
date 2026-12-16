@@ -286,6 +286,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `--only-deployed` (#1292).
 - State merging stops speculative execution at the end of a call so a
   discarded branch cannot change the caller's memory.
+- `CALL` and `CALLCODE` now require the full upfront gas cost before granting
+  the callee the 2,300 gas stipend for a nonzero value.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

@@ -127,7 +127,13 @@ tests = testGroup "contract-quickcheck-run"
               <> pushOps [0x40, 0] <> [IOp OpReturn]
         _ <- checkCase 0 (fixedCase items mempty)
         pure ()
-      , after AllFinish "precompile-copies-only-its-output" $ test "failed-precompile-clears-returndata" $ do
+      , after AllFinish "precompile-copies-only-its-output" $ test "call-stipend-requires-upfront-gas" $ do
+        let items = pushOps [0, 0, 0, 0, 1, 4, 0] <> [IOp OpCall, IOp OpStop]
+            -- Transaction, seven pushes, warm access, value transfer and new account.
+            required = 21000 + 7 * 3 + 100 + 9000 + 25000
+        forM_ [required - 1, required] $ \gasLimit ->
+          void $ checkCase 0 (fixedCase items mempty) { gasLimit }
+      , after AllFinish "call-stipend-requires-upfront-gas" $ test "failed-precompile-clears-returndata" $ do
         let callee = pushOps [0x40, 0] <> [IOp OpRevert]
             items = pushOps [0, 0, 0, 0, 0, into calleeAddr, 0xffffff] <> [IOp OpCall]
               -- ecPairing fails on input that is not a multiple of 192 bytes
