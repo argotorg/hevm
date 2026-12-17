@@ -781,6 +781,11 @@ genBaseArithCase = oneof
     in withBindings "division-multiplication link" (Expr.add q (Expr.mul q arithB)) []
   , withBindings "multiplication monotonicity"
       (Expr.add (Expr.mul arithA arithC) (Expr.mul arithB arithC)) [nearVar arithBName arithAName]
+  , do
+      n <- elements [0, 1, 63, 64, 127, 128, 254]
+      let signed = SEx (Lit 15)
+      withBindings "signed scaled product" (SAR (Lit n) (Mul (signed arithA) (signed arithB)))
+        [nearValue arithAName (2 ^ (127 :: Int)), nearValue arithBName (2 ^ n)]
   , withBindings "dividend monotonicity"
       (Expr.add (Div arithA arithC) (Div arithB arithC)) [nearVar arithBName arithAName]
   , withBindings "divisor monotonicity"

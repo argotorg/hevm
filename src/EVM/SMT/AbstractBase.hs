@@ -46,6 +46,7 @@ module EVM.SMT.AbstractBase
   ) where
 
 import Data.Containers.ListUtils (nubOrd)
+import Data.Either (partitionEithers)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Monoid (Sum(..))
@@ -223,6 +224,8 @@ data AbstractCtx = AbstractCtx
     -- ^ Unsigned divisions, including the synthetic ones added by 'saturate'.
   , acMuls      :: [(Expr EWord, Expr EWord)]
     -- ^ Symbolic*symbolic products, including the div-mul link products.
+  , acScaledMuls :: [(W256, Expr EWord, Expr EWord)]
+    -- ^ Arithmetic right shifts of products of two sign-extended operands.
   , acConstMuls :: [(W256, Expr EWord)]
     -- ^ Products @c*x@ by a non-trivial literal constant.
   , acUMods     :: [(Expr EWord, Expr EWord)]
@@ -249,7 +252,7 @@ saturate :: [Prop] -> AbstractCtx
 saturate props =
   let udivs = [ (a, b) | (IsUDiv, a, b) <- collectFrom collectDivMods props ]
       umods = [ (a, b) | (IsUMod, a, b) <- collectFrom collectDivMods props ]
-      muls  = collectFrom collectMuls props
+      (muls, scaledMuls) = partitionEithers (collectFrom products props)
       mulMods = collectFrom collectMulMods props
       constMuls = collectFrom collectConstMuls props
       divisors  = nubOrd [ b | (_, b) <- udivs ]
@@ -269,8 +272,13 @@ saturate props =
       allMuls   = nubOrd (muls <> linkMuls)
   in AbstractCtx
     { acUDivs = udivsAll, acMuls = allMuls, acConstMuls = constMuls
-    , acUMods = umods, acMulMods = mulMods
+    , acUMods = umods, acMulMods = mulMods, acScaledMuls = scaledMuls
     }
+  where
+    products :: Expr a -> [Either (Expr EWord, Expr EWord) (W256, Expr EWord, Expr EWord)]
+    products (T.SAR (Lit n) (T.Mul x@(T.SEx (Lit i) _) y@(T.SEx (Lit j) _)))
+      | i < 16, j < 16, n < 255 = [Right (n, x, y)]
+    products e = map Left (collectMuls e)
 
 -- | Names for the arithmetic terms of the props, smallest first, each defined
 -- over the names of the terms inside it. The lemmas mention an operand many

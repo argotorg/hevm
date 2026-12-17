@@ -265,6 +265,27 @@ tests =
           } |]
         (_, res) <- withBitwuzlaSolver $ \s -> checkAssert s defaultPanicCodes c Nothing [] defaultVeriOpts
         assertEqualM "Must be QED" [] res
+    , testCase "signed-scaled-mul" $ do
+        let x = SEx (Lit 15) (Var "x")
+            y = SEx (Lit 15) (Var "y")
+            scale = Lit (2 ^ (64 :: Int))
+            grows = PEq (SLT x (Lit 0)) (SLT y scale)
+            violation p = POr (PAnd grows (PEq (SLT p x) (Lit 1)))
+                              (PAnd (PNeg grows) (PEq (SLT x p) (Lit 1)))
+        forM_ [Mul x y, Mul y x] $ \prod -> do
+          res <- abstractPhase [violation (SAR (Lit 64) prod)]
+          assertEqual "compare the shifted product with either factor" (Qed, PhaseAbstract) res
+    , testCase "signed-scaled-mul-limits" $ do
+        let x = SEx (Lit 15) (Var "x")
+            smaller n index a b = do
+              let y = SEx (Lit index) (Var "y")
+                  p = SAR (Lit n) (Mul x y)
+              (res, _) <- abstractPhase [PEq (Var "x") (Lit a), PEq (Var "y") (Lit b), PEq (SLT p x) (Lit 1)]
+              assertBool "the shifted product can be smaller" (isCex res)
+        -- (-2^127) * (-2^128) wraps to the most negative signed word.
+        smaller 64 16 (2 ^ (127 :: Int)) (negate (2 ^ (128 :: Int)))
+        -- 2^255 is negative if interpreted as an int256.
+        smaller 255 15 2 3
     -- the refinement proves the identities too, so only the phase shows the
     -- lemma at work
     , testCase "mul-by-zero" $ do

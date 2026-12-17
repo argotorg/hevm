@@ -48,6 +48,7 @@ data LemmaInst
   | DivMulModCollapse (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)]
   | DivBound      (Expr EWord) (Expr EWord)
   | ProductBound  (Expr EWord) (Expr EWord)
+  | SignedScaledMul W256 (Expr EWord) (Expr EWord)
   | RoundTrip     (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)] -- ^ guarded ((x*A)/B * B)/A <= x
   | ConstMulMono  W256 (Expr EWord) (Expr EWord)                       -- ^ x<=y => c*x<=c*y
   | ConstCancel   (Expr EWord) W256 W256 (Expr EWord)                  -- ^ (c1*x)/c2 == (c1/c2)*x
@@ -78,6 +79,7 @@ lemmaFamily = \case
   DivMulModCollapse{} -> "quotient mulmod collapse"
   DivBound{} -> "quotient bound"
   ProductBound{} -> "product bound"
+  SignedScaledMul{} -> "signed scaled product"
   RoundTrip{} -> "round-trip bound"
   ConstMulMono{} -> "const-mul monotonicity"
   ConstCancel{} -> "const cancellation"
@@ -122,6 +124,7 @@ collectLemmas ctx =
   <> [ MulModCollapse a b c | (a, b, c) <- ctx.acMulMods ]
   <> [ DivBound a b | (a, b) <- ctx.acUDivs ]
   <> [ ProductBound a b | (a, b) <- ctx.acMuls ]
+  <> [ SignedScaledMul n x y | (n, x, y) <- ctx.acScaledMuls ]
   <> nubOrd [ DivMulModCollapse a b x guards
             | (a, b, Lit m) <- ctx.acMulMods, m == maxBound
             , (q, f) <- [(a, b), (b, a)]
@@ -368,6 +371,17 @@ emitLemma enc (ProductBound a b) = do
   ae <- enc a; be <- enc b
   let maxSquare = wordAsBV (((2 :: W256) ^ (128 :: Int) - 1) ^ (2 :: Int))
   pure [ Clause "" (noOverflow a b) $ "(bvule" `sp` mulSMT (a, ae) (b, be) `sp` maxSquare <> ")" ]
+
+-- Two signed operands of at most 128 bits multiply without overflow. For
+-- n < 255 the scale 2^n is positive as an int256. Comparing floor(x*y/2^n)
+-- with x follows the sign of x*(y - 2^n), allowing equality after rounding.
+emitLemma enc (SignedScaledMul n x y) = do
+  xe <- enc x; ye <- enc y
+  scaled <- enc (T.SAR (Lit n) (T.Mul x y))
+  let scale = wordAsBV ((2 :: W256) ^ n)
+      bound a b = "(ite (= (bvslt" `sp` a `sp` zero <> ") (bvslt" `sp` b `sp` scale <> "))"
+               <> " (bvsge" `sp` scaled `sp` a <> ") (bvsle" `sp` scaled `sp` a <> "))"
+  pure [Clause "first factor" [] (bound xe ye), Clause "second factor" [] (bound ye xe)]
 
 -- floor(x*A/B)*B <= x*A, so dividing back by A cannot increase x.
 emitLemma enc (RoundTrip outerNum aA x guards) = do
