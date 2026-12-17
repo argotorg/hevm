@@ -286,6 +286,54 @@ tests =
         smaller 64 16 (2 ^ (127 :: Int)) (negate (2 ^ (128 :: Int)))
         -- 2^255 is negative if interpreted as an int256.
         smaller 255 15 2 3
+    , testCase "signed-product-sign-and-negation" $ do
+        let x = SEx (Lit 15) (Var "x")
+            y = SEx (Lit 15) (Var "y")
+            neg = Sub (Lit 0)
+            p = Mul x y
+        res <- abstractPhase [PEq (SLT x (Lit 0)) (Lit 1), PEq (SLT (Lit 0) y) (Lit 1),
+                              PEq (SLT p (Lit 0)) (Lit 0)]
+        assertEqual "opposite signs give a negative product" (Qed, PhaseAbstract) res
+        forM_ [(Mul y (neg x), neg p), (Mul (neg x) (neg y), p)] $ \(lhs, rhs) -> do
+          r <- abstractPhase [PNeg (PEq lhs rhs)]
+          assertEqual "negating either or both factors" (Qed, PhaseAbstract) r
+        (cast, _) <- abstractPhase [PEq x (Lit (-128)), PEq y (Lit 2),
+          PNeg (PEq (Mul (SEx (Lit 0) (neg x)) y) (neg p))]
+        assertBool "negating int8 min and narrowing it changes the product" (isCex cast)
+    , testCase "signed-division-remainder" $ do
+        let x = Var "x"
+            y = Var "y"
+            magnitude = ITE (SLT y (Lit 0)) (Sub (Lit 0) y) y
+            q = SDiv x y
+            violation v = let p = Mul v y
+                          in PNeg (PLT (ITE (SLT x (Lit 0)) (Sub p x) (Sub x p)) magnitude)
+        res <- abstractPhase [PNeg (PEq y (Lit 0)), violation q]
+        assertEqual "remainder smaller than divisor" (Qed, PhaseAbstract) res
+        (cast, _) <- abstractPhase [PEq x (Lit 256), PEq y (Lit 2), violation (SEx (Lit 0) q)]
+        assertBool "a truncated quotient loses the bound" (isCex cast)
+    , testCase "signed-double-inverse" $ do
+        let d = Var "d"
+            inv = SDiv (Lit 256)
+            differs v = PNeg (PEq (inv v) d)
+        res <- abstractPhase [PGT d (Lit 0), PLT d (Lit 16), PNeg (PEq (inv d) (Lit 0)), differs (inv d)]
+        assertEqual "small divisors round-trip exactly" (Qed, PhaseAbstract) res
+        forM_ [(20, inv d), (2, SEx (Lit 0) (inv d)), (257, inv d)] $ \(a, v) -> do
+          (r, _) <- abstractPhase [PEq d (Lit a), differs v]
+          assertBool "rounding, narrowing and a zero quotient can break equality" (isCex r)
+    , testCase "signed-reciprocal-order" $ do
+        let x = SEx (Lit 15) (Var "x")
+            y = SEx (Lit 15) (Var "y")
+            ratio a b = SDiv (SHL (Lit 8) a) b
+            q = ratio y x
+            r = ratio x y
+            inv = SDiv (Lit 65536)
+            lt a b = PEq (SLT a b) (Lit 1)
+        forM_ [(lt (Lit 0) q, POr (lt (inv q) r) (lt r (inv (Add q (Lit 1))))),
+               (lt q (Lit 0), POr (lt r (inv q)) (lt (inv (Add q (Lit (-1)))) r))] $ \(sign, violation) -> do
+          res <- abstractPhase [PEq q (SEx (Lit 15) q), sign, violation]
+          assertEqual "adjacent reciprocals bound the reverse ratio for an int128 quotient" (Qed, PhaseAbstract) res
+        (crossing, _) <- abstractPhase [PEq x (Lit 1), PEq y (Lit 1), lt (inv (Add q (Lit (-257)))) r]
+        assertBool "the order can reverse across zero" (isCex crossing)
     -- the refinement proves the identities too, so only the phase shows the
     -- lemma at work
     , testCase "mul-by-zero" $ do

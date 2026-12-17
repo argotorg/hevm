@@ -786,6 +786,27 @@ genBaseArithCase = oneof
       let signed = SEx (Lit 15)
       withBindings "signed scaled product" (SAR (Lit n) (Mul (signed arithA) (signed arithB)))
         [nearValue arithAName (2 ^ (127 :: Int)), nearValue arithBName (2 ^ n)]
+  , do
+      let x = SEx (Lit 15) arithA
+          y = SEx (Lit 15) arithB
+          neg a = SEx (Lit 15) (Sub (Lit 0) a)
+      b <- elements [y, neg y]
+      withBindings "negated product" (Add (Mul x y) (Mul b (neg x)))
+        [nearValue arithAName (2 ^ (127 :: Int))]
+  , do
+      q <- elements [SDiv arithA arithB, SEx (Lit 15) (SDiv arithA arithB)]
+      withBindings "signed division remainder" (Mul arithB q) signedEdges
+  , do
+      n <- elements [1, 37, 2 ^ (128 :: Int), 2 ^ (255 :: Int) - 1]
+      let q = SDiv (Lit n) arithA
+      v <- elements [q, SEx (Lit 15) q]
+      withBindings "double inverse" (SDiv (Lit n) v) [nearValue arithAName n]
+  , do
+      k <- elements [0, 1, 64, 127]
+      let ratio a b = SDiv (SHL (Lit k) (SEx (Lit 15) a)) (SEx (Lit 15) b)
+          q = ratio arithA arithB
+      z <- elements [q, Add q arithC, Add arithC (SEx (Lit 15) q)]
+      withBindings "reciprocal order" (Add (ratio arithB arithA) (SDiv (Lit (2 ^ (2 * k))) z)) []
   , withBindings "dividend monotonicity"
       (Expr.add (Div arithA arithC) (Div arithB arithC)) [nearVar arithBName arithAName]
   , withBindings "divisor monotonicity"

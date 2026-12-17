@@ -29,6 +29,7 @@ module EVM.SMT.AbstractBase
   , asMul
   , asConstMul
   , isAbstractMul
+  , signed128
   , mulSMT
   , mulModSMT
   , concreteMulModSMT
@@ -36,6 +37,7 @@ module EVM.SMT.AbstractBase
     -- * Signed reconstruction helpers
   , smtZeroGuard
   , smtAbsolute
+  , smtSameSign
   , signedFromUnsignedDiv
   , signedFromUnsignedMod
     -- * Abstract-term saturation
@@ -126,6 +128,10 @@ collectDivMods = \case
 
 collectMuls :: Expr a -> [(Expr EWord, Expr EWord)]
 collectMuls = maybe [] pure . asMul
+
+signed128 :: Expr EWord -> Bool
+signed128 (T.SEx (Lit i) _) = i < 16
+signed128 _ = False
 
 collectMulMods :: Expr a -> [(Expr EWord, Expr EWord, Expr EWord)]
 collectMulMods = \case
@@ -222,6 +228,8 @@ signedFromUnsignedMod aenc benc uremResult =
 data AbstractCtx = AbstractCtx
   { acUDivs     :: [(Expr EWord, Expr EWord)]
     -- ^ Unsigned divisions, including the synthetic ones added by 'saturate'.
+  , acSDivs     :: [(Expr EWord, Expr EWord)]
+    -- ^ Signed divisions in the properties.
   , acMuls      :: [(Expr EWord, Expr EWord)]
     -- ^ Symbolic*symbolic products, including the div-mul link products.
   , acScaledMuls :: [(W256, Expr EWord, Expr EWord)]
@@ -250,8 +258,9 @@ data AbstractCtx = AbstractCtx
 --     fires for a literal divisor, emitting a native @bvmul@.
 saturate :: [Prop] -> AbstractCtx
 saturate props =
-  let udivs = [ (a, b) | (IsUDiv, a, b) <- collectFrom collectDivMods props ]
-      umods = [ (a, b) | (IsUMod, a, b) <- collectFrom collectDivMods props ]
+  let divMods = collectFrom collectDivMods props
+      udivs = [ (a, b) | (IsUDiv, a, b) <- divMods ]
+      umods = [ (a, b) | (IsUMod, a, b) <- divMods ]
       (muls, scaledMuls) = partitionEithers (collectFrom products props)
       mulMods = collectFrom collectMulMods props
       constMuls = collectFrom collectConstMuls props
@@ -272,12 +281,13 @@ saturate props =
       allMuls   = nubOrd (muls <> linkMuls)
   in AbstractCtx
     { acUDivs = udivsAll, acMuls = allMuls, acConstMuls = constMuls
+    , acSDivs = [ (a, b) | (IsSDiv, a, b) <- divMods ]
     , acUMods = umods, acMulMods = mulMods, acScaledMuls = scaledMuls
     }
   where
     products :: Expr a -> [Either (Expr EWord, Expr EWord) (W256, Expr EWord, Expr EWord)]
-    products (T.SAR (Lit n) (T.Mul x@(T.SEx (Lit i) _) y@(T.SEx (Lit j) _)))
-      | i < 16, j < 16, n < 255 = [Right (n, x, y)]
+    products (T.SAR (Lit n) (T.Mul x y))
+      | signed128 x, signed128 y, n < 255 = [Right (n, x, y)]
     products e = map Left (collectMuls e)
 
 -- | Names for the arithmetic terms of the props, smallest first, each defined

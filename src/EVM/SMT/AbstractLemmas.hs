@@ -24,6 +24,7 @@ module EVM.SMT.AbstractLemmas
   , renderClause
   ) where
 
+import Data.Bits (countLeadingZeros)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Text.Lazy.Builder (Builder)
 
@@ -49,6 +50,11 @@ data LemmaInst
   | DivBound      (Expr EWord) (Expr EWord)
   | ProductBound  (Expr EWord) (Expr EWord)
   | SignedScaledMul W256 (Expr EWord) (Expr EWord)
+  | SignedProduct (Expr EWord) (Expr EWord)
+  | NegatedProduct (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
+  | SignedDivMul (Expr EWord) (Expr EWord) (Expr EWord)
+  | DoubleInverse W256 (Expr EWord) (Expr EWord)
+  | ReciprocalOrder (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | RoundTrip     (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)] -- ^ guarded ((x*A)/B * B)/A <= x
   | ConstMulMono  W256 (Expr EWord) (Expr EWord)                       -- ^ x<=y => c*x<=c*y
   | ConstCancel   (Expr EWord) W256 W256 (Expr EWord)                  -- ^ (c1*x)/c2 == (c1/c2)*x
@@ -80,6 +86,11 @@ lemmaFamily = \case
   DivBound{} -> "quotient bound"
   ProductBound{} -> "product bound"
   SignedScaledMul{} -> "signed scaled product"
+  SignedProduct{} -> "signed product sign"
+  NegatedProduct{} -> "negated product"
+  SignedDivMul{} -> "signed division remainder"
+  DoubleInverse{} -> "double inverse"
+  ReciprocalOrder{} -> "reciprocal order"
   RoundTrip{} -> "round-trip bound"
   ConstMulMono{} -> "const-mul monotonicity"
   ConstCancel{} -> "const cancellation"
@@ -111,7 +122,7 @@ collectLemmas ctx =
      -- the div<->mul link, one per division
   <> [ DivMulLink a b      | (a, b) <- ctx.acUDivs ]
      -- monotonicities over shared-operand pairs
-  <> [ MulMono x y z       | (x, y, z) <- sharedPairs (bothOrders (ctx.acMuls)) ]
+  <> [ MulMono x y z       | (x, y, z) <- sharedPairs products ]
   <> [ DivMono x y z       | (x, y, z) <- sharedPairs (ctx.acUDivs) ]
   <> [ DivisorMono y1 y2 x | (y1, y2, x) <- divisorPairs (ctx.acUDivs) ]
      -- product-over-divisor bound, for divisions whose dividend is a product
@@ -125,6 +136,20 @@ collectLemmas ctx =
   <> [ DivBound a b | (a, b) <- ctx.acUDivs ]
   <> [ ProductBound a b | (a, b) <- ctx.acMuls ]
   <> [ SignedScaledMul n x y | (n, x, y) <- ctx.acScaledMuls ]
+  <> [ SignedProduct x y | (x, y) <- ctx.acMuls, signed128 x, signed128 y ]
+  <> [ NegatedProduct a b x y
+     | (a, b) <- ctx.acMuls, let x = unnegate a, let y = unnegate b
+     , a /= x || b /= y, (x, y) `elem` products ]
+  <> [ SignedDivMul a b v | (b, v) <- products, T.SDiv a d <- [uncast v], b == d ]
+  <> [ DoubleInverse n d v
+     | (Lit n, v) <- ctx.acSDivs, n /= 0, n < 2 ^ (255 :: Int)
+     , T.SDiv (Lit m) d <- [uncast v], n == m ]
+  <> [ ReciprocalOrder q (T.SDiv (T.SHL (Lit k) x) y) z (T.SDiv (Lit n) z)
+     | (Lit n, z) <- ctx.acSDivs
+     , v <- case z of T.Add a b -> [a, b]; _ -> [z]
+     , q@(T.SDiv (T.SHL (Lit k) y) x) <- [uncast v]
+     , signed128 x, signed128 y, k <= 127, n == 2 ^ (2 * k)
+     , (T.SHL (Lit k) x, y) `elem` ctx.acSDivs ]
   <> nubOrd [ DivMulModCollapse a b x guards
             | (a, b, Lit m) <- ctx.acMulMods, m == maxBound
             , (q, f) <- [(a, b), (b, a)]
@@ -166,6 +191,13 @@ collectLemmas ctx =
      | (a@(T.Add (Lit r) m), Lit c) <- ctx.acUDivs, Just (c', q) <- [asConstMul m]
      , c == c', r < c ]
   where
+    products = bothOrders ctx.acMuls
+    uncast :: Expr EWord -> Expr EWord
+    uncast (T.SEx _ v) = v
+    uncast v = v
+    unnegate v = case uncast v of
+      T.Sub (Lit 0) x -> x
+      _ -> v
     quotient :: Expr EWord -> Maybe (Expr EWord, Expr EWord, [(Expr EWord, Expr EWord)])
     quotient = \case
       T.Div x y -> Just (x, y, [])
@@ -382,6 +414,51 @@ emitLemma enc (SignedScaledMul n x y) = do
       bound a b = "(ite (= (bvslt" `sp` a `sp` zero <> ") (bvslt" `sp` b `sp` scale <> "))"
                <> " (bvsge" `sp` scaled `sp` a <> ") (bvsle" `sp` scaled `sp` a <> "))"
   pure [Clause "first factor" [] (bound xe ye), Clause "second factor" [] (bound ye xe)]
+
+-- A product of two signed 128-bit operands fits in a signed word.
+emitLemma enc (SignedProduct x y) = do
+  xe <- enc x; ye <- enc y; p <- enc (T.Mul x y)
+  pure [ Clause "" [nonZero x, nonZero y] $
+    "(ite" `sp` smtSameSign xe ye `sp` "(bvsgt" `sp` p `sp` zero <> ") (bvslt" `sp` p `sp` zero <> "))" ]
+
+-- Negation distributes modulo 2^256 provided a narrowing cast kept the negation.
+emitLemma enc (NegatedProduct a b x y) = do
+  p <- enc (T.Mul a b); original <- enc (T.Mul x y)
+  let guards = [ Equal v (T.Sub (Lit 0) u) | (v, u) <- [(a, x), (b, y)], v /= u ]
+      rhs = if length guards == 1 then "(bvneg" `sp` original <> ")" else original
+  pure [ Clause "" guards $ "(=" `sp` p `sp` rhs <> ")" ]
+
+-- SDIV truncates toward zero. The remainder has the dividend's sign and
+-- magnitude below |b|, including a zero remainder for minInt / -1 modulo 2^256.
+emitLemma enc (SignedDivMul a b v) = do
+  ae <- enc a; be <- enc b; p <- enc (T.Mul b v)
+  let magnitude = "(ite (bvslt" `sp` ae `sp` zero <> ") (bvsub" `sp` p `sp` ae <> ") (bvsub" `sp` ae `sp` p <> "))"
+  pure [ Clause "" [nonZero b, Equal v (T.SDiv a b)] $
+    "(bvult" `sp` magnitude `sp` smtAbsolute be <> ")" ]
+
+-- For q = floor(n/|d|) > 0, floor(n/q) - |d| = floor((n mod |d|)/q).
+-- If |d| has k bits and n >= 2^m, then q >= 2^(m-k). The error is below
+-- 2^(2k-m), so a nonzero error has at least 2*clz(|d|) + m - 256 leading zeros.
+emitLemma enc (DoubleInverse n d v) = do
+  de <- enc d; r <- enc (T.SDiv (Lit n) v)
+  let a = smtAbsolute de
+      b = smtAbsolute r
+      diff = "(bvsub" `sp` b `sp` a <> ")"
+      slack = wordAsBV (countLeadingZeros n + 1)
+      bound = "(or (=" `sp` diff `sp` zero <> ") (bvuge (bvadd (clz256" `sp` diff <> ")" `sp` slack
+           <> ") (bvshl (clz256" `sp` a <> ")" `sp` one <> ")))"
+  pure [ Clause "" [nonZero d, nonZero v, Equal v (T.SDiv (Lit n) d)] $
+    "(and" `sp` smtSameSign de r `sp` "(bvuge" `sp` b `sp` a <> ")" `sp` bound <> ")" ]
+
+-- q = trunc(S*y/x), r = trunc(S*x/y). The exact first ratio lies between
+-- q and the next integer away from zero. On either side of zero S^2/z
+-- decreases with z, and truncation preserves this order.
+emitLemma enc (ReciprocalOrder q r z t) = do
+  qe <- enc q; re <- enc r; ze <- enc z; te <- enc t
+  let negative a = T.SLT a (Lit 0)
+      above = "(ite (bvslt" `sp` qe `sp` zero <> ") (bvsge" `sp` ze `sp` qe <> ") (bvsgt" `sp` ze `sp` qe <> "))"
+  pure [ Clause "" [nonZero q, nonZero z, Equal (negative q) (negative z)] $
+    "(ite" `sp` above `sp` "(bvsle" `sp` te `sp` re <> ") (bvsge" `sp` te `sp` re <> "))" ]
 
 -- floor(x*A/B)*B <= x*A, so dividing back by A cannot increase x.
 emitLemma enc (RoundTrip outerNum aA x guards) = do

@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is multiplied back by at most its divisor.
 - For signed factors up to 128 bits, arithmetic abstraction compares a
   right-shifted product with each factor, as in fixed-point multiplication.
+- Arithmetic abstraction tracks signed product signs and negations, bounds
+  signed division remainders and handles rounding in reciprocal calculations.
 - A memory offset or size that depends on a subterm with at most
   `--max-mem-arg-split` values (default 8), such as the length of a short dynamic
   argument, forks the path on those values, each substituted into the state, so
