@@ -313,19 +313,17 @@ shareTerms props = (mapExpr (named table), reverse defs)
     arithTerm e = case e of
       T.Mul{}  -> [e]
       T.MulMod{} -> [e]
-      T.Div{}  -> [e]
+      -- The division lemmas repeat the divisor, which can itself be
+      -- a large conditional or the previous step of an iteration.
+      T.Div _ (Lit _) -> [e]
+      T.Div _ (T.Var _) -> [e]
+      T.Div _ d -> [e, d]
       T.SDiv{} -> [e]
       T.Mod{}  -> [e]
       T.SMod{} -> [e]
       _        -> []
 
     named :: Map.Map (Expr EWord) TS.Text -> Expr a -> Expr a
-    named tbl e = case e of
-      T.Mul{}  -> look e
-      T.MulMod{} -> look e
-      T.Div{}  -> look e
-      T.SDiv{} -> look e
-      T.Mod{}  -> look e
-      T.SMod{} -> look e
-      _        -> e
-      where look t = maybe t T.Var (Map.lookup t tbl)
+    named tbl e = case T.exprType e of
+      T.WordRep -> maybe e T.Var (Map.lookup e tbl)
+      _ -> e

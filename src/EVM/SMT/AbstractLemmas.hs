@@ -53,6 +53,7 @@ data LemmaInst
   | ScaledDistribute W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | ScaledAssociate W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | SignedProduct (Expr EWord) (Expr EWord)
+  | NewtonProduct (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | NegatedProduct (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | SignedDivMul (Expr EWord) (Expr EWord) (Expr EWord)
   | DoubleInverse W256 (Expr EWord) (Expr EWord)
@@ -92,6 +93,7 @@ lemmaFamily = \case
   ScaledDistribute{} -> "scaled distributivity"
   ScaledAssociate{} -> "scaled associativity"
   SignedProduct{} -> "signed product sign"
+  NewtonProduct{} -> "geometric mean bounds"
   NegatedProduct{} -> "negated product"
   SignedDivMul{} -> "signed division remainder"
   DoubleInverse{} -> "double inverse"
@@ -149,6 +151,9 @@ collectLemmas ctx =
      | (n, x, y, z, yz) <- triples, x < z
      , (m, z', y', x', xy) <- triples, (n, x, y, z) == (m, x', y', z') ]
   <> [ SignedProduct x y | (x, y) <- ctx.acMuls, signed128 x, signed128 y ]
+  <> [ NewtonProduct x y seed r
+     | (p@(T.Mul x y), r) <- ctx.acUDivs, signed128 x, signed128 y
+     , Just seed <- [newtonSeed p 7 r] ]
   <> [ NegatedProduct a b x y
      | (a, b) <- ctx.acMuls, let x = unnegate a, let y = unnegate b
      , a /= x || b /= y, (x, y) `elem` products ]
@@ -215,6 +220,12 @@ collectLemmas ctx =
      | (a@(T.Add (Lit r) m), Lit c) <- ctx.acUDivs, Just (c', q) <- [asConstMul m]
      , c == c', r < c ]
   where
+    newtonSeed :: Expr EWord -> Int -> Expr EWord -> Maybe (Expr EWord)
+    newtonSeed _ 0 r = Just r
+    newtonSeed p n (T.SHR (Lit 1) (T.Add a b))
+      | a == T.Div p b = newtonSeed p (n - 1) b
+      | b == T.Div p a = newtonSeed p (n - 1) a
+    newtonSeed _ _ _ = Nothing
     products = bothOrders ctx.acMuls
     scaled = nubOrd (ctx.acScaledMuls <> [(n, y, x) | (n, x, y) <- ctx.acScaledMuls])
     triples = [ (n, x, y, z, v)
@@ -470,6 +481,23 @@ emitLemma enc (SignedProduct x y) = do
   xe <- enc x; ye <- enc y; p <- enc (T.Mul x y)
   pure [ Clause "" [nonZero x, nonZero y] $
     "(ite" `sp` smtSameSign xe ye `sp` "(bvsgt" `sp` p `sp` zero <> ") (bvslt" `sp` p `sp` zero <> "))" ]
+
+-- For u = sqrt(p), the seed is in (u/2, u]. Real Newton steps square
+-- |r-u|/(r+u), initially at most 1/3. After seven steps the error is
+-- at most 2u/(3^128-1) < 1. Until rounding reaches floor(u), monotonicity
+-- above u bounds each step by the real iterate. From floor(u) the next
+-- step is floor(u) or ceil(u). All sums fit (at most 4u, u <= 2^127).
+-- Thus r and p/r both lie between the integer factor magnitudes.
+emitLemma enc (NewtonProduct x y seed r) = do
+  let p = T.Mul x y
+      q = T.Div p r
+      start = T.SHL (T.SHR (Lit 1) (T.Sub (Lit 255) (T.CLZ p))) (Lit 1)
+  a <- smtAbsolute <$> enc x
+  b <- smtAbsolute <$> enc y
+  root <- enc (T.ITE (T.LT r q) r q)
+  let between l h = "(and (bvule" `sp` l `sp` root <> ") (bvule" `sp` root `sp` h <> "))"
+  pure [ Clause "" [nonZero p, atMost (2 ^ (255 :: Int) - 1) p, Equal seed start] $
+    "(or" `sp` between a b `sp` between b a <> ")" ]
 
 -- Negation distributes modulo 2^256 provided a narrowing cast kept the negation.
 emitLemma enc (NegatedProduct a b x y) = do

@@ -6,6 +6,7 @@ import Control.Monad.State.Strict
 import Control.Monad (forM_)
 import System.Timeout (timeout)
 import Control.Monad.Reader (ReaderT)
+import Data.Bits (countLeadingZeros, shiftL, shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.String.Here
@@ -13,6 +14,7 @@ import Data.Text (Text)
 import Numeric.Natural (Natural)
 import Test.Tasty
 import Test.Tasty.HUnit
+import Test.Tasty.QuickCheck qualified as QC
 import Test.Tasty.ExpectedFailure (ignoreTestBecause)
 
 import EVM.ABI
@@ -341,6 +343,33 @@ tests =
         (cast, _) <- abstractPhase [PEq x (Lit (-128)), PEq y (Lit 2),
           PNeg (PEq (Mul (SEx (Lit 0) (neg x)) y) (neg p))]
         assertBool "negating int8 min and narrowing it changes the product" (isCex cast)
+    , testCase "geometric-mean-bounds" $ do
+        let x = SEx (Lit 15) (Var "x")
+            y = SEx (Lit 15) (Var "y")
+            p = Mul x y
+            seed = Lit (2 ^ (126 :: Int))
+            root s = let step r = SHR (Lit 1) (Add r (Div p r))
+                         r7 = iterate step s !! 7
+                         q = Div p r7
+                     in ITE (EVM.Types.LT r7 q) r7 q
+            violation = POr (PLT (root seed) x) (PGT (root seed) y)
+        res <- abstractPhase [PLEq (Lit (2 ^ (252 :: Int))) p, PLT p (Lit (2 ^ (254 :: Int))),
+                              PLEq x y, PLT y (Lit (2 ^ (127 :: Int))), violation]
+        assertEqual "the geometric mean lies between the factors" (Qed, PhaseAbstract) res
+        (bad, _) <- abstractPhase [PEq x (Lit 1), PEq y (Lit 1), PEq (root (Lit 256)) (Lit 0)]
+        assertBool "a bad seed can undershoot" (isCex bad)
+        (neg, _) <- abstractPhase [PEq x (Lit (-1)), PEq y (Lit 1), PGT (root (Lit (2 ^ (127 :: Int)))) (Lit 1)]
+        assertBool "opposite signs produce an unsigned radicand outside the bound" (isCex neg)
+    , QC.testProperty "geometric-mean-rounding" $
+        let factor = QC.chooseInteger (1, 2 ^ (127 :: Int))
+        in QC.forAll factor $ \a ->
+           QC.forAll (QC.oneof [pure a, factor, pure 1, pure (2 ^ (127 :: Int))]) $ \b ->
+             let p = fromInteger (a * b) :: W256
+                 seed = 1 `shiftL` ((255 - countLeadingZeros p) `div` 2)
+                 step r = (r + p `div` r) `shiftR` 1
+                 r7 = iterate step seed !! 7
+                 between v = min a b <= toInteger v && toInteger v <= max a b
+             in between r7 && between (p `div` r7)
     , testCase "signed-division-remainder" $ do
         let x = Var "x"
             y = Var "y"

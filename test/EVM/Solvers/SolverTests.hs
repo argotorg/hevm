@@ -129,6 +129,11 @@ tests =
       let nested = abstractQuery [PEq (Div (Div (Mul x y) (Lit 1000)) (Lit 7)) z]
       emits "shared term" "(define-fun arith_term_0 () (_ BitVec 256) (abst_evm_bvmul x y))" nested
       emits "collapsed nested division" "(bvmul (abst_evm_bvudiv arith_term_0 (_ bv7000 256)) (_ bv7000 256))" nested
+  , testCase "abstract-divisor-sharing" $ do
+      let d = ITE (Var "cond") (Var "x") (Var "y")
+          q = abstractQuery [PEq (Div (Var "n") d) (Lit 7)]
+      assertBool "the lemmas reuse the named divisor"
+        ("(abst_evm_bvudiv n arith_term_0)" `List.isInfixOf` q)
   , testCase "abstract-lemma-section-only-when-lemmas-fire" $ do
       let header = "multiplication abstraction lemmas"
           -- a lone constant product triggers no lemma: const-mul monotonicity

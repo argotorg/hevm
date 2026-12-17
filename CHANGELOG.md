@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   right-shifted product with each factor, as in fixed-point multiplication.
   It also bounds the product magnitude and the rounding error when distributing
   or regrouping fixed-point products.
+- Arithmetic abstraction bounds the geometric mean of two signed 128-bit
+  factors when computed by seven integer Newton steps from a power-of-two seed.
 - Arithmetic abstraction tracks signed product signs and negations, bounds
   signed division remainders and handles rounding in reciprocal calculations.
   It bounds the difference between multiplying two truncated quotients and
