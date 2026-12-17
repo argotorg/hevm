@@ -47,7 +47,7 @@ tests =
             opts = (defaultVeriOpts :: VeriOpts) { iterConf = defaultIterConf {maxConcreteIter = Just 3 }}
         (e, []) <- withDefaultSolver $
           \s -> checkAssert s defaultPanicCodes c sig [] opts
-        assertBoolM "The expression is not partial" $ any isPartial e
+        assertEqualM "the loop hits its limit once" 1 (length (filter isPartial e))
     -- concrete loops have their own bound, maxIter is for symbolic ones
     , test "concrete-loops-ignore-max-iterations" $ do
         Just c <- solcRuntime "C"
@@ -82,6 +82,21 @@ tests =
         (e, []) <- withDefaultSolver $
           \s -> checkAssert s defaultPanicCodes c sig [] opts
         assertBoolM "The expression is partial" $ not $ any isPartial e
+    , test "stack-based-repeated-internal-calls" $ do
+        Just c <- solcRuntime "C" [i|
+          contract C {
+            function check(uint x) internal pure { require(x != 0); }
+            function fun(uint a, uint b) external pure {
+              check(a);
+              check(b);
+            }
+          }
+        |]
+        let sig = Just $ Sig "fun(uint256,uint256)" [AbiUIntType 256, AbiUIntType 256]
+            opts = (defaultVeriOpts :: VeriOpts) { iterConf = defaultIterConf { maxIter = Just 1, loopHeuristic = StackBased } }
+        (ends, []) <- withDefaultSolver $ \s -> checkAssert s defaultPanicCodes c sig [] opts
+        assertBoolM "neither call hits the loop limit" (not (any isPartial ends))
+        assertEqualM "both checks can succeed" 1 (length (filter Expr.isSuccess ends))
     , test "symbolic-loops-reached" $ do
         Just c <- solcRuntime "C"
             [i|
