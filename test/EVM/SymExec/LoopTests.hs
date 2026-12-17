@@ -97,6 +97,33 @@ tests =
         (e, []) <- withDefaultSolver $
           \s -> checkAssert s defaultPanicCodes c (Just (Sig "fun(uint256)" [AbiUIntType 256])) [] veriOpts
         assertBoolM "The expression MUST be partial" $ any (Expr.containsNode isPartial) e
+    , testCase "merge-repeated-bit-tests-in-loop" $ do
+        -- Like ABDK pow(0, x), processing four 64-bit chunks.
+        Just c <- solcRuntime "C" [i|
+          contract C {
+            function f(uint256 x) external payable {
+              require(x != 0);
+              uint256 result = 1;
+              while (x != 0) {
+                if (uint64(x) != 0) result = 0;
+                x >>= 64;
+              }
+              assert(result == 0);
+            }
+          }
+        |]
+        let sig = Just (Sig "f(uint256)" [AbiUIntType 256])
+            env = Env (testEnv.config { maxDepth = Just 6 })
+            opts n = (defaultVeriOpts :: VeriOpts) { iterConf = defaultIterConf { maxIter = Just n } }
+            runLoop n = runEnv env $ withSolvers Bitwuzla 1 (Just 2) defMemLimit $ \s ->
+              checkAssert s defaultPanicCodes c sig [] (opts n)
+        (ends, results) <- runLoop 8
+        assertBool "the nonzero input reaches the assertion" (any Expr.isSuccess ends)
+        assertBool "only the loop condition needs to fork" (not (any isPartial ends))
+        assertEqual "a nonzero chunk clears the result" [] results
+        (limited, _) <- runLoop 2
+        assertBool "the loop still respects the iteration bound" $
+          any (\case Partial _ _ MaxIterationsReached{} -> True; _ -> False) limited
     , test "merged-branch-in-loop-reaches-bound" $ do
         -- the Yul `for {} and(y, 8) {} { if y { continue } }`: under its condition the loop's
         -- condition is concrete, so only the merged `if` can count the iterations
