@@ -29,6 +29,7 @@ import Test.Tasty (testGroup, after, withResource, TestTree, DependencyType(..))
 import Test.Tasty.HUnit (assertFailure)
 import Test.Tasty.QuickCheck hiding (Failure, Success)
 import Witch (into)
+import EVM.Concrete qualified as Concrete
 import EVM.Format (hexByteString)
 import EVM.Solvers
 import EVM.Types hiding (Env)
@@ -46,6 +47,9 @@ fixedCase items cd = TestCase (Prog items []) (Inputs cd mempty 0 1000) 40000 0
 
 pushOps :: [W256] -> [Item]
 pushOps = map (\v -> IPush 32 v)
+
+extcodesizeOf :: Expr EAddr -> [Item]
+extcodesizeOf addr = pushOps [forceLit (forceEAddrToEWord addr)] <> [IOp OpExtcodesize]
 
 tests :: TestTree
 tests = testGroup "contract-quickcheck-run"
@@ -151,6 +155,22 @@ tests = testGroup "contract-quickcheck-run"
               ]
         _ <- checkCase 0 (fixedCase items (BS.pack [1, 2, 3, 4, 5, 6]))
         pure ()
+      , after AllFinish "calldata-offset-copy" $ test "create-balance-before-collision" $ do
+        -- Both destinations are occupied. The unfunded attempt leaves the address
+        -- cold and the nonce unchanged, so the funded CREATE still collides.
+        let first = Concrete.createAddress contractAddr 0x48
+            check op salt dest = do
+              let items = pushOps (salt <> [1, 0, contractBalance + 1]) <> [IOp op] <> extcodesizeOf dest
+                       <> pushOps [0, 0, contractBalance] <> [IOp OpCreate] <> extcodesizeOf first <> [IOp OpStop]
+              void $ checkCase 0 (fixedCase items mempty) { gasLimit = 100000 }
+        check OpCreate [] first
+        check OpCreate2 [1] (Concrete.create2Address contractAddr 1 createInitCode)
+      , after AllFinish "create-balance-before-collision" $ test "create2-warm-after-revert" $ do
+        let initCode = BS.pack [0x5f, 0x5f, 0xfd] -- PUSH0 PUSH0 REVERT
+            dest = Concrete.create2Address contractAddr 0 initCode
+            items = pushOps [word initCode, 0] <> [IOp OpMstore]
+                 <> pushOps [0, 3, 29, 0] <> [IOp OpCreate2] <> extcodesizeOf dest <> [IOp OpStop]
+        void $ checkCase 0 (fixedCase items mempty) { gasLimit = 100000 }
     ]
 
 
