@@ -196,7 +196,16 @@ tests =
   , testGroup "state-merging"
     -- Tests for ITE-based state merging during symbolic execution
     -- State merging combines multiple execution paths into a single path with ITE expressions
-    [ testCase "merge-skips-folded-keccak-conditions" $ do
+    [ testCase "merge-checked-negation-after-sign-extension" $ do
+        let x = Var "x"
+            check w = Sub w (Lit (2 ^ (255 :: Int)))
+        assertEqual "a signed int128 cannot be int256 min" (Just True)
+          (Merge.decide [] (check (SEx (Lit 15) x)))
+        assertEqual "a signed int256 can still be min" Nothing
+          (Merge.decide [] (check (SEx (Lit 31) x)))
+        assertEqual "the minimum int128 is representable" Nothing
+          (Merge.decide [] (Sub (SEx (Lit 15) x) (Lit (negate (2 ^ (127 :: Int))))))
+    , testCase "merge-skips-folded-keccak-conditions" $ do
         vm <- stToIO $ loadEmptySymVM (RuntimeCode (ConcreteRuntimeCode "")) (Lit 0) (ConcreteBuf "", []) >>= freezeVM
         let bytes = word256Bytes 0x5eed1234
             h = Keccak (ConcreteBuf bytes)
