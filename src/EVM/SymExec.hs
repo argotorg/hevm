@@ -891,9 +891,9 @@ verifyAbortable :: App m
   -> Maybe (VM Symbolic -> SMTResult -> Expr End -> m ())
   -> m ([Expr End], [VerifyResult])
 verifyAbortable abort solvers fetcher opts preState post cexHandler = do
-  (ends1, partials) <- verifyInputsWithHandler abort solvers opts fetcher preState post cexHandler
-  let (ends2, results) = unzip $ map (verifyResult preState) ends1
-  pure (ends2 <> fmap snd partials, filter (not . isQed) results)
+  (smtResults, _) <- verifyInputsWithHandler abort solvers opts fetcher preState post cexHandler
+  let (ends, results) = unzip $ map (verifyResult preState) smtResults
+  pure (ends, filter (not . isQed) results)
 
 verifyResult :: VM Symbolic-> (SMTResult, Expr End) -> (Expr End, VerifyResult)
 verifyResult preState res = (snd res, toVRes res)
