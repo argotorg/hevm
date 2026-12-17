@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## Added
+- `hevm test --abstract-shift-loops` summarizes stack-only loops that shift
+  a counter down to zero. It tracks unsigned ranges where possible and
+  leaves other outputs unconstrained. Counterexamples need concrete replay.
 - Foundry tests can make an account's storage symbolic once per path with
   `setArbitraryStorage(address)` (alias `enableSymbolicStorage(address)`).
   Later writes are preserved. Use `store` with `randomUint()` for a single slot.

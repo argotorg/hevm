@@ -21,6 +21,7 @@ import EVM.HashCons qualified as HashCons
 import EVM.FeeSchedule (FeeSchedule (..))
 import EVM.FeeSchedule qualified as Fees (feeSchedule)
 import EVM.Merge qualified as Merge
+import EVM.ShiftLoop qualified as ShiftLoop
 import EVM.Op
 import EVM.Precompiled qualified
 import EVM.Solidity
@@ -1074,7 +1075,15 @@ exec1 conf = do
           limitStack 1 . burn g_base $
             next >> pushGas
 
-        OpJumpdest -> {-# SCC "OpJumpdest" #-} burn g_jumpdest next
+        OpJumpdest
+          | conf.abstractShiftLoops, Just Refl <- eqT @t @Symbolic
+          , not vm.exploration.mergeState.msActive
+          , RuntimeCode (ConcreteRuntimeCode code) <- vm.state.code
+          , Just loop <- ShiftLoop.shiftLoop code (isValidJumpDest vm) vm.state.pc (length stk)
+          , Just counter <- preview (ix (loop.counterSlot - 1)) stk
+          , isNothing (maybeLitWordSimp counter) ->
+            abstractShiftLoop conf loop counter stk
+          | otherwise -> {-# SCC "OpJumpdest" #-} burn g_jumpdest next
 
         OpExp -> {-# SCC "OpExp" #-}
           -- NOTE: this can be done symbolically using unrolling like this:
@@ -3769,6 +3778,24 @@ stackOp3 cost f =
       underrun
 
 -- * Bytecode data functions
+
+-- | For a nonzero counter, forget the slots the loop can write and
+-- retain any empty revert. A zero counter skips the entire body.
+abstractShiftLoop :: Config -> ShiftLoop.ShiftLoop -> Expr EWord -> [Expr EWord] -> EVM Symbolic ()
+abstractShiftLoop conf loop counter stk = do
+  n <- use (#exploration % #freshVar)
+  let fresh i = Var ("shift-loop-" <> pack (show (n + i)))
+      unchanged = take (loop.counterSlot - 1 - loop.written) (drop loop.written stk)
+      changed = zipWith (ITE counter) (map fresh [0 .. loop.written - 1]) stk
+      stack = changed <> unchanged <> [Lit 0] <> drop loop.counterSlot stk
+      exit = do
+        modifying' #constraints (ShiftLoop.bounds loop stk changed <>)
+        checkJump loop.exitPC stack
+  assign (#exploration % #freshVar) (n + loop.written + fromEnum loop.mayRevert)
+  if loop.mayRevert then branch conf.maxDepth (ITE counter (fresh loop.written) (Lit 0)) $ \case
+    True -> finishFrame (FrameReverted mempty)
+    False -> exit
+  else exit
 
 concreteJump :: W256 -> [W256] -> EVM Concrete ()
 concreteJump target xs = case toWord64 target of

@@ -66,6 +66,17 @@ loop over state fetched with `--rpc`, run until they end, up to
 hevm does not track gas symbolically, so a loop that never ends would
 otherwise never stop. Set either to -1 for no limit.
 
+## Shift loops in `hevm test`, `--abstract-shift-loops`
+
+With this option, hevm can summarize a stack-only loop whose symbolic
+counter shifts right by a fixed positive number of bits on every iteration
+until it reaches zero. Other loops still use the usual iteration limits.
+
+The summary preserves untouched stack values and the zero-iteration case.
+It bounds modified values where possible and allows any value otherwise.
+This can introduce extra outcomes, so check counterexamples with concrete
+replay. The option is off by default.
+
 ## Loop Iteration Limit, ``--ask-smt-iterations``
 
 Loops in the code cause a challenge to symbolic execution framework. In order

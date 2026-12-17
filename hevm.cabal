@@ -145,6 +145,7 @@ library
     EVM.Keccak,
     EVM.Keccak.Preimages,
     EVM.Merge,
+    EVM.ShiftLoop,
     EVM.Progress,
     EVM.Transaction,
     EVM.Types,
