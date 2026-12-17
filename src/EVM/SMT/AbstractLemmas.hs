@@ -50,6 +50,8 @@ data LemmaInst
   | DivBound      (Expr EWord) (Expr EWord)
   | ProductBound  (Expr EWord) (Expr EWord)
   | SignedScaledMul W256 (Expr EWord) (Expr EWord)
+  | ScaledDistribute W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
+  | ScaledAssociate W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | SignedProduct (Expr EWord) (Expr EWord)
   | NegatedProduct (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | SignedDivMul (Expr EWord) (Expr EWord) (Expr EWord)
@@ -86,6 +88,8 @@ lemmaFamily = \case
   DivBound{} -> "quotient bound"
   ProductBound{} -> "product bound"
   SignedScaledMul{} -> "signed scaled product"
+  ScaledDistribute{} -> "scaled distributivity"
+  ScaledAssociate{} -> "scaled associativity"
   SignedProduct{} -> "signed product sign"
   NegatedProduct{} -> "negated product"
   SignedDivMul{} -> "signed division remainder"
@@ -136,6 +140,12 @@ collectLemmas ctx =
   <> [ DivBound a b | (a, b) <- ctx.acUDivs ]
   <> [ ProductBound a b | (a, b) <- ctx.acMuls ]
   <> [ SignedScaledMul n x y | (n, x, y) <- ctx.acScaledMuls ]
+  <> [ ScaledDistribute n x v y z
+     | (n, x, v) <- scaled, T.Add y z <- [uncast v]
+     , (n, x, y) `elem` scaled, (n, x, z) `elem` scaled ]
+  <> [ ScaledAssociate n x yz z xy
+     | (n, x, y, z, yz) <- triples, x < z
+     , (m, z', y', x', xy) <- triples, (n, x, y, z) == (m, x', y', z') ]
   <> [ SignedProduct x y | (x, y) <- ctx.acMuls, signed128 x, signed128 y ]
   <> [ NegatedProduct a b x y
      | (a, b) <- ctx.acMuls, let x = unnegate a, let y = unnegate b
@@ -192,9 +202,10 @@ collectLemmas ctx =
      , c == c', r < c ]
   where
     products = bothOrders ctx.acMuls
-    uncast :: Expr EWord -> Expr EWord
-    uncast (T.SEx _ v) = v
-    uncast v = v
+    scaled = nubOrd (ctx.acScaledMuls <> [(n, y, x) | (n, x, y) <- ctx.acScaledMuls])
+    triples = [ (n, x, y, z, v)
+              | (n, x, v) <- scaled, T.SAR (Lit m) p <- [uncast v], m == n
+              , (y, z) <- mulPairs p, signed128 y, signed128 z ]
     unnegate v = case uncast v of
       T.Sub (Lit 0) x -> x
       _ -> v
@@ -413,7 +424,32 @@ emitLemma enc (SignedScaledMul n x y) = do
   let scale = wordAsBV ((2 :: W256) ^ n)
       bound a b = "(ite (= (bvslt" `sp` a `sp` zero <> ") (bvslt" `sp` b `sp` scale <> "))"
                <> " (bvsge" `sp` scaled `sp` a <> ") (bvsle" `sp` scaled `sp` a <> "))"
-  pure [Clause "first factor" [] (bound xe ye), Clause "second factor" [] (bound ye xe)]
+      -- If the top bits of |x| and |y| are i and j, the magnitude after
+      -- shifting is at least floor(2^(i+j) / 2^n), even for negative products.
+      leading a = "(clz256" `sp` smtAbsolute a <> ")"
+      magnitude = "(bvule (bvadd" `sp` leading scaled `sp` wordAsBV (255 - n)
+               <> ") (bvadd" `sp` leading xe `sp` leading ye <> "))"
+  pure [ Clause "first factor" [] (bound xe ye), Clause "second factor" [] (bound ye xe)
+       , Clause "magnitude" [nonZero x, nonZero y] magnitude ]
+
+-- Provided the sum survives narrowing, x*(y+z) is exact. Rounding the
+-- products separately drops at most one carry from the discarded bits.
+emitLemma enc (ScaledDistribute n x v y z) = do
+  let scaled a = enc (T.SAR (Lit n) (T.Mul x a))
+  total <- scaled v; a <- scaled y; b <- scaled z
+  pure [ Clause "" [Equal v (T.Add y z)] $
+    "(bvule (bvsub" `sp` total `sp` "(bvadd" `sp` a `sp` b <> "))" `sp` one <> ")" ]
+
+-- Each inner shift loses less than one unit. After the outer multiplication
+-- the errors are bounded by |x| and |z|. The final shift can add one carry.
+emitLemma enc (ScaledAssociate n x yz z xy) = do
+  xe <- enc x; ze <- enc z
+  a <- enc (T.SAR (Lit n) (T.Mul x yz))
+  b <- enc (T.SAR (Lit n) (T.Mul z xy))
+  let diff = smtAbsolute ("(bvsub" `sp` a `sp` b <> ")")
+      err = "(bvlshr (bvadd" `sp` smtAbsolute xe `sp` smtAbsolute ze <> ")" `sp` wordAsBV n <> ")"
+  pure [ Clause "" [Equal yz (uncast yz), Equal xy (uncast xy)] $
+    "(bvule" `sp` diff `sp` "(bvadd" `sp` one `sp` err <> "))" ]
 
 -- A product of two signed 128-bit operands fits in a signed word.
 emitLemma enc (SignedProduct x y) = do
@@ -609,6 +645,10 @@ minusOne = \case
 -- how the simplifier ordered the operands.
 bothOrders :: [(Expr EWord, Expr EWord)] -> [(Expr EWord, Expr EWord)]
 bothOrders xs = nubOrd (xs <> [ (b, a) | (a, b) <- xs ])
+
+uncast :: Expr EWord -> Expr EWord
+uncast (T.SEx _ v) = v
+uncast v = v
 
 -- | Both operand orders, including literal factors.
 mulPairs :: Expr EWord -> [(Expr EWord, Expr EWord)]

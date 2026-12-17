@@ -787,6 +787,20 @@ genBaseArithCase = oneof
       withBindings "signed scaled product" (SAR (Lit n) (Mul (signed arithA) (signed arithB)))
         [nearValue arithAName (2 ^ (127 :: Int)), nearValue arithBName (2 ^ n)]
   , do
+      n <- elements [0, 1, 63, 64, 127, 128, 254]
+      let signed = SEx (Lit 15)
+          x = signed arithA
+          y = signed arithB
+          z = signed arithC
+          prod a b = SAR (Lit n) (Mul a b)
+          xy = prod x y
+      oneof
+        [ withBindings "scaled distributivity"
+            (Sub (prod x (signed (Add y z))) (Add xy (prod x z))) signedEdges
+        , withBindings "scaled associativity"
+            (Sub (prod (signed xy) z) (prod x (signed (prod y z)))) signedEdges
+        ]
+  , do
       let x = SEx (Lit 15) arithA
           y = SEx (Lit 15) arithB
           neg a = SEx (Lit 15) (Sub (Lit 0) a)

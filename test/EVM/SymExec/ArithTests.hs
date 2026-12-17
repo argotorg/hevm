@@ -275,6 +275,47 @@ tests =
         forM_ [Mul x y, Mul y x] $ \prod -> do
           res <- abstractPhase [violation (SAR (Lit 64) prod)]
           assertEqual "compare the shifted product with either factor" (Qed, PhaseAbstract) res
+    , testCase "signed-scaled-mul-magnitude" $ do
+        let x = SEx (Lit 15) (Var "x")
+            y = SEx (Lit 15) (Var "y")
+            p = SAR (Lit 64) (Mul x y)
+        res <- abstractPhase [PLEq (Lit (2 ^ (60 :: Int))) x, PLEq (Lit (2 ^ (60 :: Int))) y,
+                              PEq (SLT x (Lit 0)) (Lit 0), PEq (SLT y (Lit 0)) (Lit 0),
+                              PLT p (Lit (2 ^ (56 :: Int)))]
+        assertEqual "the leading bits bound the shifted magnitude" (Qed, PhaseAbstract) res
+    , testCase "scaled-distributivity" $ do
+        let small = SEx (Lit 0)
+            x = small (Var "x")
+            y = small (Var "y")
+            z = small (Var "z")
+            v = small (Add y z)
+            prod a b = SAR (Lit 4) (Mul a b)
+            diff a = Sub (prod a v) (Add (prod a y) (prod a z))
+        res <- abstractPhase [PEq v (Add y z), PGT (diff x) (Lit 1)]
+        assertEqual "separate shifts lose at most one carry" (Qed, PhaseAbstract) res
+        (cast, _) <- abstractPhase [PEq x (Lit 2), PEq y (Lit 120), PEq z (Lit 120), PGT (diff x) (Lit 1)]
+        assertBool "a truncated sum changes the product" (isCex cast)
+        let wide = Var "wide"
+        (wrap, _) <- abstractPhase [PEq wide (Lit (2 ^ (254 :: Int))), PEq y (Lit 1), PEq z (Lit 1),
+                                    PGT (diff wide) (Lit 1)]
+        assertBool "a 256-bit factor can overflow before the shift" (isCex wrap)
+    , testCase "scaled-associativity" $ do
+        let small = SEx (Lit 0)
+            x = small (Var "x")
+            y = small (Var "y")
+            z = small (Var "z")
+            prod a b = SAR (Lit 4) (Mul a b)
+            xy = prod x y
+            yz = prod y z
+            lhs = prod (small xy) z
+            rhs = prod x (small yz)
+            diff = Sub lhs rhs
+        res <- abstractPhase [PEq (small xy) xy, PEq (small yz) yz, PLT x (Lit 8), PLT z (Lit 8),
+                              PGT diff (Lit 1), PNeg (PEq diff (Lit maxBound))]
+        assertEqual "the error is at most one for small outer factors" (Qed, PhaseAbstract) res
+        forM_ [(1, 37, 7), (16, 64, 64)] $ \(a, b, c) -> do
+          (r, _) <- abstractPhase [PEq x (Lit a), PEq y (Lit b), PEq z (Lit c), PNeg (PEq lhs rhs)]
+          assertBool "rounding or narrowing can change the result" (isCex r)
     , testCase "signed-scaled-mul-limits" $ do
         let x = SEx (Lit 15) (Var "x")
             smaller n index a b = do
