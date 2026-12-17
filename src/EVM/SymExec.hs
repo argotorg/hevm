@@ -654,7 +654,7 @@ maxIterationsReached :: VM Symbolic -> Maybe Integer -> Maybe Bool
 maxIterationsReached _ Nothing = Nothing
 maxIterationsReached vm (Just maxIter) =
   let codelocation = getCodeLocation vm
-      (iters, _) = view (at codelocation % non (0, [])) vm.exploration.iterations
+      iters = maybe 0 (.visits) (Map.lookup codelocation vm.exploration.iterations)
   in if unsafeInto maxIter <= iters
      then Map.lookup (codelocation, iters - 1) vm.exploration.pathsVisited
      else Nothing
@@ -662,7 +662,7 @@ maxIterationsReached vm (Just maxIter) =
 askSmtItersReached :: VM Symbolic -> Integer -> Bool
 askSmtItersReached vm askSmtIters = let
     codelocation = getCodeLocation vm
-    (iters, _) = view (at codelocation % non (0, [])) vm.exploration.iterations
+    iters = maybe 0 (.visits) (Map.lookup codelocation vm.exploration.iterations)
   in askSmtIters <= into iters
 
 {- | Loop head detection heuristic
@@ -681,7 +681,7 @@ isLoopHead StackBased vm = let
     isValid (Lit wrd) = wrd <= unsafeInto (maxBound :: Int) && isValidJumpDest vm (unsafeInto wrd)
     isValid _ = False
   in case oldIters of
-       Just (_, oldStack) -> Just $ filter isValid oldStack == filter isValid vm.state.stack
+       Just old -> Just $ filter isValid old.stack == filter isValid vm.state.stack
        Nothing -> Nothing
 
 type Precondition = VM Symbolic -> Prop
