@@ -821,6 +821,19 @@ genBaseArithCase = oneof
           q = ratio arithA arithB
       z <- elements [q, Add q arithC, Add arithC (SEx (Lit 15) q)]
       withBindings "reciprocal order" (Add (ratio arithB arithA) (SDiv (Lit (2 ^ (2 * k))) z)) []
+  , do
+      k <- elements [4, 32, 64, 127]
+      let signed = SEx (Lit 15)
+          x = signed arithA
+          y = signed arithB
+          num = Lit (2 ^ (2 * k))
+          inv = SDiv num
+          prod a b = SAR (Lit k) (Mul a b)
+          p = signed (prod x y)
+          q = prod (signed (inv x)) (signed (inv y))
+      d <- elements [p, Sub (Lit 0) p]
+      withBindings "product of signed quotients"
+        (Add (Sub (inv p) q) (Div num (Mul (Sub d (Lit 1)) d))) signedEdges
   , withBindings "dividend monotonicity"
       (Expr.add (Div arithA arithC) (Div arithB arithC)) [nearVar arithBName arithAName]
   , withBindings "divisor monotonicity"

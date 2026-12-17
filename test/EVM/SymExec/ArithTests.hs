@@ -375,6 +375,31 @@ tests =
           assertEqual "adjacent reciprocals bound the reverse ratio for an int128 quotient" (Qed, PhaseAbstract) res
         (crossing, _) <- abstractPhase [PEq x (Lit 1), PEq y (Lit 1), lt (inv (Add q (Lit (-257)))) r]
         assertBool "the order can reverse across zero" (isCex crossing)
+    , testCase "product-of-signed-quotients" $ do
+        let small = SEx (Lit 0)
+            x = small (Var "x")
+            y = small (Var "y")
+            inv = SDiv (Lit 256)
+            prod u v = SAR (Lit 4) (Mul u v)
+            a = small (inv x)
+            b = small (inv y)
+            p = small (prod x y)
+            neg = Sub (Lit 0)
+            mag u = ITE (SLT u (Lit 0)) (neg u) u
+            loss = SHR (Lit 4) (Add (Lit 1) (Add (mag a) (mag b)))
+            violation w d =
+              let q = SDiv (Lit w) p
+                  r = prod a b
+                  h = Div (Lit w) (Mul d (Sub d (Lit 1)))
+                  lt u v = PEq (SLT u v) (Lit 1)
+              in POr (lt loss (Sub r q)) (lt (Add (Lit 2) (Add h loss)) (Sub q r))
+        forM_ [p, neg p, mag p] $ \d -> do
+          res <- abstractPhase [PEq a (inv x), PEq b (inv y), PEq p (prod x y),
+                                PLEq (Lit 2) d, PLEq d (Lit 128), violation 256 d]
+          assertEqual "both signs admit bounded rounding" (Qed, PhaseAbstract) res
+        forM_ [(-1,17,256), (17,121,256), (-2,3,256), (-2,9,768)] $ \(u,v,w) -> do
+          (r, _) <- abstractPhase [PEq x (Lit u), PEq y (Lit v), violation w (neg p)]
+          assertBool "truncation, a unit denominator or mismatched scales can break the bound" (isCex r)
     -- the refinement proves the identities too, so only the phase shows the
     -- lemma at work
     , testCase "mul-by-zero" $ do

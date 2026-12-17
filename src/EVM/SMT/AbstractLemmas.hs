@@ -57,6 +57,7 @@ data LemmaInst
   | SignedDivMul (Expr EWord) (Expr EWord) (Expr EWord)
   | DoubleInverse W256 (Expr EWord) (Expr EWord)
   | ReciprocalOrder (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
+  | ReciprocalProduct W256 W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | RoundTrip     (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)] -- ^ guarded ((x*A)/B * B)/A <= x
   | ConstMulMono  W256 (Expr EWord) (Expr EWord)                       -- ^ x<=y => c*x<=c*y
   | ConstCancel   (Expr EWord) W256 W256 (Expr EWord)                  -- ^ (c1*x)/c2 == (c1/c2)*x
@@ -95,6 +96,7 @@ lemmaFamily = \case
   SignedDivMul{} -> "signed division remainder"
   DoubleInverse{} -> "double inverse"
   ReciprocalOrder{} -> "reciprocal order"
+  ReciprocalProduct{} -> "product of signed quotients"
   RoundTrip{} -> "round-trip bound"
   ConstMulMono{} -> "const-mul monotonicity"
   ConstCancel{} -> "const cancellation"
@@ -160,6 +162,18 @@ collectLemmas ctx =
      , q@(T.SDiv (T.SHL (Lit k) y) x) <- [uncast v]
      , signed128 x, signed128 y, k <= 127, n == 2 ^ (2 * k)
      , (T.SHL (Lit k) x, y) `elem` ctx.acSDivs ]
+  <> [ ReciprocalProduct w m a b p d den
+     | (m, a, b) <- ctx.acScaledMuls
+     , T.SDiv (Lit u) x <- [uncast a], T.SDiv (Lit v) y <- [uncast b]
+     , signed128 x, signed128 y
+     , (Lit w, p) <- ctx.acSDivs, T.SAR (Lit n) prod <- [uncast p]
+     , (x, y) `elem` mulPairs prod, n < 255
+     , all (\k -> k /= 0 && k < 2 ^ (255 :: Int)) [u, v, w]
+     , toInteger u * toInteger v == toInteger w * 2 ^ (n + m)
+     , (Lit c, den) <- ctx.acUDivs, c == w
+     , (d, prev) <- mulPairs den, minusOne prev == Just d
+     , let neg = T.Sub (Lit 0) p
+     , d == p || d == neg || d == T.ITE (T.SLT p (Lit 0)) neg p ]
   <> nubOrd [ DivMulModCollapse a b x guards
             | (a, b, Lit m) <- ctx.acMulMods, m == maxBound
             , (q, f) <- [(a, b), (b, a)]
@@ -495,6 +509,24 @@ emitLemma enc (ReciprocalOrder q r z t) = do
       above = "(ite (bvslt" `sp` qe `sp` zero <> ") (bvsge" `sp` ze `sp` qe <> ") (bvsgt" `sp` ze `sp` qe <> "))"
   pure [ Clause "" [nonZero q, nonZero z, Equal (negative q) (negative z)] $
     "(ite" `sp` above `sp` "(bvsle" `sp` te `sp` re <> ") (bvsge" `sp` te `sp` re <> "))" ]
+
+-- Compare trunc(w/p) and floor(a*b/2^m) with the same exact ratio
+-- w*2^n/(x*y), where p=floor(x*y/2^n), a=trunc(u/x), b=trunc(v/y).
+-- For d=|p|>=2, rounding the denominator increases the ratio by less
+-- than H=w/(d*(d-1)). Truncating the factors moves their product toward
+-- zero by less than L=(|a|+|b|+1)/2^m. For positive ratios the difference
+-- lies in (-1,H+L+1), for negative ratios in (-L,H+2).
+emitLemma enc (ReciprocalProduct w m a b p d den) = do
+  ae <- enc a; be <- enc b
+  q <- enc (T.SDiv (Lit w) p)
+  r <- enc (T.SAR (Lit m) (T.Mul a b))
+  h <- enc (T.Div (Lit w) den)
+  let l = "(bvlshr (bvadd" `sp` one `sp` "(bvadd" `sp` smtAbsolute ae `sp` smtAbsolute be
+       <> "))" `sp` wordAsBV m <> ")"
+      upper = "(bvadd" `sp` wordAsBV (2 :: W256) `sp` "(bvadd" `sp` h `sp` l <> "))"
+      guards = [Equal v (uncast v) | v <- [a, b, p]] <> [atLeast 2 d, atMost (2 ^ (127 :: Int)) d]
+  pure [ Clause "" guards $
+    "(and (bvsle (bvsub" `sp` q `sp` r <> ")" `sp` upper <> ") (bvsle (bvsub" `sp` r `sp` q <> ")" `sp` l <> "))" ]
 
 -- floor(x*A/B)*B <= x*A, so dividing back by A cannot increase x.
 emitLemma enc (RoundTrip outerNum aA x guards) = do

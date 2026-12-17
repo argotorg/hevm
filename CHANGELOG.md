@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or regrouping fixed-point products.
 - Arithmetic abstraction tracks signed product signs and negations, bounds
   signed division remainders and handles rounding in reciprocal calculations.
+  It bounds the difference between multiplying two truncated quotients and
+  dividing by the rounded product of their denominators at matching scales.
 - A memory offset or size that depends on a subterm with at most
   `--max-mem-arg-split` values (default 8), such as the length of a short dynamic
   argument, forks the path on those values, each substituted into the state, so
