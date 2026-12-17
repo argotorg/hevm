@@ -22,7 +22,7 @@ import Data.Text.Lazy.Builder (Builder, fromString)
 import EVM.SMT.AbstractBase
 import Data.Containers.ListUtils (nubOrd)
 
-import EVM.SMT.AbstractLemmas (Clause(..), collectLemmas, emitLemma, lemmaFamily, lemmaDivs, clauseLabel, premiseProp, renderClause)
+import EVM.SMT.AbstractLemmas (Clause(..), collectLemmas, emitLemma, lemmaFamily, lemmaDivs, lemmaMuls, clauseLabel, premiseProp, renderClause)
 import EVM.SMT.SMTLIB (sp, zero, wordAsBV)
 import EVM.SMT.Types
 import EVM.Types (Prop, EType(EWord), Err, W256, Expr, Expr(Lit), Expr(SHL))
@@ -131,10 +131,11 @@ mulModGroundTruth enc props = mapM truth (collectFrom collectMulMods props)
 saturatedGroundTruth :: Enc -> [Prop] -> Err [SMTEntry]
 saturatedGroundTruth enc props = do
   let ctx = saturate props
-      extraDivs = concatMap lemmaDivs (collectLemmas ctx)
+      insts = collectLemmas ctx
+      extraDivs = concatMap lemmaDivs insts
       udivs = [ (IsUDiv, a, b) | (a, b) <- ctx.acUDivs <> extraDivs ]
       umods = [ (IsUMod, T.Mul a b, c) | (a, b, c) <- ctx.acMulMods ]
-      muls = ctx.acMuls <> [ (b, a) | (a, b) <- ctx.acMuls ]
+      muls = ctx.acMuls <> concatMap lemmaMuls insts <> [ (b, a) | (a, b) <- ctx.acMuls ]
         <> [ (a, b) | (a, b, _) <- ctx.acMulMods, isAbstractMul a b ]
   divTruth <- divModTruthFor enc (nubOrd (collectFrom collectDivMods props <> udivs <> umods))
   mulTruth <- mulTruthFor enc (nubOrd muls)
@@ -205,11 +206,10 @@ divModEncoding enc props = do
       axiom <- assertAbstEqResult enc unsignedResult op
       pure $ decls <> shiftBounds <> [axiom]
 
--- | Congruence: if two ops of the same kind have equal magnitude inputs,
--- their results are equal. Signed and unsigned ops are linked separately so
--- a signed op is never tied to an unsigned op (and vice versa).
+-- | Signed operands can differ while their magnitudes agree. For unsigned
+-- operations the uninterpreted functions already enforce congruence.
 mkCongruenceLinks :: [(Int, DivModOp)] -> [SMTEntry]
-mkCongruenceLinks indexedOps = concatMap linkKind [minBound ..]
+mkCongruenceLinks indexedOps = concatMap linkKind [IsSDiv, IsSMod]
   where
     linkKind kind = concatMap (mkPairLinks kind) (allPairs (opsOfKind kind))
     opsOfKind want = [i | (i, (k, _, _)) <- indexedOps, k == want]

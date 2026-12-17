@@ -18,16 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and adds cancellation, div/mod identity and multiplication/division round-trip lemmas.
   It also bounds quotients and uint128 products and simplifies `MULMOD` when a quotient
   is multiplied back by at most its divisor.
-- For signed factors up to 128 bits, arithmetic abstraction compares a
-  right-shifted product with each factor, as in fixed-point multiplication.
-  It also bounds the product magnitude and the rounding error when distributing
-  or regrouping fixed-point products.
-- Arithmetic abstraction bounds the geometric mean of two signed 128-bit
-  factors when computed by seven integer Newton steps from a power-of-two seed.
-- Arithmetic abstraction tracks signed product signs and negations, bounds
-  signed division remainders and handles rounding in reciprocal calculations.
-  It bounds the difference between multiplying two truncated quotients and
-  dividing by the rounded product of their denominators at matching scales.
+- Arithmetic abstraction tracks signs, magnitudes and remainders of signed
+  products and quotients. It bounds integer square roots after enough Newton
+  steps and propagates rounding errors through fixed-point calculations.
 - State merging can rule out an overflow check when negating a value
   sign-extended from a narrower type.
 - A memory offset or size that depends on a subterm with at most

@@ -229,7 +229,11 @@ data AbstractCtx = AbstractCtx
   { acUDivs     :: [(Expr EWord, Expr EWord)]
     -- ^ Unsigned divisions, including the synthetic ones added by 'saturate'.
   , acSDivs     :: [(Expr EWord, Expr EWord)]
-    -- ^ Signed divisions in the properties.
+    -- ^ Signed divisions occurring in the query.
+  , acDivMinima :: [(Expr EWord, Expr EWord, Expr EWord)]
+    -- ^ Unsigned min(r, p/r), its dividend p and divisor r.
+  , acSignedBounds :: [(Expr EWord, W256)]
+    -- ^ Comparisons of signed operands with constants.
   , acMuls      :: [(Expr EWord, Expr EWord)]
     -- ^ Symbolic*symbolic products, including the div-mul link products.
   , acScaledMuls :: [(W256, Expr EWord, Expr EWord)]
@@ -282,9 +286,18 @@ saturate props =
   in AbstractCtx
     { acUDivs = udivsAll, acMuls = allMuls, acConstMuls = constMuls
     , acSDivs = [ (a, b) | (IsSDiv, a, b) <- divMods ]
+    , acDivMinima = collectFrom minima props
+    , acSignedBounds = collectFrom bounds props
     , acUMods = umods, acMulMods = mulMods, acScaledMuls = scaledMuls
     }
   where
+    minima :: Expr a -> [(Expr EWord, Expr EWord, Expr EWord)]
+    minima e@(T.ITE (T.LT x y) a b@(T.Div p r)) | x == a, y == b, a == r = [(e, p, r)]
+    minima _ = []
+    bounds :: Expr a -> [(Expr EWord, W256)]
+    bounds (T.SLT x (Lit c)) | signed128 x = [(x, c)]
+    bounds (T.SLT (Lit c) x) | signed128 x = [(x, c)]
+    bounds _ = []
     products :: Expr a -> [Either (Expr EWord, Expr EWord) (W256, Expr EWord, Expr EWord)]
     products (T.SAR (Lit n) (T.Mul x y))
       | signed128 x, signed128 y, n < 255 = [Right (n, x, y)]
@@ -313,6 +326,8 @@ shareTerms props = (mapExpr (named table), reverse defs)
     arithTerm e = case e of
       T.Mul{}  -> [e]
       T.MulMod{} -> [e]
+      -- Conditional operands can be shared at every level of a normalization.
+      T.ITE{} -> [e]
       -- The division lemmas repeat the divisor, which can itself be
       -- a large conditional or the previous step of an iteration.
       T.Div _ (Lit _) -> [e]

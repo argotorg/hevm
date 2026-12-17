@@ -27,6 +27,16 @@ import EVM.Effects
 
 import EVM.Test.Helpers
 
+integerRoot :: Expr EWord -> Expr EWord -> Expr EWord
+integerRoot = rootAfter 7
+
+rootAfter :: Int -> Expr EWord -> Expr EWord -> Expr EWord
+rootAfter n p seed =
+  let step r = SHR (Lit 1) (Add r (Div p r))
+      rn = iterate step seed !! n
+      q = Div p rn
+  in ITE (EVM.Types.LT rn q) rn q
+
 tests :: [TestTree]
 tests =
   [ testGroup "Arith" (arithGroups True)
@@ -267,6 +277,16 @@ tests =
           } |]
         (_, res) <- withBitwuzlaSolver $ \s -> checkAssert s defaultPanicCodes c Nothing [] defaultVeriOpts
         assertEqualM "Must be QED" [] res
+    , testCase "signed-product-comparison" $ do
+        let x = SEx (Lit 15) (Var "x")
+            y = SEx (Lit 15) (Var "y")
+            p = Mul x y
+            q = Mul (Lit 7) y
+            lt a b = PEq (SLT a b) (Lit 1)
+            violation = POr (PAnd (lt y (Lit 0)) (lt p q))
+                            (PAnd (PNeg (lt y (Lit 0))) (lt q p))
+        res <- abstractPhase [lt x (Lit 7), violation]
+        assertEqual "a negative multiplier reverses the order" (Qed, PhaseAbstract) res
     , testCase "signed-scaled-mul" $ do
         let x = SEx (Lit 15) (Var "x")
             y = SEx (Lit 15) (Var "y")
@@ -285,6 +305,13 @@ tests =
                               PEq (SLT x (Lit 0)) (Lit 0), PEq (SLT y (Lit 0)) (Lit 0),
                               PLT p (Lit (2 ^ (56 :: Int)))]
         assertEqual "the leading bits bound the shifted magnitude" (Qed, PhaseAbstract) res
+    , testCase "unscaled-word-product-of-sum" $ do
+        let x = Var "x"
+            y = Var "y"
+            z = Var "z"
+            expected = Add (Mul y x) (Mul x z)
+        res <- abstractPhase [PNeg (PEq (Mul (Add y z) x) expected)]
+        assertEqual "distributes modulo the word width" (Qed, PhaseAbstract) res
     , testCase "scaled-distributivity" $ do
         let small = SEx (Lit 0)
             x = small (Var "x")
@@ -318,6 +345,20 @@ tests =
         forM_ [(1, 37, 7), (16, 64, 64)] $ \(a, b, c) -> do
           (r, _) <- abstractPhase [PEq x (Lit a), PEq y (Lit b), PEq z (Lit c), PNeg (PEq lhs rhs)]
           assertBool "rounding or narrowing can change the result" (isCex r)
+    , testCase "different-intermediate-scales" $ do
+        let small = SEx (Lit 0)
+            x = small (Var "x")
+            y = small (Var "y")
+            z = small (Var "z")
+            prod n a b = SAR (Lit n) (Mul a b)
+            xy = prod 3 x y
+            yz = prod 5 y z
+            diff n = Sub (prod 5 (small xy) z) (prod n x (small yz))
+            bad n = [PGT (diff n) (Lit 1), PNeg (PEq (diff n) (Lit maxBound))]
+        res <- abstractPhase ([PEq (small xy) xy, PEq (small yz) yz, PLT x (Lit 8), PLT z (Lit 8)] <> bad 3)
+        assertEqual "only the total scale must match" (Qed, PhaseAbstract) res
+        (wrong, _) <- abstractPhase ([PEq x (Lit 6), PEq y (Lit 40), PEq z (Lit 6)] <> bad 2)
+        assertBool "mismatched scales can exceed the rounding bound" (isCex wrong)
     , testCase "signed-scaled-mul-limits" $ do
         let x = SEx (Lit 15) (Var "x")
             smaller n index a b = do
@@ -348,14 +389,12 @@ tests =
             y = SEx (Lit 15) (Var "y")
             p = Mul x y
             seed = Lit (2 ^ (126 :: Int))
-            root s = let step r = SHR (Lit 1) (Add r (Div p r))
-                         r7 = iterate step s !! 7
-                         q = Div p r7
-                     in ITE (EVM.Types.LT r7 q) r7 q
-            violation = POr (PLT (root seed) x) (PGT (root seed) y)
-        res <- abstractPhase [PLEq (Lit (2 ^ (252 :: Int))) p, PLT p (Lit (2 ^ (254 :: Int))),
-                              PLEq x y, PLT y (Lit (2 ^ (127 :: Int))), violation]
-        assertEqual "the geometric mean lies between the factors" (Qed, PhaseAbstract) res
+            root = integerRoot p
+            bounds = [PLEq (Lit (2 ^ (252 :: Int))) p, PLT p (Lit (2 ^ (254 :: Int))),
+                      PLEq x y, PLT y (Lit (2 ^ (127 :: Int)))]
+        forM_ [PLT (root seed) x, PGT (root seed) y] $ \violation -> do
+          res <- abstractPhase (bounds <> [violation])
+          assertEqual "the geometric mean lies between the factors" (Qed, PhaseAbstract) res
         (bad, _) <- abstractPhase [PEq x (Lit 1), PEq y (Lit 1), PEq (root (Lit 256)) (Lit 0)]
         assertBool "a bad seed can undershoot" (isCex bad)
         (neg, _) <- abstractPhase [PEq x (Lit (-1)), PEq y (Lit 1), PGT (root (Lit (2 ^ (127 :: Int)))) (Lit 1)]
@@ -370,6 +409,56 @@ tests =
                  r7 = iterate step seed !! 7
                  between v = min a b <= toInteger v && toInteger v <= max a b
              in between r7 && between (p `div` r7)
+    , testCase "integer-root-iteration-count" $ do
+        let p = Var "n"
+            root k = rootAfter k p (Lit 512)
+            bad k = PGT (Sub p (Mul (root k) (root k))) (Add (root k) (root k))
+        res <- abstractPhase [PLEq (Lit 262144) p, PLT p (Lit 1048576), bad 3]
+        assertEqual "three updates suffice for a 20-bit input" (Qed, PhaseAbstract) res
+        (short, _) <- abstractPhase [PEq p (Lit 1000000), bad 2]
+        assertBool "two updates can still be inaccurate" (isCex short)
+    , testCase "integer-root-square" $ do
+        let x = Var "x"
+            p = SHL (Lit 64) x
+            root = integerRoot p (Lit (2 ^ (64 :: Int)))
+            sq = Mul root root
+            bad = POr (PGT sq p) (PGT (Sub p sq) (Add root root))
+            scaled = SHL (Lit 63) root
+            mismatch = PNeg (PEq (Mul scaled scaled) (SHL (Lit 126) sq))
+        result <- abstractPhase [PLEq (Lit (2 ^ (64 :: Int))) x, PLT x (Lit (2 ^ (66 :: Int))), POr bad mismatch]
+        assertEqual "floor and shifted square" (Qed, PhaseAbstract) result
+        (wrong, _) <- abstractPhase [PEq x (Lit 1), PLT root (Lit (2 ^ (32 :: Int)))]
+        assertBool "a wrong seed need not give the integer root" (isCex wrong)
+    , testCase "integer-root-product" $ do
+        let signed = SEx (Lit 15)
+            x = signed (Var "x")
+            y = signed (Var "y")
+            unit = Lit (2 ^ (64 :: Int))
+            root a = integerRoot (SHL (Lit 64) a) unit
+            scaled a b = SAR (Lit 64) (Mul a b)
+            z = scaled x y
+            input a = [PLEq unit a, PLT a (Lit (2 ^ (66 :: Int)))]
+            err = Lit (2 ^ (34 :: Int))
+            bad = PGT (scaled (signed (root x)) (signed (root y))) (Add (root z) err)
+        result <- abstractPhase (bad : concatMap input [x, y, z])
+        assertEqual "rounded product and root of product" (Qed, PhaseAbstract) result
+    , QC.testProperty "integer-root-rounding" $
+        QC.forAll (QC.chooseInt (0, 64)) $ \n ->
+        QC.forAll (QC.chooseInt (1, 128)) $ \bits ->
+        QC.forAll (QC.chooseInteger (1, 2 ^ bits - 1)) $ \x ->
+        QC.forAll (QC.chooseInteger (1, min (2 ^ (128 :: Int) - 1) ((2 ^ (128 + n) - 1) `div` x))) $ \y ->
+          let root 0 = 0
+              root a =
+                let p = a `shiftL` n
+                    seed = 1 `shiftL` ((255 - countLeadingZeros (fromInteger p :: W256)) `div` 2)
+                    step r = (r + p `div` r) `shiftR` 1
+                    r7 = iterate step seed !! 7
+                in min r7 (p `div` r7)
+              z = (x * y) `shiftR` n
+              floorRoot a = let r = root a; p = a `shiftL` n
+                            in r * r <= p && p < (r + 1) * (r + 1)
+              delta = abs (((root x * root y) `shiftR` n) - root z)
+          in all floorRoot [x, y, z] && delta <= 2 ^ (97 - n) + 2 ^ (32 :: Int) + 2
     , testCase "signed-division-remainder" $ do
         let x = Var "x"
             y = Var "y"

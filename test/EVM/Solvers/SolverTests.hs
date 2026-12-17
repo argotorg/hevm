@@ -134,6 +134,11 @@ tests =
           q = abstractQuery [PEq (Div (Var "n") d) (Lit 7)]
       assertBool "the lemmas reuse the named divisor"
         ("(abst_evm_bvudiv n arith_term_0)" `List.isInfixOf` q)
+  , testCase "abstract-conditional-sharing" $ do
+      let operand = ITE (Var "cond") (Var "x") (Var "y")
+          q = abstractQuery [PEq (Mul operand operand) (Lit 7)]
+      assertBool "the lemmas reuse the named conditional"
+        ("(abst_evm_bvmul arith_term_0 arith_term_0)" `List.isInfixOf` q)
   , testCase "abstract-lemma-section-only-when-lemmas-fire" $ do
       let header = "multiplication abstraction lemmas"
           -- a lone constant product triggers no lemma: const-mul monotonicity

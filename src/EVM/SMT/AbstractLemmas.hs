@@ -16,6 +16,7 @@ module EVM.SMT.AbstractLemmas
   , collectLemmas
   , lemmaFamily
   , lemmaDivs
+  , lemmaMuls
   , emitLemma
   , Clause(..)
   , Premise(..)
@@ -24,8 +25,8 @@ module EVM.SMT.AbstractLemmas
   , renderClause
   ) where
 
-import Data.Bits (countLeadingZeros)
 import Data.Containers.ListUtils (nubOrd)
+import Data.List (sort, tails)
 import Data.Text.Lazy.Builder (Builder)
 
 import EVM.SMT.AbstractBase
@@ -49,16 +50,20 @@ data LemmaInst
   | DivMulModCollapse (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)]
   | DivBound      (Expr EWord) (Expr EWord)
   | ProductBound  (Expr EWord) (Expr EWord)
-  | SignedScaledMul W256 (Expr EWord) (Expr EWord)
-  | ScaledDistribute W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
-  | ScaledAssociate W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | SignedProduct (Expr EWord) (Expr EWord)
-  | NewtonProduct (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
+  | SignedMulMono W256 (Expr EWord) (Expr EWord)
+  | ProductSize W256 (Expr EWord) (Expr EWord)
+  | ProductSum (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
+  | IntegerRoot W256 (Expr EWord) (Expr EWord) (Expr EWord)
+  | SquareOrder (Expr EWord) (Expr EWord) (Expr EWord)
+  | ShiftedSquare (Expr EWord) (Expr EWord) (Expr EWord)
   | NegatedProduct (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
+  | QuotientSize (Expr EWord) (Expr EWord)
+  | QuotientPivot (Expr EWord) (Expr EWord) (Expr EWord)
+  | CrossMultiply W256 (Expr EWord) (Expr EWord) W256 (Expr EWord)
+  | SplitDivisor W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
+  | Overlap Estimate Estimate
   | SignedDivMul (Expr EWord) (Expr EWord) (Expr EWord)
-  | DoubleInverse W256 (Expr EWord) (Expr EWord)
-  | ReciprocalOrder (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
-  | ReciprocalProduct W256 W256 (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | RoundTrip     (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)] -- ^ guarded ((x*A)/B * B)/A <= x
   | ConstMulMono  W256 (Expr EWord) (Expr EWord)                       -- ^ x<=y => c*x<=c*y
   | ConstCancel   (Expr EWord) W256 W256 (Expr EWord)                  -- ^ (c1*x)/c2 == (c1/c2)*x
@@ -89,16 +94,20 @@ lemmaFamily = \case
   DivMulModCollapse{} -> "quotient mulmod collapse"
   DivBound{} -> "quotient bound"
   ProductBound{} -> "product bound"
-  SignedScaledMul{} -> "signed scaled product"
-  ScaledDistribute{} -> "scaled distributivity"
-  ScaledAssociate{} -> "scaled associativity"
-  SignedProduct{} -> "signed product sign"
-  NewtonProduct{} -> "geometric mean bounds"
+  SignedProduct{} -> "signed product"
+  SignedMulMono{} -> "signed multiplication monotonicity"
+  ProductSize{} -> "product magnitude"
+  ProductSum{} -> "multiply a sum"
+  IntegerRoot{} -> "integer square root"
+  SquareOrder{} -> "product monotonicity"
+  ShiftedSquare{} -> "shifted square"
   NegatedProduct{} -> "negated product"
+  QuotientSize{} -> "quotient sign and size"
+  QuotientPivot{} -> "compare a quotient with a candidate"
+  CrossMultiply{} -> "cross multiplication"
+  SplitDivisor{} -> "division by a product"
+  Overlap{} -> "rounding intervals"
   SignedDivMul{} -> "signed division remainder"
-  DoubleInverse{} -> "double inverse"
-  ReciprocalOrder{} -> "reciprocal order"
-  ReciprocalProduct{} -> "product of signed quotients"
   RoundTrip{} -> "round-trip bound"
   ConstMulMono{} -> "const-mul monotonicity"
   ConstCancel{} -> "const cancellation"
@@ -116,8 +125,18 @@ lemmaFamily = \case
 -- nor in the saturated set.
 lemmaDivs :: LemmaInst -> [(Expr EWord, Expr EWord)]
 lemmaDivs = \case
+  Overlap x y -> [ (a, b) | e <- [x, y], T.Add _ (T.Div a b) <- [e.above] ]
+  SplitDivisor n d a _ _ -> [(mag (T.SDiv (Lit n) d), a)]
   FracReduce _ c1 c2 x -> [(x, Lit (c2 `div` c1))]
   CeilFracReduce _ c1 c2 x -> [(x, Lit (c2 `div` c1))]
+  _ -> []
+
+-- | Products introduced by lemmas for the ground-truth check.
+lemmaMuls :: LemmaInst -> [(Expr EWord, Expr EWord)]
+lemmaMuls = \case
+  IntegerRoot _ _ _ r -> [(r, r)]
+  QuotientPivot _ b d -> [magnitudes b d]
+  CrossMultiply _ x _ _ d -> [magnitudes x d]
   _ -> []
 
 -- | Every lemma instance triggered by the saturated term set, in emission
@@ -132,7 +151,7 @@ collectLemmas ctx =
      -- monotonicities over shared-operand pairs
   <> [ MulMono x y z       | (x, y, z) <- sharedPairs products ]
   <> [ DivMono x y z       | (x, y, z) <- sharedPairs (ctx.acUDivs) ]
-  <> [ DivisorMono y1 y2 x | (y1, y2, x) <- divisorPairs (ctx.acUDivs) ]
+  <> [ DivisorMono y1 y2 x | (y1, y2, x) <- divisorPairs independentDivs ]
      -- product-over-divisor bound, for divisions whose dividend is a product
   <> [ MulDivBound a x y b | (a, b) <- ctx.acUDivs, Just (x, y) <- [asMul a] ]
      -- exact cancellation when the divisor is one of the product's own factors
@@ -143,42 +162,39 @@ collectLemmas ctx =
   <> [ MulModCollapse a b c | (a, b, c) <- ctx.acMulMods ]
   <> [ DivBound a b | (a, b) <- ctx.acUDivs ]
   <> [ ProductBound a b | (a, b) <- ctx.acMuls ]
-  <> [ SignedScaledMul n x y | (n, x, y) <- ctx.acScaledMuls ]
-  <> [ ScaledDistribute n x v y z
-     | (n, x, v) <- scaled, T.Add y z <- [uncast v]
-     , (n, x, y) `elem` scaled, (n, x, z) `elem` scaled ]
-  <> [ ScaledAssociate n x yz z xy
-     | (n, x, y, z, yz) <- triples, x < z
-     , (m, z', y', x', xy) <- triples, (n, x, y, z) == (m, x', y', z') ]
-  <> [ SignedProduct x y | (x, y) <- ctx.acMuls, signed128 x, signed128 y ]
-  <> [ NewtonProduct x y seed r
-     | (p@(T.Mul x y), r) <- ctx.acUDivs, signed128 x, signed128 y
-     , Just seed <- [newtonSeed p 7 r] ]
+  <> [ SignedProduct x y | (x, y) <- signedProducts ]
+  <> [ SignedMulMono c x y
+     | (x, y) <- bothOrders signedProducts, (v, c) <- ctx.acSignedBounds
+     , x == v, c /= 0, c < 2 ^ (127 :: Int) ]
+  <> [ ProductSize n x y | (n, x, y) <- ctx.acScaledMuls ]
+  <> [ ProductSum x v y z
+     | (x, v) <- products, T.Add y z <- [uncast v]
+     , (x, y) `elem` products, (x, z) `elem` products ]
+  <> [ IntegerRoot bound p seed r | (p, r, seed, bound) <- roots ]
+  <> [ SquareOrder x y s | (x, y) <- signedProducts, s <- squares
+     , (T.Mul x y, s) `elem` rootTerms || (s, s) `elem` ctx.acMuls ]
+  <> [ ShiftedSquare x z shift
+     | x <- squares, (z, z') <- ctx.acMuls, z == z', x /= z
+     , shift <- case z of
+         T.SHL (Lit k) _ -> [Lit k]
+         T.ITE{} -> [T.Sub (T.CLZ x) (T.CLZ z)]
+         _ -> [] ]
+  <> [ ConstMulMono c (Lit c) x | (c, x) <- ctx.acConstMuls, signed128 x, c < 2 ^ (128 :: Int) ]
   <> [ NegatedProduct a b x y
      | (a, b) <- ctx.acMuls, let x = unnegate a, let y = unnegate b
      , a /= x || b /= y, (x, y) `elem` products ]
+  <> [ QuotientSize a b | (a, b) <- ctx.acSDivs, not (null pivots) ]
+  <> [ QuotientPivot a b d | (a, b) <- ctx.acSDivs, d <- divisors, b /= d
+     , b `elem` pivots || d `elem` pivots ]
+  <> [ CrossMultiply n x b c d
+     | (T.SHL (Lit n) x, b) <- ctx.acSDivs, signed128 x, signed128 b, n <= 127
+     , (Lit c, d) <- ctx.acSDivs, c > 0, c `mod` (2 ^ n) == 0
+     , c `div` (2 ^ n) < 2 ^ (128 :: Int) ]
+  <> [ SplitDivisor n d a b p
+     | (Lit n, p) <- ctx.acUDivs, (a, b) <- mulPairs p, (Lit m, d) <- ctx.acSDivs
+     , n == m, n < 2 ^ (255 :: Int), b == d || b == T.Sub (Lit 0) d || b == mag d ]
+  <> [ Overlap a b | a : rest <- tails estimates, b <- rest, a.ideal == b.ideal ]
   <> [ SignedDivMul a b v | (b, v) <- products, T.SDiv a d <- [uncast v], b == d ]
-  <> [ DoubleInverse n d v
-     | (Lit n, v) <- ctx.acSDivs, n /= 0, n < 2 ^ (255 :: Int)
-     , T.SDiv (Lit m) d <- [uncast v], n == m ]
-  <> [ ReciprocalOrder q (T.SDiv (T.SHL (Lit k) x) y) z (T.SDiv (Lit n) z)
-     | (Lit n, z) <- ctx.acSDivs
-     , v <- case z of T.Add a b -> [a, b]; _ -> [z]
-     , q@(T.SDiv (T.SHL (Lit k) y) x) <- [uncast v]
-     , signed128 x, signed128 y, k <= 127, n == 2 ^ (2 * k)
-     , (T.SHL (Lit k) x, y) `elem` ctx.acSDivs ]
-  <> [ ReciprocalProduct w m a b p d den
-     | (m, a, b) <- ctx.acScaledMuls
-     , T.SDiv (Lit u) x <- [uncast a], T.SDiv (Lit v) y <- [uncast b]
-     , signed128 x, signed128 y
-     , (Lit w, p) <- ctx.acSDivs, T.SAR (Lit n) prod <- [uncast p]
-     , (x, y) `elem` mulPairs prod, n < 255
-     , all (\k -> k /= 0 && k < 2 ^ (255 :: Int)) [u, v, w]
-     , toInteger u * toInteger v == toInteger w * 2 ^ (n + m)
-     , (Lit c, den) <- ctx.acUDivs, c == w
-     , (d, prev) <- mulPairs den, minusOne prev == Just d
-     , let neg = T.Sub (Lit 0) p
-     , d == p || d == neg || d == T.ITE (T.SLT p (Lit 0)) neg p ]
   <> nubOrd [ DivMulModCollapse a b x guards
             | (a, b, Lit m) <- ctx.acMulMods, m == maxBound
             , (q, f) <- [(a, b), (b, a)]
@@ -220,17 +236,30 @@ collectLemmas ctx =
      | (a@(T.Add (Lit r) m), Lit c) <- ctx.acUDivs, Just (c', q) <- [asConstMul m]
      , c == c', r < c ]
   where
-    newtonSeed :: Expr EWord -> Int -> Expr EWord -> Maybe (Expr EWord)
-    newtonSeed _ 0 r = Just r
-    newtonSeed p n (T.SHR (Lit 1) (T.Add a b))
-      | a == T.Div p b = newtonSeed p (n - 1) b
-      | b == T.Div p a = newtonSeed p (n - 1) a
-    newtonSeed _ _ _ = Nothing
+    -- Skip quadratic divisor comparisons for a Newton radicand.
+    -- Refinement still checks every division.
+    independentDivs = filter (\(p, _) -> p `notElem` radicands) ctx.acUDivs
+    radicands = [ p | (p, _, _, _) <- roots ]
+    roots = [ (p, r, seed, bound)
+            | (r, p, lastStep) <- ctx.acDivMinima
+            , let (steps, seed) = iterations p 0 lastStep
+            , steps > 0
+            , let limit = (3 ^ (2 ^ steps :: Int) - 1) `div` 4 :: Integer
+                  bound = fromInteger (min (2 ^ (254 :: Int)) (limit * limit - 1)) ]
+    iterations :: Expr EWord -> Int -> Expr EWord -> (Int, Expr EWord)
+    iterations p n (T.SHR (Lit 1) (T.Add a b))
+      | n < 7, a == T.Div p b = iterations p (n + 1) b
+      | n < 7, b == T.Div p a = iterations p (n + 1) a
+    iterations _ n r = (n, r)
+    estimates = roundingEstimates ctx roots
+    -- Limit pairwise comparisons to queries with a quotient as a divisor.
+    divisors = nubOrd (map snd ctx.acSDivs)
+    pivots = [ d | d <- divisors, v <- case d of T.Add a b -> [a, b]; _ -> [d]
+                 , T.SDiv{} <- [uncast v] ]
     products = bothOrders ctx.acMuls
-    scaled = nubOrd (ctx.acScaledMuls <> [(n, y, x) | (n, x, y) <- ctx.acScaledMuls])
-    triples = [ (n, x, y, z, v)
-              | (n, x, v) <- scaled, T.SAR (Lit m) p <- [uncast v], m == n
-              , (y, z) <- mulPairs p, signed128 y, signed128 z ]
+    signedProducts = [ (x, y) | (x, y) <- ctx.acMuls, signed128 x, signed128 y ]
+    rootTerms = [ (p, r) | (p, r, _, _) <- roots ]
+    squares = nubOrd ([x | (x, y) <- ctx.acMuls, x == y] <> [r | (_, r, _, _) <- roots])
     unnegate v = case uncast v of
       T.Sub (Lit 0) x -> x
       _ -> v
@@ -274,6 +303,7 @@ data Premise
   = Le    (Expr EWord) (Expr EWord)
   | Equal (Expr EWord) (Expr EWord)
   | Differ (Expr EWord) (Expr EWord)
+  deriving (Eq, Ord)
 
 premiseProp :: Premise -> Prop
 premiseProp = \case
@@ -321,6 +351,98 @@ atMost bound x = Le x (Lit bound)
 
 atLeast :: W256 -> Expr EWord -> Premise
 atLeast k x = Le (Lit k) x
+
+-- Canonical order lets two comparisons share the same abstract product.
+magnitudes :: Expr EWord -> Expr EWord -> (Expr EWord, Expr EWord)
+magnitudes a b = (mag (min a b), mag (max a b))
+
+mag :: Expr EWord -> Expr EWord
+mag x = T.ITE (T.SLT x (Lit 0)) (T.Sub (Lit 0) x) x
+
+newtonStart :: Expr EWord -> Expr EWord
+newtonStart p = T.SHL (T.SHR (Lit 1) (T.Sub (Lit 255) (T.CLZ p))) (Lit 1)
+
+rootGuards :: W256 -> Expr EWord -> Expr EWord -> [Premise]
+rootGuards bound p seed = [nonZero p, atMost bound p, Equal seed (newtonStart p)]
+
+-- Model each operation independently. The multiset of factors and the
+-- positive coefficient (squared to accommodate square-root scales) identify
+-- its exact real value. Keep distinct scales and different casts separate.
+data Factor = Direct (Expr EWord) | Inverse (Expr EWord) | Radical (Expr EWord)
+  deriving (Eq, Ord)
+
+-- The signed result is in [reference - below, reference + above].
+-- Use truncation for a ratio of constants to a product of factors and
+-- floor otherwise. The choice depends only on the ideal value's key.
+data Estimate = Estimate
+  { ideal :: (Rational, [Factor])
+  , approximation :: Expr EWord
+  , below :: Expr EWord
+  , above :: Expr EWord
+  , conditions :: [Premise]
+  }
+  deriving (Eq, Ord)
+
+roundingEstimates :: AbstractCtx -> [(Expr EWord, Expr EWord, Expr EWord, W256)] -> [Estimate]
+roundingEstimates ctx roots = quotients <> products <> radicals
+  where
+    scale :: W256 -> Rational
+    scale n = 2 ^ n
+    square c = c * c
+    -- For p = floor(v) and |p| >= 2, 0 <= c/p - c/v < c/(|p|*(|p|-1)).
+    -- Truncation preserves order and costs at most one extra unit.
+    quotients =
+      [ Estimate (square (fromIntegral c * scale n), sort [Inverse x, Inverse y]) q (Lit 0)
+          (T.Add (Lit 1) (T.Div (mag q) (T.Sub (mag p) (Lit 1))))
+          [Equal p (uncast p), atLeast 2 (mag p)]
+      | (Lit c, p) <- ctx.acSDivs, c > 0, c < 2 ^ (254 :: Int), let q = T.SDiv (Lit c) p
+      , T.SAR (Lit n) (T.Mul x y) <- [uncast p], n < 255, signed128 x, signed128 y ]
+    -- For two errors smaller than one, expanding (a+e)*(b+f)
+    -- bounds the error by |a|+|b|+1. An exact operand has zero error.
+    -- Dividing by the scale and flooring costs at most ceil(error/scale).
+    products =
+      [ Estimate (u * v / square (scale n), sort (xs <> ys))
+          (T.SAR (Lit n) (T.Mul a b)) lo hi (gs <> hs)
+      | (n, a, b) <- ctx.acScaledMuls, let (u, xs, gs) = factor a, let (v, ys, hs) = factor b
+      , not (null gs && null hs)
+      , let (lo, hi) = errors n (a, xs, null gs) (b, ys, null hs) ]
+    -- Truncating both factors towards zero can only reduce the magnitude.
+    -- For a positive exact product the final floor can only round down.
+    -- For a negative product it can exceed the truncated reference by
+    -- at most floor(error/scale), or undershoot it by one.
+    errors n (a, [Inverse _], _) (b, [Inverse _], _) =
+      let loss = T.SHR (Lit n) (T.Add (Lit 1) (T.Add (mag a) (mag b)))
+      in (T.Add (Lit 1) loss, loss)
+    errors n (a, _, True) (_, xs, _) = oneRounded n a xs
+    errors n (_, xs, _) (b, _, True) = oneRounded n b xs
+    errors n (a, _, _) (b, _, _) =
+      let loss = T.Add (Lit 1) (T.SHR (Lit n) (T.Add (mag a) (mag b)))
+      in (loss, loss)
+    -- Multiplying a floor by a negative number reverses its direction.
+    oneRounded n x xs =
+      let loss = T.Add (Lit 1) (T.SHR (Lit n) (mag x))
+          negative = T.SLT x (Lit 0)
+      in case xs of
+        [Inverse _] -> (loss, loss)
+        _ -> (T.ITE negative (Lit 0) loss, T.ITE negative loss (Lit 0))
+    factor v = case uncast v of
+      T.SDiv (Lit c) x | signed128 x, c /= 0, c < 2 ^ (255 :: Int) ->
+        (square (fromIntegral c), [Inverse x], [nonZero x, Equal v (uncast v)])
+      T.SAR (Lit n) (T.Mul x y) | signed128 x, signed128 y, n < 255 ->
+        (1 / square (scale n), [Direct x, Direct y], [Equal v (uncast v)])
+      r | Just (p@(T.SHL (Lit n) x), seed, bound) <- lookup r rootInputs, n <= 127 ->
+        (scale n, [Radical x], Equal v r : atMost (maxBound `div` (2 ^ n)) x : rootGuards bound p seed)
+      _ -> (1, [Direct v], [])
+    rootInputs = [(r, (p, seed, bound)) | (p, r, seed, bound) <- roots]
+    -- Discarding fractional bits before taking a root loses at most
+    -- sqrt(2^n) after scaling, since |sqrt(a)-sqrt(b)| <= sqrt(|a-b|).
+    radicals =
+      [ Estimate (scale n / scale k, sort [Radical x, Radical y]) r
+          (Lit (2 ^ ((n + 1) `div` 2))) (Lit 0)
+          ([Equal v (uncast v), atMost (maxBound `div` (2 ^ n)) v, fitsU128 x, fitsU128 y]
+            <> rootGuards bound p seed)
+      | (p@(T.SHL (Lit n) v), r, seed, bound) <- roots, n <= 127
+      , T.SAR (Lit k) (T.Mul x y) <- [uncast v], k < 255, signed128 x, signed128 y ]
 
 -- | The clauses of a single lemma instance. Each is the sound fact, with its
 -- no-overflow / divisor guard as premises where one is required.
@@ -440,64 +562,69 @@ emitLemma enc (ProductBound a b) = do
   let maxSquare = wordAsBV (((2 :: W256) ^ (128 :: Int) - 1) ^ (2 :: Int))
   pure [ Clause "" (noOverflow a b) $ "(bvule" `sp` mulSMT (a, ae) (b, be) `sp` maxSquare <> ")" ]
 
--- Two signed operands of at most 128 bits multiply without overflow. For
--- n < 255 the scale 2^n is positive as an int256. Comparing floor(x*y/2^n)
--- with x follows the sign of x*(y - 2^n), allowing equality after rounding.
-emitLemma enc (SignedScaledMul n x y) = do
-  xe <- enc x; ye <- enc y
-  scaled <- enc (T.SAR (Lit n) (T.Mul x y))
-  let scale = wordAsBV ((2 :: W256) ^ n)
-      bound a b = "(ite (= (bvslt" `sp` a `sp` zero <> ") (bvslt" `sp` b `sp` scale <> "))"
-               <> " (bvsge" `sp` scaled `sp` a <> ") (bvsle" `sp` scaled `sp` a <> "))"
-      -- If the top bits of |x| and |y| are i and j, the magnitude after
-      -- shifting is at least floor(2^(i+j) / 2^n), even for negative products.
-      leading a = "(clz256" `sp` smtAbsolute a <> ")"
-      magnitude = "(bvule (bvadd" `sp` leading scaled `sp` wordAsBV (255 - n)
-               <> ") (bvadd" `sp` leading xe `sp` leading ye <> "))"
-  pure [ Clause "first factor" [] (bound xe ye), Clause "second factor" [] (bound ye xe)
-       , Clause "magnitude" [nonZero x, nonZero y] magnitude ]
-
--- Provided the sum survives narrowing, x*(y+z) is exact. Rounding the
--- products separately drops at most one carry from the discarded bits.
-emitLemma enc (ScaledDistribute n x v y z) = do
-  let scaled a = enc (T.SAR (Lit n) (T.Mul x a))
-  total <- scaled v; a <- scaled y; b <- scaled z
-  pure [ Clause "" [Equal v (T.Add y z)] $
-    "(bvule (bvsub" `sp` total `sp` "(bvadd" `sp` a `sp` b <> "))" `sp` one <> ")" ]
-
--- Each inner shift loses less than one unit. After the outer multiplication
--- the errors are bounded by |x| and |z|. The final shift can add one carry.
-emitLemma enc (ScaledAssociate n x yz z xy) = do
-  xe <- enc x; ze <- enc z
-  a <- enc (T.SAR (Lit n) (T.Mul x yz))
-  b <- enc (T.SAR (Lit n) (T.Mul z xy))
-  let diff = smtAbsolute ("(bvsub" `sp` a `sp` b <> ")")
-      err = "(bvlshr (bvadd" `sp` smtAbsolute xe `sp` smtAbsolute ze <> ")" `sp` wordAsBV n <> ")"
-  pure [ Clause "" [Equal yz (uncast yz), Equal xy (uncast xy)] $
-    "(bvule" `sp` diff `sp` "(bvadd" `sp` one `sp` err <> "))" ]
-
 -- A product of two signed 128-bit operands fits in a signed word.
 emitLemma enc (SignedProduct x y) = do
   xe <- enc x; ye <- enc y; p <- enc (T.Mul x y)
-  pure [ Clause "" [nonZero x, nonZero y] $
-    "(ite" `sp` smtSameSign xe ye `sp` "(bvsgt" `sp` p `sp` zero <> ") (bvslt" `sp` p `sp` zero <> "))" ]
+  let bound = wordAsBV (2 ^ (254 :: Int) :: W256)
+  pure [ Clause "range" [] $ "(bvule" `sp` smtAbsolute p `sp` bound <> ")"
+       , Clause "sign" [nonZero x, nonZero y] $
+           "(ite" `sp` smtSameSign xe ye `sp` "(bvsgt" `sp` p `sp` zero <> ") (bvslt" `sp` p `sp` zero <> "))" ]
 
--- For u = sqrt(p), the seed is in (u/2, u]. Real Newton steps square
--- |r-u|/(r+u), initially at most 1/3. After seven steps the error is
--- at most 2u/(3^128-1) < 1. Until rounding reaches floor(u), monotonicity
--- above u bounds each step by the real iterate. From floor(u) the next
--- step is floor(u) or ceil(u). All sums fit (at most 4u, u <= 2^127).
--- Thus r and p/r both lie between the integer factor magnitudes.
-emitLemma enc (NewtonProduct x y seed r) = do
-  let p = T.Mul x y
-      q = T.Div p r
-      start = T.SHL (T.SHR (Lit 1) (T.Sub (Lit 255) (T.CLZ p))) (Lit 1)
+-- Multiplying an inequality by a negative factor reverses its direction.
+-- Both products fit in a signed word. Only the raw products occur here.
+emitLemma enc (SignedMulMono c x y) = do
+  xe <- enc x; ye <- enc y
+  p <- enc (T.Mul x y); q <- enc (T.Mul (Lit c) y)
+  let less = "(bvslt" `sp` xe `sp` wordAsBV c <> ")"
+      negative = "(bvslt" `sp` ye `sp` zero <> ")"
+  pure [ Clause "" [] $
+    "(ite (=" `sp` less `sp` negative <> ") (bvsge" `sp` p `sp` q <> ") (bvsle" `sp` p `sp` q <> "))" ]
+
+-- With leading bits at i and j, the product magnitude is at least
+-- 2^(i+j). An arithmetic shift rounds negative products away from zero.
+emitLemma enc (ProductSize n x y) = do
+  xe <- enc x; ye <- enc y
+  scaled <- enc (T.SAR (Lit n) (T.Mul x y))
+  let leading a = "(clz256" `sp` smtAbsolute a <> ")"
+  pure [ Clause "" [nonZero x, nonZero y] $
+    "(bvule (bvadd" `sp` leading scaled `sp` wordAsBV (255 - n)
+     <> ") (bvadd" `sp` leading xe `sp` leading ye <> "))" ]
+
+-- An exact identity modulo 2^256, independent of signedness or rounding.
+emitLemma enc (ProductSum x v y z) = do
+  total <- enc (T.Mul x v); a <- enc (T.Mul x y); b <- enc (T.Mul x z)
+  pure [ Clause "" [Equal v (T.Add y z)] $
+    "(=" `sp` total `sp` "(bvadd" `sp` a `sp` b <> "))" ]
+
+-- For u = sqrt(p), Newton's method squares |r-u|/(r+u), initially
+-- at most 1/3. After k steps 2u/(3^(2^k)-1) < 1/2 under the bound
+-- computed above. Rounding down stays above floor(u) after the first
+-- step. A bounce from floor(u) to its successor requires p >= r*(r+2).
+-- In either case min(r,p/r) is the floor root. All sums fit in 256 bits.
+emitLemma enc (IntegerRoot bound p seed r) = do
+  pe <- enc p; se <- enc seed; re <- enc r; sq <- enc (T.Mul r r)
+  let guards = rootGuards bound p seed
+  pure [ Clause "" guards $
+           "(and (bvule" `sp` se `sp` re <> ") (bvult" `sp` re `sp` "(bvadd" `sp` se `sp` se <> "))"
+           <> " (bvule" `sp` sq `sp` pe <> ") (bvule (bvsub" `sp` pe `sp` sq <> ") (bvadd" `sp` re `sp` re <> ")))" ]
+
+-- Compare a product of magnitudes against a square, one factor at a
+-- time. For strict lower bounds (s+1)^2 = s^2 + 2s + 1.
+emitLemma enc (SquareOrder x y s) = do
   a <- smtAbsolute <$> enc x
   b <- smtAbsolute <$> enc y
-  root <- enc (T.ITE (T.LT r q) r q)
-  let between l h = "(and (bvule" `sp` l `sp` root <> ") (bvule" `sp` root `sp` h <> "))"
-  pure [ Clause "" [nonZero p, atMost (2 ^ (255 :: Int) - 1) p, Equal seed start] $
-    "(or" `sp` between a b `sp` between b a <> ")" ]
+  p <- smtAbsolute <$> enc (T.Mul x y)
+  se <- enc s; sq <- enc (T.Mul s s)
+  let both op = "(and (" <> op `sp` a `sp` se <> ") (" <> op `sp` b `sp` se <> "))"
+  pure [ Clause "" [fitsU128 s] $
+    "(and (=>" `sp` both "bvult" `sp` "(bvult" `sp` p `sp` sq <> "))"
+    <> " (=>" `sp` both "bvugt" `sp` "(bvugt" `sp` p `sp` "(bvadd" `sp` sq `sp` "(bvadd" `sp` se `sp` se <> ")))))" ]
+
+-- Squaring commutes with doubling the shift, including when the product wraps.
+emitLemma enc (ShiftedSquare x z shift) = do
+  a <- enc (T.Mul z z)
+  b <- enc (T.SHL (T.Add shift shift) (T.Mul x x))
+  pure [ Clause "" [atMost 127 shift, Equal z (T.SHL shift x)] $ "(=" `sp` a `sp` b <> ")" ]
 
 -- Negation distributes modulo 2^256 provided a narrowing cast kept the negation.
 emitLemma enc (NegatedProduct a b x y) = do
@@ -506,6 +633,67 @@ emitLemma enc (NegatedProduct a b x y) = do
       rhs = if length guards == 1 then "(bvneg" `sp` original <> ")" else original
   pure [ Clause "" guards $ "(=" `sp` p `sp` rhs <> ")" ]
 
+-- A quotient of an m-bit dividend by a k-bit divisor is at least
+-- 2^(m-k-1). The sign rule excludes minInt / -1.
+emitLemma enc (QuotientSize a b) = do
+  ae <- enc a; be <- enc b; q <- enc (T.SDiv a b)
+  let leading x = "(clz256" `sp` smtAbsolute x <> ")"
+  pure [ Clause "magnitude" [] $ "(bvule" `sp` smtAbsolute q `sp` smtAbsolute ae <> ")"
+       , Clause "width" [nonZero b] $
+           "(bvule (bvadd" `sp` leading q `sp` leading be <> ") (bvadd" `sp` leading ae `sp` wordAsBV (256 :: W256) <> "))"
+       , Clause "sign" [nonZero b, Differ a (Lit (2 ^ (255 :: Int)))] $
+           "(and (= (distinct" `sp` q `sp` zero <> ") (bvule" `sp` smtAbsolute be `sp` smtAbsolute ae <> "))"
+           <> " (=> (distinct" `sp` q `sp` zero <> ") (= (bvsge" `sp` q `sp` zero <> ")" `sp` smtSameSign ae be <> ")))" ]
+
+-- Compare floor(A/B) with any nonnegative candidate D using D*B.
+-- If D is too small, the distance is floor((A-D*B)/B), with at most
+-- bits(A-D*B) - bits(B) + 1 bits.
+emitLemma enc (QuotientPivot a b d) = do
+  x <- smtAbsolute <$> enc a; y <- smtAbsolute <$> enc b
+  h <- smtAbsolute <$> enc (T.SDiv a b); k <- smtAbsolute <$> enc d
+  let (l, r) = magnitudes b d
+  p <- enc (T.Mul l r)
+  let guards = nonZero b : noOverflow l r
+      remn = "(bvsub" `sp` x `sp` p <> ")"
+  pure [ Clause "order" guards $
+           "(= (bvule" `sp` k `sp` h <> ") (bvule" `sp` p `sp` x <> "))"
+       , Clause "remainder" guards $
+           "(=> (=" `sp` k `sp` h <> ") (bvult" `sp` remn `sp` y <> "))"
+       , Clause "distance" guards $
+           "(=> (bvult" `sp` k `sp` h <> ") (bvule (bvadd (_ bv255 256) (clz256" `sp` remn <> "))"
+           <> " (bvadd (clz256 (bvsub" `sp` h `sp` k <> ")) (clz256" `sp` y <> "))))" ]
+
+-- Compare two fractions after cancelling a common power of two in
+-- their numerators. Truncating the magnitudes preserves weak ordering.
+emitLemma enc (CrossMultiply n x b c d) = do
+  h <- smtAbsolute <$> enc (T.SDiv (T.SHL (Lit n) x) b)
+  k <- smtAbsolute <$> enc (T.SDiv (Lit c) d)
+  let (l, r) = magnitudes x d
+  p <- enc (T.Mul l r)
+  y <- smtAbsolute <$> enc b
+  let v = "(bvmul" `sp` wordAsBV (c `div` (2 ^ n)) `sp` y <> ")"
+      compareQ u w i j = "(=> (bvule" `sp` u `sp` w <> ") (bvule" `sp` i `sp` j <> "))"
+  pure [ Clause "" ([nonZero b, nonZero d] <> noOverflow l r) $
+           "(and" `sp` compareQ p v h k `sp` compareQ v p k h <> ")" ]
+
+-- floor(n/(a*b)) = floor(floor(n/b)/a) when the product fits.
+-- The inner quotient is available as the magnitude of an SDIV.
+emitLemma enc (SplitDivisor n d a b p) = do
+  lhs <- enc (T.Div (Lit n) p)
+  rhs <- enc (T.Div (mag (T.SDiv (Lit n) d)) a)
+  pure [ Clause "" (Equal b (mag d) : noOverflow a b) $ "(=" `sp` lhs `sp` rhs <> ")" ]
+
+-- Two intervals around the same mathematical value must intersect.
+-- Each radius is below 2^254, so both signed differences fit.
+emitLemma enc (Overlap a b) = do
+  let upper x y = do
+        u <- enc x.approximation; v <- enc y.approximation
+        bound <- enc (T.Add x.above y.below)
+        pure $ "(bvsle (bvsub" `sp` u `sp` v <> ")" `sp` bound <> ")"
+  left <- upper a b
+  right <- upper b a
+  pure [ Clause "" (a.conditions <> b.conditions) $ "(and" `sp` left `sp` right <> ")" ]
+
 -- SDIV truncates toward zero. The remainder has the dividend's sign and
 -- magnitude below |b|, including a zero remainder for minInt / -1 modulo 2^256.
 emitLemma enc (SignedDivMul a b v) = do
@@ -513,48 +701,6 @@ emitLemma enc (SignedDivMul a b v) = do
   let magnitude = "(ite (bvslt" `sp` ae `sp` zero <> ") (bvsub" `sp` p `sp` ae <> ") (bvsub" `sp` ae `sp` p <> "))"
   pure [ Clause "" [nonZero b, Equal v (T.SDiv a b)] $
     "(bvult" `sp` magnitude `sp` smtAbsolute be <> ")" ]
-
--- For q = floor(n/|d|) > 0, floor(n/q) - |d| = floor((n mod |d|)/q).
--- If |d| has k bits and n >= 2^m, then q >= 2^(m-k). The error is below
--- 2^(2k-m), so a nonzero error has at least 2*clz(|d|) + m - 256 leading zeros.
-emitLemma enc (DoubleInverse n d v) = do
-  de <- enc d; r <- enc (T.SDiv (Lit n) v)
-  let a = smtAbsolute de
-      b = smtAbsolute r
-      diff = "(bvsub" `sp` b `sp` a <> ")"
-      slack = wordAsBV (countLeadingZeros n + 1)
-      bound = "(or (=" `sp` diff `sp` zero <> ") (bvuge (bvadd (clz256" `sp` diff <> ")" `sp` slack
-           <> ") (bvshl (clz256" `sp` a <> ")" `sp` one <> ")))"
-  pure [ Clause "" [nonZero d, nonZero v, Equal v (T.SDiv (Lit n) d)] $
-    "(and" `sp` smtSameSign de r `sp` "(bvuge" `sp` b `sp` a <> ")" `sp` bound <> ")" ]
-
--- q = trunc(S*y/x), r = trunc(S*x/y). The exact first ratio lies between
--- q and the next integer away from zero. On either side of zero S^2/z
--- decreases with z, and truncation preserves this order.
-emitLemma enc (ReciprocalOrder q r z t) = do
-  qe <- enc q; re <- enc r; ze <- enc z; te <- enc t
-  let negative a = T.SLT a (Lit 0)
-      above = "(ite (bvslt" `sp` qe `sp` zero <> ") (bvsge" `sp` ze `sp` qe <> ") (bvsgt" `sp` ze `sp` qe <> "))"
-  pure [ Clause "" [nonZero q, nonZero z, Equal (negative q) (negative z)] $
-    "(ite" `sp` above `sp` "(bvsle" `sp` te `sp` re <> ") (bvsge" `sp` te `sp` re <> "))" ]
-
--- Compare trunc(w/p) and floor(a*b/2^m) with the same exact ratio
--- w*2^n/(x*y), where p=floor(x*y/2^n), a=trunc(u/x), b=trunc(v/y).
--- For d=|p|>=2, rounding the denominator increases the ratio by less
--- than H=w/(d*(d-1)). Truncating the factors moves their product toward
--- zero by less than L=(|a|+|b|+1)/2^m. For positive ratios the difference
--- lies in (-1,H+L+1), for negative ratios in (-L,H+2).
-emitLemma enc (ReciprocalProduct w m a b p d den) = do
-  ae <- enc a; be <- enc b
-  q <- enc (T.SDiv (Lit w) p)
-  r <- enc (T.SAR (Lit m) (T.Mul a b))
-  h <- enc (T.Div (Lit w) den)
-  let l = "(bvlshr (bvadd" `sp` one `sp` "(bvadd" `sp` smtAbsolute ae `sp` smtAbsolute be
-       <> "))" `sp` wordAsBV m <> ")"
-      upper = "(bvadd" `sp` wordAsBV (2 :: W256) `sp` "(bvadd" `sp` h `sp` l <> "))"
-      guards = [Equal v (uncast v) | v <- [a, b, p]] <> [atLeast 2 d, atMost (2 ^ (127 :: Int)) d]
-  pure [ Clause "" guards $
-    "(and (bvsle (bvsub" `sp` q `sp` r <> ")" `sp` upper <> ") (bvsle (bvsub" `sp` r `sp` q <> ")" `sp` l <> "))" ]
 
 -- floor(x*A/B)*B <= x*A, so dividing back by A cannot increase x.
 emitLemma enc (RoundTrip outerNum aA x guards) = do
