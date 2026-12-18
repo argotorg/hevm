@@ -3786,10 +3786,12 @@ abstractShiftLoop conf loop counter stk = do
   n <- use (#exploration % #freshVar)
   let fresh i = Var ("shift-loop-" <> pack (show (n + i)))
       unchanged = take (loop.counterSlot - 1 - loop.written) (drop loop.written stk)
-      changed = zipWith (ITE counter) (map fresh [0 .. loop.written - 1]) stk
+      outputs = map fresh [0 .. loop.written - 1]
+      changed = zipWith (ITE counter) outputs stk
       stack = changed <> unchanged <> [Lit 0] <> drop loop.counterSlot stk
       exit = do
-        modifying' #constraints (ShiftLoop.bounds loop stk changed <>)
+        assumptions <- use #constraints
+        modifying' #constraints (ShiftLoop.bounds loop assumptions stk outputs <>)
         checkJump loop.exitPC stack
   assign (#exploration % #freshVar) (n + loop.written + fromEnum loop.mayRevert)
   if loop.mayRevert then branch conf.maxDepth (ITE counter (fresh loop.written) (Lit 0)) $ \case

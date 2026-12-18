@@ -30,6 +30,7 @@ import EVM.ShiftLoop qualified as ShiftLoop
 import EVM.Solidity
 import EVM.Solvers
 import EVM.SymExec
+import EVM.Traversals (mapExpr, mapProp)
 import EVM.Types hiding (Env)
 import EVM.Effects
 
@@ -56,16 +57,23 @@ digitLoop k = shiftCode 3 k
   [0x5f, 0x60, 2 ^ k - 1, 0x84, 0x16, 0x14, 0x61, 0, 25, 0x57, 0x81, 0x90, 0x50, 0x5b,
    0x60, 1, 0x82, 0x90, 0x1c, 0x91, 0x50]
 
-checkBounds :: BS.ByteString -> [Expr EWord] -> QC.Property
-checkBounds bytes inputs = QC.ioProperty $ stToIO $ do
-  let before = map (fromJust . Expr.maybeLitWordSimp) inputs
+-- Infer bounds before substituting the concrete inputs used for execution.
+checkBounds :: BS.ByteString -> [Expr EWord] -> W256 -> W256 -> QC.Property
+checkBounds bytes args x n = QC.ioProperty $ stToIO $ do
+  let inputs = args <> [Var "n"]
+      bind :: Expr a -> Expr a
+      bind (Var "n") = Lit n
+      bind (Var "x") = Lit x
+      bind e = e
+      before = map (fromJust . Expr.maybeLitWordSimp . mapExpr bind) inputs
   vm <- makeVm @Concrete (defaultVMOpts @Concrete)
     { contract = initialContract (RuntimeCode (ConcreteRuntimeCode bytes)) }
   end <- execStateT (exec defaultConfig) $ vm & set (#state % #pc) 4 & set (#state % #stack) before
   pure $ case (end.result, loopAt4 bytes (length before)) of
     (Just VMSuccess{}, Just loop) ->
-      let facts = ShiftLoop.bounds loop inputs (map Lit (take loop.written end.state.stack))
-      in not (null facts) && all ((== PBool True) . Expr.simplifyProp) facts
+      let assumed = [PLEq (Lit (n `div` 2)) (Var "n")]
+          facts = ShiftLoop.bounds loop assumed inputs (map Lit (take loop.written end.state.stack))
+      in not (null facts) && all ((== PBool True) . Expr.simplifyProp . mapProp bind) facts
     _ -> False
 
 tests :: [TestTree]
@@ -282,10 +290,19 @@ tests =
             Just VMSuccess{} -> out.state.pc == 26 && kept out.state.stack == kept (map Lit (stack 0))
               && length end.state.stack == length out.state.stack && and (zipWith matches out.state.stack end.state.stack)
             _ -> False
+    , testCase "a shift in the body splits the first stack slot" $ do
+        -- x = (x * x) >> 7. The loop has no other accumulator.
+        Just loop <- pure $ loopAt4 (shiftCode 2 1 [0x80, 0x80, 0x02, 0x60, 7, 0x1c, 0x90, 0x50]) 2
+        let accepts y = all ((== PBool True) . Expr.simplifyProp . mapProp atBoundary) $
+              ShiftLoop.bounds loop [] [Var "x", Var "n"] [Lit y]
+            atBoundary :: Expr a -> Expr a
+            atBoundary (Var "x") = Lit 128
+            atBoundary e = e
+        assertBool "128 is unchanged" (accepts 128 && not (accepts 129))
     , testCase "bounds preserve a fixed point and admit wrapping products" $ do
         let accepts bits x a y = do
               loop <- loopAt4 (shiftCode 3 4 (scaledProducts bits)) 3
-              let facts = ShiftLoop.bounds loop [Lit (2 ^ (bits + 1)), Lit x] [Lit a, Lit y]
+              let facts = ShiftLoop.bounds loop [] [Lit (2 ^ (bits + 1)), Lit x, Var "n"] [Lit a, Lit y]
               pure $ not (null facts) && all ((== PBool True) . Expr.simplifyProp) facts
         assertEqual "fixed point" (Just True) (accepts 7 128 256 128)
         assertEqual "cannot double" (Just False) (accepts 7 128 512 128)
@@ -295,7 +312,7 @@ tests =
         QC.forAll (QC.choose (1, 255)) $ \k ->
         QC.forAll (QC.chooseInteger (0, 2 ^ (bits + 1) - 1)) $ \x ->
         QC.forAll (QC.chooseInteger (0, 2 ^ (256 :: Int) - 1)) $ \n ->
-        checkBounds (shiftCode 3 k (scaledProducts bits)) (map Lit [2 ^ (bits + 1), fromInteger x, fromInteger n])
+        checkBounds (shiftCode 3 k (scaledProducts bits)) [Lit (2 ^ (bits + 1)), Var "x"] (fromInteger x) (fromInteger n)
     , QC.testProperty "bounds include both sides of a comparison and its boundary" $
         QC.forAll (QC.elements [0x10, 0x11]) $ \cmp ->
         QC.forAll (QC.elements [[], [0x15]]) $ \invert ->
@@ -307,18 +324,21 @@ tests =
             update = [0x60, 1, 0x83, 0x90, 0x1c, 0x92, 0x50, 0x60, 1, 0x81, 0x01, 0x90, 0x50]
             dest = 16 + fromIntegral (length cond + length update)
             body = cond <> [0x61, 0, dest, 0x57] <> update <> [0x5b]
-        in checkBounds (shiftCode 4 k body) (map Lit [0, 256, fromIntegral x, maxBound])
+        in checkBounds (shiftCode 4 k body) [Lit 0, Lit 17, Var "x"] (fromIntegral x) maxBound
     , testCase "the last digit is nonzero after at least eight halvings" $ do
         Just loop <- pure $ loopAt4 (digitLoop 1) 3
-        let accepts n a = all ((== PBool True) . Expr.simplifyProp) $
-              ShiftLoop.bounds loop [Lit 256, SHL (Lit 1) (Lit 63), Lit n] [Lit a, Lit 0]
-        assertBool "the last digit copies zero" (accepts 256 0 && not (accepts 256 1))
+        let accepts n a = all ((== PBool True) . Expr.simplifyProp . mapProp (bind n)) $
+              ShiftLoop.bounds loop [PLEq (Lit n) (Var "n")] [Lit 17, Lit 126, Var "n"] [Lit a, Lit 0]
+            bind :: W256 -> Expr a -> Expr a
+            bind n (Var "n") = Lit n
+            bind _ e = e
+        assertBool "the last digit copies zero" (accepts 257 0 && not (accepts 257 1))
         assertBool "shorter runs can still return one" (accepts 64 1)
     , QC.testProperty "last digit bounds include concrete outputs" $
         QC.forAll (QC.choose (1, 4)) $ \k ->
         QC.forAll (QC.chooseInteger (0, 63)) $ \x ->
         QC.forAll (QC.oneof [QC.chooseInteger (0, 512), QC.chooseInteger (256, 2 ^ (256 :: Int) - 1)]) $ \n ->
-        checkBounds (digitLoop k) [Lit 256, SHL (Lit 1) (Lit (fromInteger x)), Lit (fromInteger n)]
+        checkBounds (digitLoop k) [Lit 17, And (Lit 63) (Var "x")] (fromInteger x) (fromInteger n)
     ]
   , testGroup "state-merging"
     -- Tests for ITE-based state merging during symbolic execution

@@ -73,7 +73,9 @@ counter shifts right by a fixed positive number of bits on every iteration
 until it reaches zero. Other loops still use the usual iteration limits.
 
 The summary preserves untouched stack values and the zero-iteration case.
-It bounds modified values where possible and allows any value otherwise.
+It uses right shifts in the body to split input ranges and the counter's
+lower bound to infer a minimum iteration count. Modified values without
+an inferred bound can take any value.
 This can introduce extra outcomes, so check counterexamples with concrete
 replay. The option is off by default.
 
