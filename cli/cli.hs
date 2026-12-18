@@ -230,6 +230,7 @@ data TestOptions = TestOptions
   , prefix        ::Text
   , ffi           ::Bool
   , invariantDepth ::Int
+  , abstractLoops ::Bool
   }
 
 testOptions :: Parser TestOptions
@@ -241,6 +242,7 @@ testOptions = TestOptions
   <*> (strOption $ long "prefix"  <> showDefault <> value "prove" <> help "Prefix for test cases to prove")
   <*> (switch $ long "ffi" <> help "Allow the usage of the hevm.ffi() cheatcode (WARNING: this allows test authors to execute arbitrary code on your machine)")
   <*> (option auto $ long "invariant-depth" <> showDefault <> value 2 <> help "Check invariant_ tests in every state reached by at most this many calls to the target contracts")
+  <*> (switch $ long "abstract-shift-loops" <> help "Overapproximate stack-only shift loops. Counterexamples may be spurious.")
 
 data EqOptions = EqOptions
   { codeA         ::Maybe ByteString
@@ -371,7 +373,8 @@ main = do
       env <- makeEnv cOpts
       runEnv env $ withProgress (progressOpts env cOpts) $ serving cOpts $ equivalence eqOpts cOpts
     Test testOpts cOpts -> do
-      env <- makeEnv cOpts
+      Env cfg <- makeEnv cOpts
+      let env = Env cfg { abstractShiftLoops = testOpts.abstractLoops }
       root <- getRoot cOpts
       solver <- getSolver cOpts.solver
       solverCount <- liftIO $ maybe (defaultSolverCount cOpts.smtMemory) pure cOpts.numSolvers
