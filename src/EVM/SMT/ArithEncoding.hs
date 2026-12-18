@@ -26,7 +26,7 @@ import Data.Text.Lazy.Builder (Builder, fromString)
 
 import EVM.Expr qualified as Expr
 import EVM.SMT.AbstractBase
-import EVM.SMT.AbstractLemmas (Clause(..), collectLemmas, emitLemma, lemmaFamily, lemmaDivs, clauseLabel, premiseProp, productRange, renderClause)
+import EVM.SMT.AbstractLemmas (Clause(..), collectLemmas, emitLemma, lemmaFamily, lemmaDivs, lemmaMuls, clauseLabel, premiseProp, productRange, renderClause)
 import EVM.SMT.SMTLIB (sp, zero, wordAsBV)
 import EVM.SMT.Types
 import EVM.Types (Prop, EType(EWord), Err, W256, Expr, Expr(Lit), Expr(SHL))
@@ -135,10 +135,11 @@ mulModGroundTruth enc props = mapM truth (collectFrom collectMulMods props)
 saturatedGroundTruth :: Enc -> [Prop] -> Err [SMTEntry]
 saturatedGroundTruth enc props = do
   let ctx = saturate props
-      extraDivs = concatMap lemmaDivs (collectLemmas ctx)
+      lemmas = collectLemmas ctx
+      extraDivs = concatMap lemmaDivs lemmas
       udivs = [ (IsUDiv, a, b) | (a, b) <- ctx.acUDivs <> extraDivs ]
       umods = [ (IsUMod, T.Mul a b, c) | (a, b, c) <- ctx.acMulMods ]
-      muls = ctx.acMuls <> [ (b, a) | (a, b) <- ctx.acMuls ]
+      muls = concatMap lemmaMuls lemmas <> ctx.acMuls <> [ (b, a) | (a, b) <- ctx.acMuls ]
         <> [ (a, b) | (a, b, _) <- ctx.acMulMods, isAbstractMul a b ]
   divTruth <- divModTruthFor enc (nubOrd (collectFrom collectDivMods props <> udivs <> umods))
   mulTruth <- mulTruthFor enc (nubOrd muls)

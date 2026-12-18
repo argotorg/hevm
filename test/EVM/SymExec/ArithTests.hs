@@ -328,6 +328,48 @@ tests =
         (wrapped, _) <- abstractPhase [PEq a (Lit 1), PEq z (Lit 2), holds (SLT a c),
                                         holds (SGT (Mul a z) (Mul c z))]
         assertBool "the comparison product may wrap independently" (isCex wrapped)
+    , testCase "mul-linearity" $ do
+        let x = Var "x"
+            y = Var "y"
+            z = Var "z"
+            mismatch op cast = PNeg (PEq (Mul (cast (op y z)) x) (op (Mul x y) (Mul z x)))
+        forM_ [Add, Sub] $ \op -> do
+          res <- abstractPhase [mismatch op id]
+          assertEqual "linearity holds even on overflow" (Qed, PhaseAbstract) res
+        (cast, _) <- abstractPhase [PEq x (Lit 3), PEq y (Lit 127), PEq z (Lit 1), mismatch Add (SEx (Lit 0))]
+        assertBool "the sum must survive narrowing" (isCex cast)
+    , testCase "mul-magnitude" $ do
+        let a = Var "a"
+            b = Var "b"
+            x = And (Lit 65535) a
+            y = And (Lit 255) b
+        res <- abstractPhase [PLEq (Lit 37) x, PLEq (Lit 18) y, PLT (Mul x y) (Lit 512)]
+        assertEqual "the leading bits give a lower bound" (Qed, PhaseAbstract) res
+        let wide = Mul (SEx (Lit 21) a) (SEx (Lit 10) b)
+        (wrap, _) <- abstractPhase [PEq a (Lit (2^(171::Int))), PEq b (Lit (2^(85::Int))), PEq wide (Lit 0)]
+        assertBool "nonzero factors may give zero on overflow" (isCex wrap)
+    , testCase "mul-quotient-remainder" $ do
+        let v = Var "v"
+            x = Var "x"
+            gap m d q = Sub (Mul v m) (Mul (Lit d) (Mul m q))
+            a = And (Lit 255) x
+        forM_ [(7, Div v (Lit 7)), (32, SHR (Lit 5) v), (2048, SAR (Lit 11) v)] $ \(d,q) -> do
+          res <- abstractPhase [PLT (Mul a (Lit d)) (gap a d q)]
+          assertEqual "the product of the remainder is bounded" (Qed, PhaseAbstract) res
+        let beyond d q = PLT (Mul x (Lit d)) (gap x d q)
+        (cast, _) <- abstractPhase [PEq x (Lit 2), PEq v (Lit 256), beyond 2 (SEx (Lit 0) (SHR (Lit 1) v))]
+        assertBool "the quotient must survive narrowing" (isCex cast)
+        (wrap, _) <- abstractPhase [PEq x (Lit (2^(254::Int))), PEq v (Lit 3), beyond 4 (SHR (Lit 2) v)]
+        assertBool "a wrapping upper bound cannot be used" (isCex wrap)
+    , testCase "quotients-share-full-product" $ do
+        let a = And (Lit 255) (Var "a")
+            b = And (Lit 255) (Var "b")
+            v = Var "v"
+            left = Mul a (Div (Mul v b) (Lit 7))
+            right = Mul b (SHR (Lit 3) (Mul v a))
+            gap = Sub (Mul (Lit 7) left) (Mul (Lit 8) right)
+        res <- abstractPhase [PEq (SLT (Lit (8*255)) gap) (Lit 1)]
+        assertEqual "both divisions discard part of a*b*v" (Qed, PhaseAbstract) res
     , testCase "mul-negation" $ do
         let x = Var "x"
             y = Var "y"

@@ -826,6 +826,18 @@ genBaseArithCase = oneof
       let neg = cast . Sub (Lit 0)
       b <- elements [arithB, neg arithB]
       withBindings "multiplication by a negation" (Add (Mul arithA arithB) (Mul (neg arithA) b)) signedEdges
+  , do
+      op <- elements [Add, Sub]
+      cast <- optionalCast
+      let p = Mul arithA
+      withBindings "multiplication linearity"
+        (Add (p (cast (op arithB arithC))) (op (p arithB) (p arithC))) signedEdges
+  , do
+      n <- Lit . fromInteger <$> chooseInteger (1, 255)
+      d <- Lit <$> genSmallFactor
+      q <- elements [Div arithB d, SAR n arithB, SHR n arithB]
+      cast <- optionalCast
+      withBindings "product of a quotient" (Sub (Mul arithA arithB) (Mul arithA (cast q))) signedEdges
   , withBindings "unsigned modulo" (Mod (Expr.mul arithA arithB) arithC) []
   , withBindings "mulmod" (MulMod arithA arithB arithC) [zeroModulus]
   , withBindings "mulmod max modulus" (MulMod arithA arithB (Lit maxBound)) []

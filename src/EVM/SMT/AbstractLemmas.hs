@@ -17,6 +17,7 @@ module EVM.SMT.AbstractLemmas
   , productRange
   , lemmaFamily
   , lemmaDivs
+  , lemmaMuls
   , emitLemma
   , Clause(..)
   , Premise(..)
@@ -27,6 +28,8 @@ module EVM.SMT.AbstractLemmas
 
 import Control.Monad (guard)
 import Data.Containers.ListUtils (nubOrd)
+import Data.List (sort)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Text.Lazy.Builder (Builder)
 
@@ -53,6 +56,9 @@ data LemmaInst
   | ProductBound  (Expr EWord) (Expr EWord)
   | SignedProductRange (Expr EWord) (Expr EWord) W256 W256
   | SignedMulOrder (Expr EWord) (Expr EWord) (Expr EWord)
+  | MulLinear (Expr EWord) (Expr EWord) (Expr EWord)
+  | MulMagnitude (Expr EWord) (Expr EWord)
+  | MulQuotient (Expr EWord) (Expr EWord) W256 (Expr EWord, Expr EWord)
   | MulNegation (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
   | SDivRemainder (Expr EWord) (Expr EWord) (Expr EWord)
   | RoundTrip     (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)] -- ^ guarded ((x*A)/B * B)/A <= x
@@ -87,6 +93,9 @@ lemmaFamily = \case
   ProductBound{} -> "product bound"
   SignedProductRange{} -> "signed product range"
   SignedMulOrder{} -> "signed multiplication order"
+  MulLinear{} -> "multiplication linearity"
+  MulMagnitude{} -> "product magnitude"
+  MulQuotient{} -> "product of a quotient"
   MulNegation{} -> "multiplication by a negation"
   SDivRemainder{} -> "signed remainder bound"
   RoundTrip{} -> "round-trip bound"
@@ -109,6 +118,11 @@ lemmaDivs = \case
   FracReduce _ c1 c2 x -> [(x, Lit (c2 `div` c1))]
   CeilFracReduce _ c1 c2 x -> [(x, Lit (c2 `div` c1))]
   _ -> []
+
+-- A full product introduced when bounding the product of a quotient.
+lemmaMuls :: LemmaInst -> [(Expr EWord, Expr EWord)]
+lemmaMuls (MulQuotient _ _ _ ab) = [ab]
+lemmaMuls _ = []
 
 -- | Every lemma instance triggered by the saturated term set, in emission
 -- order. One clause per family; see 'emitLemma' for the math.
@@ -141,6 +155,15 @@ collectLemmas ctx =
      , case y of
          Lit{} -> isJust (productRange y z)
          _ -> x < y && (y, z) `elem` factors ]
+  <> [ MulLinear x t rhs
+     | (x, t) <- products, (op, a, b) <- linear (underCast t)
+     , (x, a) `elem` products, (x, b) `elem` products
+     , let rhs = op (T.Mul x a) (T.Mul x b) ]
+  <> [ MulMagnitude a b | (a, b, _, _) <- bounded ]
+  <> [ MulMagnitude (Lit c) x | (c, x) <- ctx.acConstMuls, isJust (productRange (Lit c) x) ]
+  <> [ MulQuotient x q d ab
+     | (x, q, v, d) <- divisions
+     , Just (ab : _ : _) <- [Map.lookup (key x v) fullProducts] ]
   <> [ MulNegation a b x y
      | (a, b) <- ctx.acMuls, let x = unneg a, let y = unneg b
      , (x, y) /= (a, b), (x, y) `elem` products ]
@@ -193,6 +216,23 @@ collectLemmas ctx =
     underCast :: Expr EWord -> Expr EWord
     underCast (T.SEx _ e) = e
     underCast e = e
+    linear :: Expr EWord -> [(Expr EWord -> Expr EWord -> Expr EWord, Expr EWord, Expr EWord)]
+    linear (T.Add a b) = [(T.Add, a, b)]
+    linear (T.Sub a b) = [(T.Sub, a, b)]
+    linear _ = []
+    divisions = [(x, q, v, d) | (x, q) <- products, Just (v, d) <- [split (underCast q)]]
+    split :: Expr EWord -> Maybe (Expr EWord, W256)
+    split (T.Div v (Lit d)) | d > 1 = Just (v, d)
+    split (T.SHR (Lit n) v) | n < 256, n > 0 = Just (v, 2 ^ n)
+    split (T.SAR (Lit n) v) | n < 256, n > 0 = Just (v, 2 ^ n)
+    split _ = Nothing
+    -- Reuse a full product only if another term refers to it. MUL is
+    -- associative and commutative modulo 2^256. Flatten just one level.
+    fullProducts = Map.fromListWith (<>)
+      [(key x v, [(x, v)]) | (x, v) <- [(x, v) | (x, _, v, _) <- divisions] <> ctx.acMuls]
+    key x v = sort (parts x <> parts v)
+    parts (T.Mul a b) = [a, b]
+    parts e = [e]
     unneg e = case underCast e of
       T.Sub (Lit 0) x -> x
       _ -> e
@@ -450,6 +490,40 @@ emitLemma enc (SignedMulOrder x y z) = do
   pure [ Clause "" [] $
     "(ite (= (bvslt" `sp` xe `sp` ye <> ") (bvslt" `sp` ze `sp` zero <> "))"
     `sp` "(bvsge" `sp` p `sp` q <> ") (bvsle" `sp` p `sp` q <> "))" ]
+
+-- MUL is linear in either argument modulo 2^256, even if it wraps.
+-- A narrowing cast must preserve the sum or difference.
+emitLemma enc (MulLinear x t rhs) = do
+  p <- enc (T.Mul x t)
+  r <- enc rhs
+  let guards = case t of
+        T.SEx _ v -> [Equal t v]
+        _ -> []
+  pure [ Clause "" guards $ "(=" `sp` p `sp` r <> ")" ]
+
+-- For a nonzero product that fits in a signed word, the highest set bit
+-- of its magnitude is at least the sum of the two operands' bit indices.
+emitLemma enc (MulMagnitude a b) = do
+  ae <- enc a; be <- enc b; p <- enc (T.Mul a b)
+  let clz e = "(clz256" `sp` smtAbsolute e <> ")"
+  pure [ Clause "" [nonZero a, nonZero b] $
+    "(bvule (bvadd" `sp` clz p <> " (_ bv255 256)) (bvadd" `sp` clz ae `sp` clz be <> "))" ]
+
+-- For v = q*d + r with 0 <= r < d, x*v - (x*q)*d is x*r modulo
+-- 2^256. DIV, SHR and SAR all have this decomposition, including SAR
+-- on negative words. Only the unsigned bound |x|*d needs to fit.
+emitLemma enc (MulQuotient x q d (a, b)) = do
+  xe <- enc x
+  full <- enc (T.Mul a b)
+  p <- enc (T.Mul x q)
+  let absX = T.ITE (T.SLT x (Lit 0)) (T.Sub (Lit 0) x) x
+      guards = Le absX (Lit (maxBound `div` d)) : case q of
+        T.SEx _ v -> [Equal q v]
+        _ -> []
+      gap = "(bvsub" `sp` full `sp` "(bvmul" `sp` p `sp` wordAsBV d <> "))"
+      r = "(ite (bvslt" `sp` xe `sp` zero <> ") (bvneg" `sp` gap <> ")" `sp` gap <> ")"
+  pure [ Clause "" guards $
+    "(bvule" `sp` r `sp` "(bvmul" `sp` smtAbsolute xe `sp` wordAsBV d <> "))" ]
 
 -- Negation distributes over MUL even when the product wraps.
 emitLemma enc (MulNegation a b x y) = do
