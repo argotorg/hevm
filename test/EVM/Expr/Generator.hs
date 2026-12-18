@@ -800,6 +800,17 @@ genBaseArithCase = oneof
   , withBindings "signed division and modulo"
       (Expr.add (SDiv arithA arithB) (SMod arithA arithB)) signedEdges
   , do
+      divide <- elements [Div, SDiv]
+      withBindings "shared dividend" (Add (divide arithA arithB) (divide arithA arithC)) signedEdges
+  , do
+      divide <- elements [Div, SDiv]
+      k <- genSmallFactor
+      l <- genSmallFactor
+      let x = And (Lit 65535) arithA
+          y = And (Lit 255) arithB
+      withBindings "ratio comparison"
+        (Add (divide (Mul (Lit k) x) y) (Add (divide (Mul y (Lit l)) x) (divide (Lit (k*l)) arithC))) signedEdges
+  , do
       byte <- chooseInteger (0, 30)
       let cast = SEx (Lit (fromInteger byte))
           x = cast arithA

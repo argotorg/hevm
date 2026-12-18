@@ -17,12 +17,16 @@ module EVM.SMT.ArithEncoding
   ) where
 
 import Data.Bits (countTrailingZeros)
+import Data.Containers.ListUtils (nubOrd)
+import Data.List (sort)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
+import Data.Ratio ((%))
 import Data.Text.Lazy.Builder (Builder, fromString)
 
+import EVM.Expr qualified as Expr
 import EVM.SMT.AbstractBase
-import Data.Containers.ListUtils (nubOrd)
-
-import EVM.SMT.AbstractLemmas (Clause(..), collectLemmas, emitLemma, lemmaFamily, lemmaDivs, clauseLabel, premiseProp, renderClause)
+import EVM.SMT.AbstractLemmas (Clause(..), collectLemmas, emitLemma, lemmaFamily, lemmaDivs, clauseLabel, premiseProp, productRange, renderClause)
 import EVM.SMT.SMTLIB (sp, zero, wordAsBV)
 import EVM.SMT.Types
 import EVM.Types (Prop, EType(EWord), Err, W256, Expr, Expr(Lit), Expr(SHL))
@@ -156,7 +160,7 @@ mulTruthFor enc allMuls = do
           concrete = "(bvmul" `sp` aenc `sp` benc <> ")"
       pure $ SMTCommand $ "(assert (= " <> abstract <> " " <> concrete <> "))"
 
--- | Encode div/mod operations using abs values, shift-bounds, and congruence.
+-- | Encode div/mod operations using magnitudes, bounds and relations between terms.
 -- This is all the first phase knows about division; the native ops only enter
 -- when a satisfiable query is re-checked.
 divModEncoding :: Enc -> [Prop] -> Err [SMTEntry]
@@ -166,8 +170,8 @@ divModEncoding enc props = do
   else do
     let indexedOps = zip [0..] allDivMods
     entries <- concat <$> mapM (uncurry mkOpEncoding) indexedOps
-    let links = mkCongruenceLinks indexedOps
-    pure $ (SMTComment "division/modulo encoding (abs + shift-bounds + congruence)") : entries <> links
+    let links = mkCongruenceLinks indexedOps <> quotientLinks indexedOps <> orderLinks indexedOps
+    pure $ (SMTComment "division/modulo encoding (magnitudes, bounds and relations)") : entries <> links
   where
     knownPow2Bound :: Expr EWord -> Maybe W256
     knownPow2Bound (SHL (Lit k) _) = Just k
@@ -203,7 +207,69 @@ divModEncoding enc props = do
                  ]
             _ -> []
       axiom <- assertAbstEqResult enc unsignedResult op
-      pure $ decls <> shiftBounds <> [axiom]
+      let magnitude = [ SMTCommand $ "(assert (bvule" `sp` unsignedResult `sp` absoluteA <> "))"
+                      | kind == IsSDiv ]
+      pure $ decls <> shiftBounds <> magnitude <> [axiom]
+
+-- For nonzero divisors b and c, q = floor(a/b) and r = floor(a/c)
+-- satisfy q >= c iff b*c <= a iff r >= b. If q <= c and r > b,
+-- (r-b)*c <= a-b*c < b. Use the leading bit of c to bound the gap.
+-- All operands here are unsigned magnitudes, including for SDIV.
+quotientLinks :: [(Int, DivModOp)] -> [SMTEntry]
+quotientLinks ops =
+  [ pair i j | (i, k, a) <- divisions, (j, l, a') <- divisions, i < j, k == l, a == a' ]
+  where
+    divisions = [(i, k, a) | (i, (k, a, _)) <- ops, isDiv k]
+    pair i j =
+      let b = absoluteBName i
+          c = absoluteBName j
+          q = resultName IsUDiv i
+          r = resultName IsUDiv j
+          nonzero = "(and (distinct" `sp` b `sp` zero <> ") (distinct" `sp` c `sp` zero <> "))"
+          size x = "(bvsub (_ bv256 256) (clz256" `sp` x <> "))"
+          msb x = "(bvsub (_ bv255 256) (clz256" `sp` x <> "))"
+          lower x y = "(bvuge" `sp` y `sp` "(bvlshr" `sp` absoluteAName i `sp` size x <> "))"
+          gap d e u v =
+            "(=> (and (bvule" `sp` u `sp` e <> ") (bvugt" `sp` v `sp` d <> "))"
+            `sp` "(bvule (bvsub" `sp` v `sp` d <> ") (bvlshr (bvsub" `sp` d <> " (_ bv1 256))" `sp` msb e <> ")))"
+      in SMTCommand $ "(assert (=>" `sp` nonzero `sp` "(and"
+             `sp` "(= (bvuge" `sp` q `sp` c <> ") (bvuge" `sp` r `sp` b <> "))"
+             `sp` lower b q `sp` lower c r `sp` gap b c q r `sp` gap c b r q <> ")))"
+
+-- Compare a/b with c/d by comparing a*d with c*b. If the query already
+-- computes floor(c*b/a), comparing d to that quotient decides the order
+-- of the exact ratios. Rounding down preserves the weak order.
+orderLinks :: [(Int, DivModOp)] -> [SMTEntry]
+orderLinks ops =
+  [ link i j t
+  | (i, k, a, b) <- divisions, (j, l, c, _) <- divisions, i /= j, k == l
+  , Just t <- [Map.lookup (key k [c, b] a) known] ]
+  where
+    divisions = [ (i, k, factor k a, factor k b)
+                | (i, (k, a, b)) <- ops, isDiv k, a /= Lit 0, b /= Lit 0 ]
+    known = Map.fromList [(key k [a] b, i) | (i, k, a, b) <- divisions]
+    key k xs (d, ys) = (k, product (map fst xs) % d, sort (concatMap snd xs), ys)
+    -- Split a product into factors only when the EVM operation
+    -- cannot wrap. No symbolic factor is cancelled, since it may be zero.
+    factor :: DivModKind -> Expr EWord -> (Integer, [Expr EWord])
+    factor k e = case e of
+      Lit n -> (magnitude n, [])
+      SHL (Lit n) x | n < 256, fits (Lit (2 ^ n)) x -> (2 ^ n, [x])
+      T.Mul x y | fits x y -> case asConstMul e of
+        Just (n, t) -> (magnitude n, [t])
+        Nothing -> (1, sort [x, y])
+      _ -> (1, [e])
+      where
+        magnitude n = let v = toInteger n in if isSigned k then min v (2 ^ (256 :: Int) - v) else v
+        fits x y
+          | isSigned k = isJust (productRange x y)
+          | otherwise = let m = Expr.possibleOnes x in m == 0 || Expr.possibleOnes y <= maxBound `div` m
+    link i j t =
+      let nonzero x = "(distinct" `sp` absoluteBName x `sp` zero <> ")"
+          q = resultName IsUDiv
+      in SMTCommand $ "(assert (=> (and" `sp` nonzero i `sp` nonzero j `sp` nonzero t <> ")"
+           `sp` "(ite (bvule" `sp` absoluteBName j `sp` q t <> ")"
+           `sp` "(bvule" `sp` q i `sp` q j <> ") (bvuge" `sp` q i `sp` q j <> "))))"
 
 -- | Congruence: if two ops of the same kind have equal magnitude inputs,
 -- their results are equal. Signed and unsigned ops are linked separately so

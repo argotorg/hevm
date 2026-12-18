@@ -14,6 +14,7 @@
 module EVM.SMT.AbstractLemmas
   ( LemmaInst(..)
   , collectLemmas
+  , productRange
   , lemmaFamily
   , lemmaDivs
   , emitLemma

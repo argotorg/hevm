@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operands to bound and compare signed products when overflow is impossible.
   It also relates products with negated factors and bounds the remainder
   of signed division.
+- Arithmetic abstraction compares signed and unsigned quotients that share
+  a dividend or whose cross products can be compared using an existing division.
 - A memory offset or size that depends on a subterm with at most
   `--max-mem-arg-split` values (default 8), such as the length of a short dynamic
   argument, forks the path on those values, each substituted into the state, so

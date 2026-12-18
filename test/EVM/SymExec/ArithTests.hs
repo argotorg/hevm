@@ -44,6 +44,50 @@ tests =
           } |]
         (_, res) <- withShortBitwuzlaSolver $ \s -> checkAssert s defaultPanicCodes c Nothing [] defaultVeriOpts
         assertEqualM "Must be QED" [] res
+    , testCase "quotients with independent divisors" $ do
+        let a = Var "a"
+            b = Var "b"
+            c = Var "c"
+            positive x = PLT (Lit 0) x
+            small x = PLT x (Lit (2 ^ (255 :: Int)))
+            assumptions = [positive b, positive c, small a, small b, small c]
+        forM_ [Div, SDiv] $ \divide -> do
+          let q = divide a b
+              r = divide a c
+          order <- abstractPhase (PLEq c q : PLT r b : assumptions)
+          assertEqual "both comparisons test b*c <= a" (Qed, PhaseAbstract) order
+          gap <- abstractPhase ([PLEq q c, PLEq b (Lit 17), PLEq (Lit 4) c,
+                                 PLT (Add b (Lit 4)) r] <> assumptions)
+          assertEqual "the gap times c is below b" (Qed, PhaseAbstract) gap
+          forM_ [(29, 0, 7, 0, 4), (29, 7, 0, 4, 0), (84, 17, 4, 4, 21)] $ \(n,d,e,u,v) -> do
+            (res, _) <- abstractPhase [PEq a (Lit n), PEq b (Lit d), PEq c (Lit e),
+                                       PEq q (Lit u), PEq r (Lit v)]
+            assertBool "zero divisors and the largest allowed gap remain possible" (isCex res)
+    , testCase "compare ratios using an existing quotient" $ do
+        let x = And (Lit 65535) (Var "x")
+            y = And (Lit 255) (Var "y")
+            z = Var "z"
+            inputs = [PLT (Lit 0) x, PLT (Lit 0) y, PLT (Lit 0) z, PLT z (Lit 1000)]
+        forM_ [Div, SDiv] $ \divide -> do
+          let left = divide (Mul (Lit 3) x) y
+              right = divide (Lit 15) z
+              threshold = divide (Mul y (Lit 5)) x
+          below <- abstractPhase (PLEq z threshold : PLT right left : inputs)
+          above <- abstractPhase (PLT threshold z : PLT left right : inputs)
+          assertEqual "ratios can round to a tie" (Qed, PhaseAbstract) below
+          assertEqual "reverse order above the threshold" (Qed, PhaseAbstract) above
+          let v = And (Lit 1023) (Var "v")
+          symbolic <- abstractPhase ([PLEq z (divide (Mul y v) x), PLT (divide v z) (divide x y)] <> inputs)
+          assertEqual "both factors can be symbolic" (Qed, PhaseAbstract) symbolic
+          (zeroDivisor, _) <- abstractPhase
+            [PEq x (Lit 1), PEq y (Lit 3), PEq z (Lit 0), PEq left (Lit 1), PEq right (Lit 0), PEq threshold (Lit 15)]
+          assertBool "a zero divisor disables the comparison" (isCex zeroDivisor)
+          let wide = Var "wide"
+          (wrapped, _) <- abstractPhase
+            [ PEq wide (Lit (2 ^ (254 :: Int) + 1)), PEq y (Lit 5), PEq z (Lit 1)
+            , PEq (divide (SHL (Lit 2) wide) y) (Lit 0), PEq (divide (Mul y (Lit 5)) wide) (Lit 0)
+            , PEq (divide (Lit 20) z) (Lit 20) ]
+          assertBool "a wrapping shift cannot be factored out" (isCex wrapped)
     , testAbstractArith "udiv-by-zero" $ do
         Just c <- solcRuntime "C" [i|
           contract C {
