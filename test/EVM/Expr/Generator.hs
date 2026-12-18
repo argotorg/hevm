@@ -833,6 +833,14 @@ genBaseArithCase = oneof
       withBindings "multiplication linearity"
         (Add (p (cast (op arithB arithC))) (op (p arithB) (p arithC))) signedEdges
   , do
+      k <- genSmallFactor
+      d <- genSmallFactor
+      let x = SEx (Lit 3) arithA
+          q = SEx (Lit 7) (SDiv x (Lit d))
+      e <- elements [ Sub (SDiv (Mul (Lit k) x) (Lit d)) (Mul (Lit k) q)
+                    , Sub (SDiv (Lit k) q) (SDiv (Lit (k*d)) x) ]
+      withBindings "roundoff bound" e signedEdges
+  , do
       n <- Lit . fromInteger <$> chooseInteger (1, 255)
       d <- Lit <$> genSmallFactor
       q <- elements [Div arithB d, SAR n arithB, SHR n arithB]

@@ -224,6 +224,7 @@ data AbstractCtx = AbstractCtx
     -- ^ Unsigned divisions, including the synthetic ones added by 'saturate'.
   , acMuls      :: [(Expr EWord, Expr EWord)]
     -- ^ Symbolic*symbolic products, including the div-mul link products.
+  , acDifferences :: [(Expr EWord, Expr EWord)]
   , acSignedComparisons :: [(Expr EWord, Expr EWord)]
     -- ^ Operands compared with signed EVM instructions.
   , acConstMuls :: [(W256, Expr EWord)]
@@ -274,9 +275,13 @@ saturate props =
   in AbstractCtx
     { acUDivs = udivsAll, acMuls = allMuls, acConstMuls = constMuls
     , acUMods = umods, acMulMods = mulMods
+    , acDifferences = collectFrom differences props
     , acSignedComparisons = collectFrom comparisons props
     }
   where
+    differences :: Expr a -> [(Expr EWord, Expr EWord)]
+    differences (T.Sub x y) | notLit x, notLit y = [(x,y)]
+    differences _ = []
     comparisons :: Expr a -> [(Expr EWord, Expr EWord)]
     comparisons (T.SLT a b) = [(a, b)]
     comparisons (T.SGT a b) = [(a, b)]

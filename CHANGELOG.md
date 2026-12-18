@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arithmetic abstraction uses linearity of EVM multiplication, bounds the
   magnitude of products that fit in a signed word and tracks remainders
   when a factor comes from a division by a constant or a right shift.
+- Arithmetic abstraction bounds rounding differences between expressions
+  with the same exact rational value using signed division, multiplication
+  and arithmetic right shifts.
 - A memory offset or size that depends on a subterm with at most
   `--max-mem-arg-split` values (default 8), such as the length of a short dynamic
   argument, forks the path on those values, each substituted into the state, so

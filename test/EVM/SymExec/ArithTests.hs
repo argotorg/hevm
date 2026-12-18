@@ -328,6 +328,44 @@ tests =
         (wrapped, _) <- abstractPhase [PEq a (Lit 1), PEq z (Lit 2), holds (SLT a c),
                                         holds (SGT (Mul a z) (Mul c z))]
         assertBool "the comparison product may wrap independently" (isCex wrapped)
+    , testCase "roundoff after moving a factor through division" $ do
+        let x = And (Lit 65535) (Var "x")
+            q = SDiv x (Lit 3)
+            gap byte = Sub (SDiv (Mul (Lit 7) x) (Lit 3)) (Mul (Lit 7) (SEx (Lit byte) q))
+            magnitude t = ITE (SLT t (Lit 0)) (Sub (Lit 0) t) t
+        bound <- abstractPhase [PEq (SEx (Lit 3) q) q, PLT (Lit 7) (magnitude (gap 3))]
+        assertEqual "each division discards less than one unit" (Qed, PhaseAbstract) bound
+        (rounded, _) <- abstractPhase [PEq x (Lit 2), PEq (gap 3) (Lit 4)]
+        assertBool "the two expressions can differ" (isCex rounded)
+        (narrow, _) <- abstractPhase [PEq x (Lit 600), PLT (Lit 7) (magnitude (gap 0))]
+        assertBool "a narrowing cast can invalidate the bound" (isCex narrow)
+    , testCase "roundoff with a zero multiplier" $ do
+        let x = SEx (Lit 2) (Var "x")
+            y = Var "y"
+            scale t = Mul x (SEx (Lit 2) t)
+            gap = Sub (scale (SDiv y (Lit 4))) (scale (SAR (Lit 2) y))
+        (res, _) <- abstractPhase [PEq x (Lit 0), PEq y (Lit (-5)), PEq gap (Lit 0)]
+        assertBool "both error bounds can vanish" (isCex res)
+    , testCase "roundoff division guards" $ do
+        let x = Var "x"
+            q = SEx (Lit 2) (SDiv x (Lit 3))
+            gap = Sub (SDiv (Lit 70) q) (SDiv (Lit 210) x)
+            signBit = Lit (2^(255::Int))
+            wrapped = Sub (SDiv (SDiv x (Lit (-1))) (Lit (-2))) (SDiv x (Lit 2))
+        forM_ [(2, -105), (4, 18)] $ \(v, d) -> do
+          (res, _) <- abstractPhase [PEq x (Lit v), PEq gap (Lit d)]
+          assertBool "a rounded divisor can be zero or as small as its error" (isCex res)
+        (res, _) <- abstractPhase [PEq x signBit, PEq wrapped signBit]
+        assertBool "signed division by -1 can overflow" (isCex res)
+    , testCase "roundoff requires equal exact values and unwrapped products" $ do
+        let x = SEx (Lit 19) (Var "x")
+            k = Lit (2^(128::Int))
+            gap = Sub (SDiv (Mul k x) (Lit 4)) (Mul k (SEx (Lit 19) (SDiv x (Lit 4))))
+        (wrapped, _) <- abstractPhase [PEq x k, PEq gap (Lit (negate (2^(254::Int))))]
+        assertBool "only the product before division wraps" (isCex wrapped)
+        let unequal = Sub (SDiv x (Lit 3)) (SDiv x (Lit 5))
+        (different, _) <- abstractPhase [PEq x (Lit 90), PEq unequal (Lit 12)]
+        assertBool "the rational coefficients must agree" (isCex different)
     , testCase "mul-linearity" $ do
         let x = Var "x"
             y = Var "y"

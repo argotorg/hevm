@@ -30,7 +30,7 @@ import Control.Monad (guard)
 import Data.Containers.ListUtils (nubOrd)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text.Lazy.Builder (Builder)
 
 import EVM.SMT.AbstractBase
@@ -57,6 +57,7 @@ data LemmaInst
   | SignedProductRange (Expr EWord) (Expr EWord) W256 W256
   | SignedMulOrder (Expr EWord) (Expr EWord) (Expr EWord)
   | MulLinear (Expr EWord) (Expr EWord) (Expr EWord)
+  | Roundoff (Expr EWord) (Expr EWord) [Premise]
   | MulMagnitude (Expr EWord) (Expr EWord)
   | MulQuotient (Expr EWord) (Expr EWord) W256 (Expr EWord, Expr EWord)
   | MulNegation (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
@@ -94,6 +95,7 @@ lemmaFamily = \case
   SignedProductRange{} -> "signed product range"
   SignedMulOrder{} -> "signed multiplication order"
   MulLinear{} -> "multiplication linearity"
+  Roundoff{} -> "roundoff bound"
   MulMagnitude{} -> "product magnitude"
   MulQuotient{} -> "product of a quotient"
   MulNegation{} -> "multiplication by a negation"
@@ -115,6 +117,7 @@ lemmaFamily = \case
 -- nor in the saturated set.
 lemmaDivs :: LemmaInst -> [(Expr EWord, Expr EWord)]
 lemmaDivs = \case
+  Roundoff _ e gs -> [(a,b) | (IsUDiv,a,b) <- collectFrom collectDivMods (PEq e (Lit 0) : map premiseProp gs)]
   FracReduce _ c1 c2 x -> [(x, Lit (c2 `div` c1))]
   CeilFracReduce _ c1 c2 x -> [(x, Lit (c2 `div` c1))]
   _ -> []
@@ -122,6 +125,7 @@ lemmaDivs = \case
 -- A full product introduced when bounding the product of a quotient.
 lemmaMuls :: LemmaInst -> [(Expr EWord, Expr EWord)]
 lemmaMuls (MulQuotient _ _ _ ab) = [ab]
+lemmaMuls (Roundoff _ e gs) = collectFrom collectMuls (PEq e (Lit 0) : map premiseProp gs)
 lemmaMuls _ = []
 
 -- | Every lemma instance triggered by the saturated term set, in emission
@@ -159,6 +163,7 @@ collectLemmas ctx =
      | (x, t) <- products, (op, a, b) <- linear (underCast t)
      , (x, a) `elem` products, (x, b) `elem` products
      , let rhs = op (T.Mul x a) (T.Mul x b) ]
+  <> mapMaybe roundoff ctx.acDifferences
   <> [ MulMagnitude a b | (a, b, _, _) <- bounded ]
   <> [ MulMagnitude (Lit c) x | (c, x) <- ctx.acConstMuls, isJust (productRange (Lit c) x) ]
   <> [ MulQuotient x q d ab
@@ -279,6 +284,7 @@ data Premise
   = Le    (Expr EWord) (Expr EWord)
   | Equal (Expr EWord) (Expr EWord)
   | Differ (Expr EWord) (Expr EWord)
+  deriving (Eq, Ord)
 
 premiseProp :: Premise -> Prop
 premiseProp = \case
@@ -353,6 +359,93 @@ productRange a b = do
     bounds (T.And (Lit m) _) = mask m
     bounds (T.And _ (Lit m)) = mask m
     bounds _ = Nothing
+
+-- An exact rational monomial and a bound on the error of evaluating it
+-- with EVM instructions. A radius of zero denotes equality. Otherwise
+-- the absolute error is strictly smaller than the radius. Track an upper
+-- bound in unbounded integers so that radius arithmetic cannot wrap.
+type Radius = (Expr EWord, Integer)
+data Estimate = Estimate Rational (Map.Map (Expr EWord) Int) Radius [Premise]
+
+roundoff :: (Expr EWord, Expr EWord) -> Maybe LemmaInst
+roundoff (x, y) = do
+  Estimate c u (r,m) gs <- go 8 x
+  Estimate d v (s,n) hs <- go 8 y
+  guard (c == d && u == v && m+n > 0 && m+n < modulus)
+  -- The difference is integral, so a strict radius R gives <= R-1.
+  -- If both errors vanish at runtime (e.g. multiplication by zero),
+  -- R-1 is maxBound and the clause is vacuous.
+  pure (Roundoff (T.Sub x y) (plus (Lit maxBound) (plus r s)) (nubOrd (gs <> hs)))
+  where
+    modulus = 2^(256::Int)
+    signed w = let n = toInteger w in if n < modulus `div` 2 then n else n - modulus
+    exact = (Lit 0, 0)
+    unit = (Lit 1, 1)
+    atom t = pure (Estimate 1 (Map.singleton t 1) exact [])
+    -- Collect constants before encoding, as in the word simplifier.
+    split :: Expr EWord -> (W256, Expr EWord)
+    split (Lit a) = (a, Lit 0)
+    split (T.Add (Lit a) b) = (a, b)
+    split a = (0, a)
+    add (Lit 0) b = b
+    add a (Lit 0) = a
+    add a b = T.Add a b
+    plus a b = let (k,t) = split a; (l,u) = split b in add (Lit (k+l)) (add t u)
+    times (Lit 0) _ = Lit 0
+    times _ (Lit 0) = Lit 0
+    times (Lit 1) b = b
+    times a (Lit 1) = a
+    times a b = T.Mul a b
+    magnitude :: Expr EWord -> Radius
+    magnitude (Lit w) = let a = abs (signed w) in (Lit (fromInteger a), a)
+    magnitude t =
+      let bound = case productRange (Lit 1) t of
+            Just (l,h) -> max (abs (signed l)) (abs (signed h))
+            Nothing -> modulus `div` 2
+      in (T.ITE (T.SLT t (Lit 0)) (T.Sub (Lit 0) t) t, bound)
+    -- Limit expansion of shared subexpressions. Opaque words are exact
+    -- independent inputs, even when they are themselves computed values.
+    go :: Int -> Expr EWord -> Maybe Estimate
+    go _ (Lit w) = pure (Estimate (fromInteger (signed w)) mempty exact [])
+    go 0 t = atom t
+    go i t@(T.SEx _ a) = do
+      Estimate c u e gs <- go (i-1) a
+      if Map.member a u then atom t else pure (Estimate c u e (Equal t a : gs))
+    go i (T.Mul a b) | isJust (productRange a b) = do
+      Estimate c u (r,m) gs <- go (i-1) a
+      Estimate d v (s,n) hs <- go (i-1) b
+      let (aa,l) = magnitude a
+          (bb,h) = magnitude b
+          -- Expand (a + da)*(b + db) - a*b.
+          e = plus (times aa s) (plus (times bb r) (times r s))
+          limit = l*n + h*m + m*n
+      guard (limit < modulus)
+      pure (Estimate (c*d) (Map.filter (/=0) (Map.unionWith (+) u v)) (e,limit) (gs <> hs))
+    go i (T.SAR (Lit n) a) | n < 256 = do
+      Estimate c u (r,m) gs <- go (i-1) a
+      let scale = 2^n
+          e = if m == 0 then unit else (T.Add (Lit 2) (T.SHR (Lit n) r), 2 + m `div` scale)
+      guard (snd e < modulus)
+      pure (Estimate (c / fromInteger scale) u e gs)
+    go i (T.SDiv a b) = do
+      Estimate c u (r,m) gs <- go (i-1) a
+      Estimate d v (s,n) hs <- go (i-1) b
+      let (aa,l) = magnitude a
+          (bb,h) = magnitude b
+          factors = Map.filter (/=0) (Map.unionWith (+) u (Map.map negate v))
+          noWrap = [Differ a (Lit (2^(255::Int))) | l == modulus `div` 2]
+      guard (d /= 0 && n < modulus - 1)
+      -- For exact inputs A,B with errors bounded by r,s and |b| > s,
+      -- |a/b - A/B| <= (|b|*r + |a|*s) / (|b|*(|b|-s)).
+      -- Add one for SDIV truncation and round the bound upwards.
+      let num = if n == 0 then r else plus (times bb r) (times aa s)
+          den = if n == 0 then bb else T.Mul (T.Sub bb s) bb
+          positive = if n == 0 then nonZero b else Le (plus s (Lit 1)) bb
+          limit = if n == 0 then m else h*m + l*n
+          e = if m+n == 0 then unit else (T.Add (Lit 2) (T.Div num den), 2 + limit)
+      guard (snd e < modulus && (n == 0 || h*h < modulus))
+      pure (Estimate (c/d) factors e (positive : noWrap <> gs <> hs))
+    go _ t = atom t
 
 -- | The clauses of a single lemma instance. Each is the sound fact, with its
 -- no-overflow / divisor guard as premises where one is required.
@@ -500,6 +593,12 @@ emitLemma enc (MulLinear x t rhs) = do
         T.SEx _ v -> [Equal t v]
         _ -> []
   pure [ Clause "" guards $ "(=" `sp` p `sp` r <> ")" ]
+
+-- The exact monomials cancel. Taking the short distance modulo 2^256
+-- can only reduce the absolute difference.
+emitLemma enc (Roundoff diff bound guards) = do
+  d <- enc diff; b <- enc bound
+  pure [Clause "" guards $ "(bvule" `sp` smtAbsolute d `sp` b <> ")"]
 
 -- For a nonzero product that fits in a signed word, the highest set bit
 -- of its magnitude is at least the sum of the two operands' bit indices.
