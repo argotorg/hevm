@@ -781,59 +781,6 @@ genBaseArithCase = oneof
     in withBindings "division-multiplication link" (Expr.add q (Expr.mul q arithB)) []
   , withBindings "multiplication monotonicity"
       (Expr.add (Expr.mul arithA arithC) (Expr.mul arithB arithC)) [nearVar arithBName arithAName]
-  , do
-      n <- elements [0, 1, 63, 64, 127, 128, 254]
-      let signed = SEx (Lit 15)
-      withBindings "signed scaled product" (SAR (Lit n) (Mul (signed arithA) (signed arithB)))
-        [nearValue arithAName (2 ^ (127 :: Int)), nearValue arithBName (2 ^ n)]
-  , do
-      n <- elements [0, 1, 63, 64, 127, 128, 254]
-      let signed = SEx (Lit 15)
-          x = signed arithA
-          y = signed arithB
-          z = signed arithC
-          prod a b = SAR (Lit n) (Mul a b)
-          xy = prod x y
-      oneof
-        [ withBindings "scaled distributivity"
-            (Sub (prod x (signed (Add y z))) (Add xy (prod x z))) signedEdges
-        , withBindings "scaled associativity"
-            (Sub (prod (signed xy) z) (prod x (signed (prod y z)))) signedEdges
-        ]
-  , do
-      let x = SEx (Lit 15) arithA
-          y = SEx (Lit 15) arithB
-          neg a = SEx (Lit 15) (Sub (Lit 0) a)
-      b <- elements [y, neg y]
-      withBindings "negated product" (Add (Mul x y) (Mul b (neg x)))
-        [nearValue arithAName (2 ^ (127 :: Int))]
-  , do
-      q <- elements [SDiv arithA arithB, SEx (Lit 15) (SDiv arithA arithB)]
-      withBindings "signed division remainder" (Mul arithB q) signedEdges
-  , do
-      n <- elements [1, 37, 2 ^ (128 :: Int), 2 ^ (255 :: Int) - 1]
-      let q = SDiv (Lit n) arithA
-      v <- elements [q, SEx (Lit 15) q]
-      withBindings "double inverse" (SDiv (Lit n) v) [nearValue arithAName n]
-  , do
-      k <- elements [0, 1, 64, 127]
-      let ratio a b = SDiv (SHL (Lit k) (SEx (Lit 15) a)) (SEx (Lit 15) b)
-          q = ratio arithA arithB
-      z <- elements [q, Add q arithC, Add arithC (SEx (Lit 15) q)]
-      withBindings "reciprocal order" (Add (ratio arithB arithA) (SDiv (Lit (2 ^ (2 * k))) z)) []
-  , do
-      k <- elements [4, 32, 64, 127]
-      let signed = SEx (Lit 15)
-          x = signed arithA
-          y = signed arithB
-          num = Lit (2 ^ (2 * k))
-          inv = SDiv num
-          prod a b = SAR (Lit k) (Mul a b)
-          p = signed (prod x y)
-          q = prod (signed (inv x)) (signed (inv y))
-      d <- elements [p, Sub (Lit 0) p]
-      withBindings "product of signed quotients"
-        (Add (Sub (inv p) q) (Div num (Mul (Sub d (Lit 1)) d))) signedEdges
   , withBindings "dividend monotonicity"
       (Expr.add (Div arithA arithC) (Div arithB arithC)) [nearVar arithBName arithAName]
   , withBindings "divisor monotonicity"
@@ -852,6 +799,22 @@ genBaseArithCase = oneof
   , remCancelCase
   , withBindings "signed division and modulo"
       (Expr.add (SDiv arithA arithB) (SMod arithA arithB)) signedEdges
+  , do
+      byte <- chooseInteger (0, 30)
+      let cast = SEx (Lit (fromInteger byte))
+          x = cast arithA
+          y = cast arithB
+          z = SEx (Lit (fromInteger (30 - byte))) arithC
+      withBindings "signed multiplication order" (Add (SLT x y) (SLT (Mul x z) (Mul y z))) signedEdges
+  , do
+      cast <- optionalCast
+      let q = cast (SDiv arithA arithB)
+      withBindings "signed remainder bound" (Sub arithA (Mul q arithB)) signedEdges
+  , do
+      cast <- optionalCast
+      let neg = cast . Sub (Lit 0)
+      b <- elements [arithB, neg arithB]
+      withBindings "multiplication by a negation" (Add (Mul arithA arithB) (Mul (neg arithA) b)) signedEdges
   , withBindings "unsigned modulo" (Mod (Expr.mul arithA arithB) arithC) []
   , withBindings "mulmod" (MulMod arithA arithB arithC) [zeroModulus]
   , withBindings "mulmod max modulus" (MulMod arithA arithB (Lit maxBound)) []
@@ -879,6 +842,10 @@ genBaseArithCase = oneof
   , divisorCongruenceCase "signed modulo divisor congruence" SMod
   ]
   where
+    optionalCast = do
+      byte <- chooseInteger (0, 31)
+      elements [id, SEx (Lit (fromInteger byte))]
+
     withBindings shape e adjust = do
       bs <- genArithBindings
       bs' <- foldr (=<<) (pure bs) adjust

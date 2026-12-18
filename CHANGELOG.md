@@ -18,11 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and adds cancellation, div/mod identity and multiplication/division round-trip lemmas.
   It also bounds quotients and uint128 products and simplifies `MULMOD` when a quotient
   is multiplied back by at most its divisor.
-- Arithmetic abstraction tracks signs, magnitudes and remainders of signed
-  products and quotients. It bounds integer square roots after enough Newton
-  steps and propagates rounding errors through fixed-point calculations.
-- State merging can rule out an overflow check when negating a value
-  sign-extended from a narrower type.
+- Arithmetic abstraction uses the ranges of sign-extended, shifted and masked
+  operands to bound and compare signed products when overflow is impossible.
+  It also relates products with negated factors and bounds the remainder
+  of signed division.
 - A memory offset or size that depends on a subterm with at most
   `--max-mem-arg-split` values (default 8), such as the length of a short dynamic
   argument, forks the path on those values, each substituted into the state, so

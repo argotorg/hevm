@@ -6,7 +6,6 @@ import Control.Monad.State.Strict
 import Control.Monad (forM_)
 import System.Timeout (timeout)
 import Control.Monad.Reader (ReaderT)
-import Data.Bits (countLeadingZeros, shiftL, shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.String.Here
@@ -14,11 +13,13 @@ import Data.Text (Text)
 import Numeric.Natural (Natural)
 import Test.Tasty
 import Test.Tasty.HUnit
-import Test.Tasty.QuickCheck qualified as QC
 import Test.Tasty.ExpectedFailure (ignoreTestBecause)
+import Test.Tasty.QuickCheck qualified as QC
 
 import EVM.ABI
 import EVM.Expr qualified as Expr
+import EVM.SMT.AbstractBase (saturate)
+import EVM.SMT.AbstractLemmas (LemmaInst(SignedProductRange, SignedMulOrder), collectLemmas)
 import EVM.Solidity
 import EVM.Solvers
 import EVM.SymExec
@@ -26,16 +27,6 @@ import EVM.Types hiding (Env)
 import EVM.Effects
 
 import EVM.Test.Helpers
-
-integerRoot :: Expr EWord -> Expr EWord -> Expr EWord
-integerRoot = rootAfter 7
-
-rootAfter :: Int -> Expr EWord -> Expr EWord -> Expr EWord
-rootAfter n p seed =
-  let step r = SHR (Lit 1) (Add r (Div p r))
-      rn = iterate step seed !! n
-      q = Div p rn
-  in ITE (EVM.Types.LT rn q) rn q
 
 tests :: [TestTree]
 tests =
@@ -263,7 +254,93 @@ tests =
     -- identities, quotient*divisor<=dividend, no-overflow-guarded monotonicity)
     -- during the proof phase. An abstract counterexample is checked again with
     -- exact multiplication before it is returned.
-    [ testAbstractArith "mul-monotone" $ do
+    [ testCase "signed-product-mixed-widths" $ do
+        let x = SEx (Lit 2) (Var "x")
+            y = SEx (Lit 27) (Var "y")
+            p = Mul x y
+        bound <- abstractPhase [PEq (SLT (Lit (2^(246::Int))) p) (Lit 1)]
+        assertEqual "the largest product is attained at both minima" (Qed, PhaseAbstract) bound
+        sign <- abstractPhase [ PEq (SLT x (Lit 0)) (Lit 1), PEq (SLT (Lit 0) y) (Lit 1)
+                              , PEq (SLT p (Lit 0)) (Lit 0) ]
+        assertEqual "opposite signs" (Qed, PhaseAbstract) sign
+    , testCase "signed-product-overflow" $ do
+        let x = Var "x"
+            y = Var "y"
+            p = Mul (SEx (Lit 12) x) (SAR (Lit 103) y)
+            signBit = Lit (2^(255::Int))
+        (r, _) <- abstractPhase [PEq x (Lit (2^(103::Int))), PEq y signBit, PEq p signBit]
+        assertBool "the product of two negatives can wrap to the signed minimum" (isCex r)
+    , testCase "signed-product-order" $ do
+        let a = SEx (Lit 4) (Var "a")
+            z = SAR (Lit 91) (Var "z")
+            holds e = PEq e (Lit 1)
+        forM_ [SEx (Lit 7) (Var "b"), Lit (-17), Lit 37] $ \b -> do
+          let less = holds (SLT (Mul z a) (Mul b z))
+          reversed <- abstractPhase [holds (SLT a b), holds (SLT z (Lit 0)), less]
+          assertEqual "negative multiplier reverses order" (Qed, PhaseAbstract) reversed
+          preserved <- abstractPhase [holds (SGT a b), holds (SGT z (Lit 0)), less]
+          assertEqual "positive multiplier preserves order" (Qed, PhaseAbstract) preserved
+        let c = Lit (2^(254::Int))
+        (wrapped, _) <- abstractPhase [PEq a (Lit 1), PEq z (Lit 2), holds (SLT a c),
+                                        holds (SGT (Mul a z) (Mul c z))]
+        assertBool "the comparison product may wrap independently" (isCex wrapped)
+    , testCase "mul-negation" $ do
+        let x = Var "x"
+            y = Var "y"
+            neg = Sub (Lit 0)
+            p = Mul x y
+        forM_ [(Mul (neg y) x, neg p), (Mul (neg x) (neg y), p)] $ \(lhs, rhs) -> do
+          res <- abstractPhase [PNeg (PEq lhs rhs)]
+          assertEqual "negation distributes modulo 2^256" (Qed, PhaseAbstract) res
+        let narrowed = Mul (SEx (Lit 0) (neg x)) y
+        (wrapped, _) <- abstractPhase [PEq x (Lit (-128)), PEq y (Lit 3), PNeg (PEq narrowed (neg p))]
+        assertBool "negating int8 min and narrowing changes the result" (isCex wrapped)
+    , testCase "sdiv-remainder" $ do
+        let a = Var "a"
+            b = Var "b"
+            q = SDiv a b
+            r = Sub a (Mul b q)
+            negative x = SLT x (Lit 0)
+            magnitude x = ITE (negative x) (Sub (Lit 0) x) x
+            sign = POr (PEq r (Lit 0)) (PEq (negative r) (negative a))
+            nonzero = PNeg (PEq b (Lit 0))
+        signed <- abstractPhase [nonzero, PNeg sign]
+        assertEqual "a nonzero remainder has the dividend's sign" (Qed, PhaseAbstract) signed
+        bound <- abstractPhase [nonzero, PEq a (SEx (Lit 2) a), PEq b (SEx (Lit 1) b),
+                                PNeg (PLT (magnitude r) (magnitude b))]
+        assertEqual "remainder magnitude is below the divisor magnitude" (Qed, PhaseAbstract) bound
+        let minSigned = 2 ^ (255 :: Int)
+        forM_ [(7, 0, 7), (minSigned, -1, 0), (-17, 5, -2), (-17, minSigned, -17)] $ \(x, y, v) -> do
+          (exact, _) <- abstractPhase [PEq a (Lit x), PEq b (Lit y), PEq r (Lit v)]
+          assertBool "the concrete remainder must stay possible" (isCex exact)
+        (narrowed, _) <- abstractPhase [PEq a (Lit 258), PEq b (Lit 2),
+                                       PEq (Mul (SEx (Lit 0) q) b) (Lit (-254))]
+        assertBool "the bound needs the original quotient" (isCex narrowed)
+    , QC.testProperty "signed-product-concrete-range" $
+        let wordUpTo n = fromInteger <$> QC.chooseInteger (0, n) :: QC.Gen W256
+            anyWord = wordUpTo (toInteger (maxBound :: W256))
+            operand x = do
+              v <- anyWord
+              byte <- wordUpTo 33
+              n <- wordUpTo 260
+              m <- Expr.shr n <$> anyWord
+              QC.elements [ (SEx (Lit byte) x, Expr.sex byte v), (SAR (Lit n) x, Expr.sar n v)
+                          , (SHR (Lit n) x, Expr.shr n v), (And (Lit m) x, Expr.and m v)
+                          , (And x (Lit m), Expr.and v m) ]
+            signed v = if Expr.slt v (0 :: W256) == 1 then toInteger v - 2^(256::Int) else toInteger v
+        in QC.forAll (operand (Var "x")) $ \(a,x) ->
+           QC.forAll (operand (Var "y")) $ \(b,y) ->
+           QC.forAll (fromInteger <$> QC.chooseInteger (-1000000,1000000)) $ \c ->
+             let facts = collectLemmas (saturate [PEq (Mul a b) (Lit 0), PEq (SLT a (Lit c)) (Lit 1)])
+                 p = signed x * signed y
+                 ranges = [(l,h) | SignedProductRange _ _ l h <- facts]
+                 orders = [() | SignedMulOrder{} <- facts]
+                 q = signed (c * y)
+             in not (null ranges || null orders) QC.==>
+                all (\(l,h) -> signed l <= p && p <= signed h) ranges &&
+                q == signed c * signed y &&
+                signum (p - q) == signum (signed x - signed c) * signum (signed y)
+    , testAbstractArith "mul-monotone" $ do
         -- a1 <= a2 => a1*c <= a2*c, under no-overflow (mul-monotonicity lemma)
         Just c <- solcRuntime "C" [i|
           contract C {
@@ -277,247 +354,6 @@ tests =
           } |]
         (_, res) <- withBitwuzlaSolver $ \s -> checkAssert s defaultPanicCodes c Nothing [] defaultVeriOpts
         assertEqualM "Must be QED" [] res
-    , testCase "signed-product-comparison" $ do
-        let x = SEx (Lit 15) (Var "x")
-            y = SEx (Lit 15) (Var "y")
-            p = Mul x y
-            q = Mul (Lit 7) y
-            lt a b = PEq (SLT a b) (Lit 1)
-            violation = POr (PAnd (lt y (Lit 0)) (lt p q))
-                            (PAnd (PNeg (lt y (Lit 0))) (lt q p))
-        res <- abstractPhase [lt x (Lit 7), violation]
-        assertEqual "a negative multiplier reverses the order" (Qed, PhaseAbstract) res
-    , testCase "signed-scaled-mul" $ do
-        let x = SEx (Lit 15) (Var "x")
-            y = SEx (Lit 15) (Var "y")
-            scale = Lit (2 ^ (64 :: Int))
-            grows = PEq (SLT x (Lit 0)) (SLT y scale)
-            violation p = POr (PAnd grows (PEq (SLT p x) (Lit 1)))
-                              (PAnd (PNeg grows) (PEq (SLT x p) (Lit 1)))
-        forM_ [Mul x y, Mul y x] $ \prod -> do
-          res <- abstractPhase [violation (SAR (Lit 64) prod)]
-          assertEqual "compare the shifted product with either factor" (Qed, PhaseAbstract) res
-    , testCase "signed-scaled-mul-magnitude" $ do
-        let x = SEx (Lit 15) (Var "x")
-            y = SEx (Lit 15) (Var "y")
-            p = SAR (Lit 64) (Mul x y)
-        res <- abstractPhase [PLEq (Lit (2 ^ (60 :: Int))) x, PLEq (Lit (2 ^ (60 :: Int))) y,
-                              PEq (SLT x (Lit 0)) (Lit 0), PEq (SLT y (Lit 0)) (Lit 0),
-                              PLT p (Lit (2 ^ (56 :: Int)))]
-        assertEqual "the leading bits bound the shifted magnitude" (Qed, PhaseAbstract) res
-    , testCase "unscaled-word-product-of-sum" $ do
-        let x = Var "x"
-            y = Var "y"
-            z = Var "z"
-            expected = Add (Mul y x) (Mul x z)
-        res <- abstractPhase [PNeg (PEq (Mul (Add y z) x) expected)]
-        assertEqual "distributes modulo the word width" (Qed, PhaseAbstract) res
-    , testCase "scaled-distributivity" $ do
-        let small = SEx (Lit 0)
-            x = small (Var "x")
-            y = small (Var "y")
-            z = small (Var "z")
-            v = small (Add y z)
-            prod a b = SAR (Lit 4) (Mul a b)
-            diff a = Sub (prod a v) (Add (prod a y) (prod a z))
-        res <- abstractPhase [PEq v (Add y z), PGT (diff x) (Lit 1)]
-        assertEqual "separate shifts lose at most one carry" (Qed, PhaseAbstract) res
-        (cast, _) <- abstractPhase [PEq x (Lit 2), PEq y (Lit 120), PEq z (Lit 120), PGT (diff x) (Lit 1)]
-        assertBool "a truncated sum changes the product" (isCex cast)
-        let wide = Var "wide"
-        (wrap, _) <- abstractPhase [PEq wide (Lit (2 ^ (254 :: Int))), PEq y (Lit 1), PEq z (Lit 1),
-                                    PGT (diff wide) (Lit 1)]
-        assertBool "a 256-bit factor can overflow before the shift" (isCex wrap)
-    , testCase "scaled-associativity" $ do
-        let small = SEx (Lit 0)
-            x = small (Var "x")
-            y = small (Var "y")
-            z = small (Var "z")
-            prod a b = SAR (Lit 4) (Mul a b)
-            xy = prod x y
-            yz = prod y z
-            lhs = prod (small xy) z
-            rhs = prod x (small yz)
-            diff = Sub lhs rhs
-        res <- abstractPhase [PEq (small xy) xy, PEq (small yz) yz, PLT x (Lit 8), PLT z (Lit 8),
-                              PGT diff (Lit 1), PNeg (PEq diff (Lit maxBound))]
-        assertEqual "the error is at most one for small outer factors" (Qed, PhaseAbstract) res
-        forM_ [(1, 37, 7), (16, 64, 64)] $ \(a, b, c) -> do
-          (r, _) <- abstractPhase [PEq x (Lit a), PEq y (Lit b), PEq z (Lit c), PNeg (PEq lhs rhs)]
-          assertBool "rounding or narrowing can change the result" (isCex r)
-    , testCase "different-intermediate-scales" $ do
-        let small = SEx (Lit 0)
-            x = small (Var "x")
-            y = small (Var "y")
-            z = small (Var "z")
-            prod n a b = SAR (Lit n) (Mul a b)
-            xy = prod 3 x y
-            yz = prod 5 y z
-            diff n = Sub (prod 5 (small xy) z) (prod n x (small yz))
-            bad n = [PGT (diff n) (Lit 1), PNeg (PEq (diff n) (Lit maxBound))]
-        res <- abstractPhase ([PEq (small xy) xy, PEq (small yz) yz, PLT x (Lit 8), PLT z (Lit 8)] <> bad 3)
-        assertEqual "only the total scale must match" (Qed, PhaseAbstract) res
-        (wrong, _) <- abstractPhase ([PEq x (Lit 6), PEq y (Lit 40), PEq z (Lit 6)] <> bad 2)
-        assertBool "mismatched scales can exceed the rounding bound" (isCex wrong)
-    , testCase "signed-scaled-mul-limits" $ do
-        let x = SEx (Lit 15) (Var "x")
-            smaller n index a b = do
-              let y = SEx (Lit index) (Var "y")
-                  p = SAR (Lit n) (Mul x y)
-              (res, _) <- abstractPhase [PEq (Var "x") (Lit a), PEq (Var "y") (Lit b), PEq (SLT p x) (Lit 1)]
-              assertBool "the shifted product can be smaller" (isCex res)
-        -- (-2^127) * (-2^128) wraps to the most negative signed word.
-        smaller 64 16 (2 ^ (127 :: Int)) (negate (2 ^ (128 :: Int)))
-        -- 2^255 is negative if interpreted as an int256.
-        smaller 255 15 2 3
-    , testCase "signed-product-sign-and-negation" $ do
-        let x = SEx (Lit 15) (Var "x")
-            y = SEx (Lit 15) (Var "y")
-            neg = Sub (Lit 0)
-            p = Mul x y
-        res <- abstractPhase [PEq (SLT x (Lit 0)) (Lit 1), PEq (SLT (Lit 0) y) (Lit 1),
-                              PEq (SLT p (Lit 0)) (Lit 0)]
-        assertEqual "opposite signs give a negative product" (Qed, PhaseAbstract) res
-        forM_ [(Mul y (neg x), neg p), (Mul (neg x) (neg y), p)] $ \(lhs, rhs) -> do
-          r <- abstractPhase [PNeg (PEq lhs rhs)]
-          assertEqual "negating either or both factors" (Qed, PhaseAbstract) r
-        (cast, _) <- abstractPhase [PEq x (Lit (-128)), PEq y (Lit 2),
-          PNeg (PEq (Mul (SEx (Lit 0) (neg x)) y) (neg p))]
-        assertBool "negating int8 min and narrowing it changes the product" (isCex cast)
-    , testCase "geometric-mean-bounds" $ do
-        let x = SEx (Lit 15) (Var "x")
-            y = SEx (Lit 15) (Var "y")
-            p = Mul x y
-            seed = Lit (2 ^ (126 :: Int))
-            root = integerRoot p
-            bounds = [PLEq (Lit (2 ^ (252 :: Int))) p, PLT p (Lit (2 ^ (254 :: Int))),
-                      PLEq x y, PLT y (Lit (2 ^ (127 :: Int)))]
-        forM_ [PLT (root seed) x, PGT (root seed) y] $ \violation -> do
-          res <- abstractPhase (bounds <> [violation])
-          assertEqual "the geometric mean lies between the factors" (Qed, PhaseAbstract) res
-        (bad, _) <- abstractPhase [PEq x (Lit 1), PEq y (Lit 1), PEq (root (Lit 256)) (Lit 0)]
-        assertBool "a bad seed can undershoot" (isCex bad)
-        (neg, _) <- abstractPhase [PEq x (Lit (-1)), PEq y (Lit 1), PGT (root (Lit (2 ^ (127 :: Int)))) (Lit 1)]
-        assertBool "opposite signs produce an unsigned radicand outside the bound" (isCex neg)
-    , QC.testProperty "geometric-mean-rounding" $
-        let factor = QC.chooseInteger (1, 2 ^ (127 :: Int))
-        in QC.forAll factor $ \a ->
-           QC.forAll (QC.oneof [pure a, factor, pure 1, pure (2 ^ (127 :: Int))]) $ \b ->
-             let p = fromInteger (a * b) :: W256
-                 seed = 1 `shiftL` ((255 - countLeadingZeros p) `div` 2)
-                 step r = (r + p `div` r) `shiftR` 1
-                 r7 = iterate step seed !! 7
-                 between v = min a b <= toInteger v && toInteger v <= max a b
-             in between r7 && between (p `div` r7)
-    , testCase "integer-root-iteration-count" $ do
-        let p = Var "n"
-            root k = rootAfter k p (Lit 512)
-            bad k = PGT (Sub p (Mul (root k) (root k))) (Add (root k) (root k))
-        res <- abstractPhase [PLEq (Lit 262144) p, PLT p (Lit 1048576), bad 3]
-        assertEqual "three updates suffice for a 20-bit input" (Qed, PhaseAbstract) res
-        (short, _) <- abstractPhase [PEq p (Lit 1000000), bad 2]
-        assertBool "two updates can still be inaccurate" (isCex short)
-    , testCase "integer-root-square" $ do
-        let x = Var "x"
-            p = SHL (Lit 64) x
-            root = integerRoot p (Lit (2 ^ (64 :: Int)))
-            sq = Mul root root
-            bad = POr (PGT sq p) (PGT (Sub p sq) (Add root root))
-            scaled = SHL (Lit 63) root
-            mismatch = PNeg (PEq (Mul scaled scaled) (SHL (Lit 126) sq))
-        result <- abstractPhase [PLEq (Lit (2 ^ (64 :: Int))) x, PLT x (Lit (2 ^ (66 :: Int))), POr bad mismatch]
-        assertEqual "floor and shifted square" (Qed, PhaseAbstract) result
-        (wrong, _) <- abstractPhase [PEq x (Lit 1), PLT root (Lit (2 ^ (32 :: Int)))]
-        assertBool "a wrong seed need not give the integer root" (isCex wrong)
-    , testCase "integer-root-product" $ do
-        let signed = SEx (Lit 15)
-            x = signed (Var "x")
-            y = signed (Var "y")
-            unit = Lit (2 ^ (64 :: Int))
-            root a = integerRoot (SHL (Lit 64) a) unit
-            scaled a b = SAR (Lit 64) (Mul a b)
-            z = scaled x y
-            input a = [PLEq unit a, PLT a (Lit (2 ^ (66 :: Int)))]
-            err = Lit (2 ^ (34 :: Int))
-            bad = PGT (scaled (signed (root x)) (signed (root y))) (Add (root z) err)
-        result <- abstractPhase (bad : concatMap input [x, y, z])
-        assertEqual "rounded product and root of product" (Qed, PhaseAbstract) result
-    , QC.testProperty "integer-root-rounding" $
-        QC.forAll (QC.chooseInt (0, 64)) $ \n ->
-        QC.forAll (QC.chooseInt (1, 128)) $ \bits ->
-        QC.forAll (QC.chooseInteger (1, 2 ^ bits - 1)) $ \x ->
-        QC.forAll (QC.chooseInteger (1, min (2 ^ (128 :: Int) - 1) ((2 ^ (128 + n) - 1) `div` x))) $ \y ->
-          let root 0 = 0
-              root a =
-                let p = a `shiftL` n
-                    seed = 1 `shiftL` ((255 - countLeadingZeros (fromInteger p :: W256)) `div` 2)
-                    step r = (r + p `div` r) `shiftR` 1
-                    r7 = iterate step seed !! 7
-                in min r7 (p `div` r7)
-              z = (x * y) `shiftR` n
-              floorRoot a = let r = root a; p = a `shiftL` n
-                            in r * r <= p && p < (r + 1) * (r + 1)
-              delta = abs (((root x * root y) `shiftR` n) - root z)
-          in all floorRoot [x, y, z] && delta <= 2 ^ (97 - n) + 2 ^ (32 :: Int) + 2
-    , testCase "signed-division-remainder" $ do
-        let x = Var "x"
-            y = Var "y"
-            magnitude = ITE (SLT y (Lit 0)) (Sub (Lit 0) y) y
-            q = SDiv x y
-            violation v = let p = Mul v y
-                          in PNeg (PLT (ITE (SLT x (Lit 0)) (Sub p x) (Sub x p)) magnitude)
-        res <- abstractPhase [PNeg (PEq y (Lit 0)), violation q]
-        assertEqual "remainder smaller than divisor" (Qed, PhaseAbstract) res
-        (cast, _) <- abstractPhase [PEq x (Lit 256), PEq y (Lit 2), violation (SEx (Lit 0) q)]
-        assertBool "a truncated quotient loses the bound" (isCex cast)
-    , testCase "signed-double-inverse" $ do
-        let d = Var "d"
-            inv = SDiv (Lit 256)
-            differs v = PNeg (PEq (inv v) d)
-        res <- abstractPhase [PGT d (Lit 0), PLT d (Lit 16), PNeg (PEq (inv d) (Lit 0)), differs (inv d)]
-        assertEqual "small divisors round-trip exactly" (Qed, PhaseAbstract) res
-        forM_ [(20, inv d), (2, SEx (Lit 0) (inv d)), (257, inv d)] $ \(a, v) -> do
-          (r, _) <- abstractPhase [PEq d (Lit a), differs v]
-          assertBool "rounding, narrowing and a zero quotient can break equality" (isCex r)
-    , testCase "signed-reciprocal-order" $ do
-        let x = SEx (Lit 15) (Var "x")
-            y = SEx (Lit 15) (Var "y")
-            ratio a b = SDiv (SHL (Lit 8) a) b
-            q = ratio y x
-            r = ratio x y
-            inv = SDiv (Lit 65536)
-            lt a b = PEq (SLT a b) (Lit 1)
-        forM_ [(lt (Lit 0) q, POr (lt (inv q) r) (lt r (inv (Add q (Lit 1))))),
-               (lt q (Lit 0), POr (lt r (inv q)) (lt (inv (Add q (Lit (-1)))) r))] $ \(sign, violation) -> do
-          res <- abstractPhase [PEq q (SEx (Lit 15) q), sign, violation]
-          assertEqual "adjacent reciprocals bound the reverse ratio for an int128 quotient" (Qed, PhaseAbstract) res
-        (crossing, _) <- abstractPhase [PEq x (Lit 1), PEq y (Lit 1), lt (inv (Add q (Lit (-257)))) r]
-        assertBool "the order can reverse across zero" (isCex crossing)
-    , testCase "product-of-signed-quotients" $ do
-        let small = SEx (Lit 0)
-            x = small (Var "x")
-            y = small (Var "y")
-            inv = SDiv (Lit 256)
-            prod u v = SAR (Lit 4) (Mul u v)
-            a = small (inv x)
-            b = small (inv y)
-            p = small (prod x y)
-            neg = Sub (Lit 0)
-            mag u = ITE (SLT u (Lit 0)) (neg u) u
-            loss = SHR (Lit 4) (Add (Lit 1) (Add (mag a) (mag b)))
-            violation w d =
-              let q = SDiv (Lit w) p
-                  r = prod a b
-                  h = Div (Lit w) (Mul d (Sub d (Lit 1)))
-                  lt u v = PEq (SLT u v) (Lit 1)
-              in POr (lt loss (Sub r q)) (lt (Add (Lit 2) (Add h loss)) (Sub q r))
-        forM_ [p, neg p, mag p] $ \d -> do
-          res <- abstractPhase [PEq a (inv x), PEq b (inv y), PEq p (prod x y),
-                                PLEq (Lit 2) d, PLEq d (Lit 128), violation 256 d]
-          assertEqual "both signs admit bounded rounding" (Qed, PhaseAbstract) res
-        forM_ [(-1,17,256), (17,121,256), (-2,3,256), (-2,9,768)] $ \(u,v,w) -> do
-          (r, _) <- abstractPhase [PEq x (Lit u), PEq y (Lit v), violation w (neg p)]
-          assertBool "truncation, a unit denominator or mismatched scales can break the bound" (isCex r)
     -- the refinement proves the identities too, so only the phase shows the
     -- lemma at work
     , testCase "mul-by-zero" $ do

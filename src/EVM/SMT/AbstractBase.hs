@@ -29,7 +29,6 @@ module EVM.SMT.AbstractBase
   , asMul
   , asConstMul
   , isAbstractMul
-  , signed128
   , mulSMT
   , mulModSMT
   , concreteMulModSMT
@@ -48,7 +47,6 @@ module EVM.SMT.AbstractBase
   ) where
 
 import Data.Containers.ListUtils (nubOrd)
-import Data.Either (partitionEithers)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Monoid (Sum(..))
@@ -128,10 +126,6 @@ collectDivMods = \case
 
 collectMuls :: Expr a -> [(Expr EWord, Expr EWord)]
 collectMuls = maybe [] pure . asMul
-
-signed128 :: Expr EWord -> Bool
-signed128 (T.SEx (Lit i) _) = i < 16
-signed128 _ = False
 
 collectMulMods :: Expr a -> [(Expr EWord, Expr EWord, Expr EWord)]
 collectMulMods = \case
@@ -228,16 +222,10 @@ signedFromUnsignedMod aenc benc uremResult =
 data AbstractCtx = AbstractCtx
   { acUDivs     :: [(Expr EWord, Expr EWord)]
     -- ^ Unsigned divisions, including the synthetic ones added by 'saturate'.
-  , acSDivs     :: [(Expr EWord, Expr EWord)]
-    -- ^ Signed divisions occurring in the query.
-  , acDivMinima :: [(Expr EWord, Expr EWord, Expr EWord)]
-    -- ^ Unsigned min(r, p/r), its dividend p and divisor r.
-  , acSignedBounds :: [(Expr EWord, W256)]
-    -- ^ Comparisons of signed operands with constants.
   , acMuls      :: [(Expr EWord, Expr EWord)]
     -- ^ Symbolic*symbolic products, including the div-mul link products.
-  , acScaledMuls :: [(W256, Expr EWord, Expr EWord)]
-    -- ^ Arithmetic right shifts of products of two sign-extended operands.
+  , acSignedComparisons :: [(Expr EWord, Expr EWord)]
+    -- ^ Operands compared with signed EVM instructions.
   , acConstMuls :: [(W256, Expr EWord)]
     -- ^ Products @c*x@ by a non-trivial literal constant.
   , acUMods     :: [(Expr EWord, Expr EWord)]
@@ -265,7 +253,7 @@ saturate props =
   let divMods = collectFrom collectDivMods props
       udivs = [ (a, b) | (IsUDiv, a, b) <- divMods ]
       umods = [ (a, b) | (IsUMod, a, b) <- divMods ]
-      (muls, scaledMuls) = partitionEithers (collectFrom products props)
+      muls  = collectFrom collectMuls props
       mulMods = collectFrom collectMulMods props
       constMuls = collectFrom collectConstMuls props
       divisors  = nubOrd [ b | (_, b) <- udivs ]
@@ -285,23 +273,14 @@ saturate props =
       allMuls   = nubOrd (muls <> linkMuls)
   in AbstractCtx
     { acUDivs = udivsAll, acMuls = allMuls, acConstMuls = constMuls
-    , acSDivs = [ (a, b) | (IsSDiv, a, b) <- divMods ]
-    , acDivMinima = collectFrom minima props
-    , acSignedBounds = collectFrom bounds props
-    , acUMods = umods, acMulMods = mulMods, acScaledMuls = scaledMuls
+    , acUMods = umods, acMulMods = mulMods
+    , acSignedComparisons = collectFrom comparisons props
     }
   where
-    minima :: Expr a -> [(Expr EWord, Expr EWord, Expr EWord)]
-    minima e@(T.ITE (T.LT x y) a b@(T.Div p r)) | x == a, y == b, a == r = [(e, p, r)]
-    minima _ = []
-    bounds :: Expr a -> [(Expr EWord, W256)]
-    bounds (T.SLT x (Lit c)) | signed128 x = [(x, c)]
-    bounds (T.SLT (Lit c) x) | signed128 x = [(x, c)]
-    bounds _ = []
-    products :: Expr a -> [Either (Expr EWord, Expr EWord) (W256, Expr EWord, Expr EWord)]
-    products (T.SAR (Lit n) (T.Mul x y))
-      | signed128 x, signed128 y, n < 255 = [Right (n, x, y)]
-    products e = map Left (collectMuls e)
+    comparisons :: Expr a -> [(Expr EWord, Expr EWord)]
+    comparisons (T.SLT a b) = [(a, b)]
+    comparisons (T.SGT a b) = [(a, b)]
+    comparisons _ = []
 
 -- | Names for the arithmetic terms of the props, smallest first, each defined
 -- over the names of the terms inside it. The lemmas mention an operand many
@@ -326,19 +305,19 @@ shareTerms props = (mapExpr (named table), reverse defs)
     arithTerm e = case e of
       T.Mul{}  -> [e]
       T.MulMod{} -> [e]
-      -- Conditional operands can be shared at every level of a normalization.
-      T.ITE{} -> [e]
-      -- The division lemmas repeat the divisor, which can itself be
-      -- a large conditional or the previous step of an iteration.
-      T.Div _ (Lit _) -> [e]
-      T.Div _ (T.Var _) -> [e]
-      T.Div _ d -> [e, d]
+      T.Div{}  -> [e]
       T.SDiv{} -> [e]
       T.Mod{}  -> [e]
       T.SMod{} -> [e]
       _        -> []
 
     named :: Map.Map (Expr EWord) TS.Text -> Expr a -> Expr a
-    named tbl e = case T.exprType e of
-      T.WordRep -> maybe e T.Var (Map.lookup e tbl)
-      _ -> e
+    named tbl e = case e of
+      T.Mul{}  -> look e
+      T.MulMod{} -> look e
+      T.Div{}  -> look e
+      T.SDiv{} -> look e
+      T.Mod{}  -> look e
+      T.SMod{} -> look e
+      _        -> e
+      where look t = maybe t T.Var (Map.lookup t tbl)
