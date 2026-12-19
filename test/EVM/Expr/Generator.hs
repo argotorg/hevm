@@ -799,6 +799,53 @@ genBaseArithCase = oneof
   , remCancelCase
   , withBindings "signed division and modulo"
       (Expr.add (SDiv arithA arithB) (SMod arithA arithB)) signedEdges
+  , do
+      divide <- elements [Div, SDiv]
+      withBindings "shared dividend" (Add (divide arithA arithB) (divide arithA arithC)) signedEdges
+  , do
+      divide <- elements [Div, SDiv]
+      k <- genSmallFactor
+      l <- genSmallFactor
+      let x = And (Lit 65535) arithA
+          y = And (Lit 255) arithB
+      withBindings "ratio comparison"
+        (Add (divide (Mul (Lit k) x) y) (Add (divide (Mul y (Lit l)) x) (divide (Lit (k*l)) arithC))) signedEdges
+  , do
+      byte <- chooseInteger (0, 30)
+      let cast = SEx (Lit (fromInteger byte))
+          x = cast arithA
+          y = cast arithB
+          z = SEx (Lit (fromInteger (30 - byte))) arithC
+      withBindings "signed multiplication order" (Add (SLT x y) (SLT (Mul x z) (Mul y z))) signedEdges
+  , do
+      cast <- optionalCast
+      let q = cast (SDiv arithA arithB)
+      withBindings "signed remainder bound" (Sub arithA (Mul q arithB)) signedEdges
+  , do
+      cast <- optionalCast
+      let neg = cast . Sub (Lit 0)
+      b <- elements [arithB, neg arithB]
+      withBindings "multiplication by a negation" (Add (Mul arithA arithB) (Mul (neg arithA) b)) signedEdges
+  , do
+      op <- elements [Add, Sub]
+      cast <- optionalCast
+      let p = Mul arithA
+      withBindings "multiplication linearity"
+        (Add (p (cast (op arithB arithC))) (op (p arithB) (p arithC))) signedEdges
+  , do
+      k <- genSmallFactor
+      d <- genSmallFactor
+      let x = SEx (Lit 3) arithA
+          q = SEx (Lit 7) (SDiv x (Lit d))
+      e <- elements [ Sub (SDiv (Mul (Lit k) x) (Lit d)) (Mul (Lit k) q)
+                    , Sub (SDiv (Lit k) q) (SDiv (Lit (k*d)) x) ]
+      withBindings "roundoff bound" e signedEdges
+  , do
+      n <- Lit . fromInteger <$> chooseInteger (1, 255)
+      d <- Lit <$> genSmallFactor
+      q <- elements [Div arithB d, SAR n arithB, SHR n arithB]
+      cast <- optionalCast
+      withBindings "product of a quotient" (Sub (Mul arithA arithB) (Mul arithA (cast q))) signedEdges
   , withBindings "unsigned modulo" (Mod (Expr.mul arithA arithB) arithC) []
   , withBindings "mulmod" (MulMod arithA arithB arithC) [zeroModulus]
   , withBindings "mulmod max modulus" (MulMod arithA arithB (Lit maxBound)) []
@@ -826,6 +873,10 @@ genBaseArithCase = oneof
   , divisorCongruenceCase "signed modulo divisor congruence" SMod
   ]
   where
+    optionalCast = do
+      byte <- chooseInteger (0, 31)
+      elements [id, SEx (Lit (fromInteger byte))]
+
     withBindings shape e adjust = do
       bs <- genArithBindings
       bs' <- foldr (=<<) (pure bs) adjust
