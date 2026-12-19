@@ -218,10 +218,14 @@ divModEncoding enc props = do
 -- All operands here are unsigned magnitudes, including for SDIV.
 quotientLinks :: [(Int, DivModOp)] -> [SMTEntry]
 quotientLinks ops =
-  [ pair i j | (i, k, a) <- divisions, (j, l, a') <- divisions, i < j, k == l, a == a' ]
+  [ pair i j (counts Map.! (k, a) <= 4)
+  | (i, k, a) <- divisions, (j, l, a') <- divisions, i < j, k == l, a == a' ]
   where
     divisions = [(i, k, a) | (i, (k, a, _)) <- ops, isDiv k]
-    pair i j =
+    -- The gap bounds introduce two variable shifts per pair. Keep the
+    -- order relation alone for large groups sharing a dividend.
+    counts = Map.fromListWith (+) [((k,a), 1 :: Int) | (_, k, a) <- divisions]
+    pair i j detailed =
       let b = absoluteBName i
           c = absoluteBName j
           q = resultName IsUDiv i
@@ -233,9 +237,10 @@ quotientLinks ops =
           gap d e u v =
             "(=> (and (bvule" `sp` u `sp` e <> ") (bvugt" `sp` v `sp` d <> "))"
             `sp` "(bvule (bvsub" `sp` v `sp` d <> ") (bvlshr (bvsub" `sp` d <> " (_ bv1 256))" `sp` msb e <> ")))"
-      in SMTCommand $ "(assert (=>" `sp` nonzero `sp` "(and"
-             `sp` "(= (bvuge" `sp` q `sp` c <> ") (bvuge" `sp` r `sp` b <> "))"
-             `sp` lower b q `sp` lower c r `sp` gap b c q r `sp` gap c b r q <> ")))"
+          order = "(= (bvuge" `sp` q `sp` c <> ") (bvuge" `sp` r `sp` b <> "))"
+          body | detailed = "(and" `sp` order `sp` lower b q `sp` lower c r `sp` gap b c q r `sp` gap c b r q <> ")"
+               | otherwise = order
+      in SMTCommand $ "(assert (=>" `sp` nonzero `sp` body <> "))"
 
 -- Compare a/b with c/d by comparing a*d with c*b. If the query already
 -- computes floor(c*b/a), comparing d to that quotient decides the order

@@ -134,6 +134,13 @@ tests =
           q = abstractQuery [PEq (Div (Var "n") d) (Lit 7)]
       assertBool "the lemmas reuse the named divisor"
         ("(abst_evm_bvudiv n arith_term_0)" `List.isInfixOf` q)
+  , testCase "abstract-quotient-pair-cost" $ do
+      let query ds = abstractQuery [PEq (Div (Var "n") (Var d)) (Lit 3) | d <- ds]
+          many = query ["a", "b", "c", "d", "e"]
+          gap = "(bvlshr (bvsub absolute_b"
+      assertBool "a pair retains the gap bounds" (gap `List.isInfixOf` query ["a", "b"])
+      assertBool "a large group keeps the comparisons without pairwise shifts"
+        ("(= (bvuge udiv_" `List.isInfixOf` many && not (gap `List.isInfixOf` many))
   , testCase "abstract-lemma-section-only-when-lemmas-fire" $ do
       let header = "multiplication abstraction lemmas"
           -- a lone constant product triggers no lemma: const-mul monotonicity
