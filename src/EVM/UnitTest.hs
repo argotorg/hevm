@@ -77,6 +77,7 @@ data UnitTestOptions = UnitTestOptions
   , dapp          :: DappInfo
   , testParams    :: TestVMParams
   , ffiAllowed    :: Bool
+  , allowInternalExpectRevert :: Bool
   , checkFailBit  :: Bool
   , loopHeuristic :: LoopHeuristic
   , printOut      :: Text -> IO ()
@@ -716,6 +717,7 @@ initialUnitTestVm (UnitTestOptions {..}) theContract = do
           & set #nonce (Just 1)
           & set #balance (Lit testParams.balanceCreate)
   pure $ vm & set (#env % #contracts % at (LitAddr ethrunAddress)) (Just creator)
+            & set (#config % #allowInternalExpectRevert) allowInternalExpectRevert
 
 -- | Build a SrcLookup callback that resolves (address, pc) to source location info
 makeSrcLookup :: DappInfo -> SourceCache -> SrcLookup

@@ -229,6 +229,7 @@ data TestOptions = TestOptions
   , match         ::Maybe Text
   , prefix        ::Text
   , ffi           ::Bool
+  , allowInternalExpectRevert :: Bool
   , invariantDepth ::Int
   }
 
@@ -240,6 +241,7 @@ testOptions = TestOptions
   <*> (optional $ strOption $ long "match" <> help "Test case filter - only run methods matching regex")
   <*> (strOption $ long "prefix"  <> showDefault <> value "prove" <> help "Prefix for test cases to prove")
   <*> (switch $ long "ffi" <> help "Allow the usage of the hevm.ffi() cheatcode (WARNING: this allows test authors to execute arbitrary code on your machine)")
+  <*> (switch $ long "allow-internal-expect-revert" <> help "Allow vm.expectRevert to match a revert at the same call depth (Foundry's allow_internal_expect_revert)")
   <*> (option auto $ long "invariant-depth" <> showDefault <> value 2 <> help "Check invariant_ tests in every state reached by at most this many calls to the target contracts")
 
 data EqOptions = EqOptions
@@ -957,6 +959,9 @@ withRpcSession cOpts url@(Just _) block act = do
 unitTestOptions :: App m => TestOptions -> CommonOptions -> SolverGroup -> Maybe Fetch.Session -> Maybe BuildOutput -> m (UnitTestOptions)
 unitTestOptions testOpts cOpts solvers sess buildOutput = do
   root <- liftIO $ getRoot cOpts
+  internalReverts <- if testOpts.projectType == Foundry && not testOpts.allowInternalExpectRevert
+    then liftIO $ foundryAllowsInternalExpectRevert root
+    else pure testOpts.allowInternalExpectRevert
 
   let srcInfo = maybe emptyDapp (dappInfo root) buildOutput
   let blockUrlInfo = case (testOpts.number, testOpts.rpc) of
@@ -985,6 +990,7 @@ unitTestOptions testOpts cOpts solvers sess buildOutput = do
     , testParams = params
     , dapp = srcInfo
     , ffiAllowed = testOpts.ffi
+    , allowInternalExpectRevert = internalReverts
     , checkFailBit = True
     , loopHeuristic = cOpts.loopDetectionHeuristic
     , printOut = Progress.printOut

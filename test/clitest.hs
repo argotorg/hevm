@@ -231,6 +231,12 @@ main = do
         stdout `shouldContain` "[validated]"
         stdout `shouldContain` "0x0000000000000000000000000000000000001234"
         exitCode `shouldBe` (ExitFailure 1)
+      it "honours Foundry's allow_internal_expect_revert setting" $ do
+        (exitCode, stdout, _) <- runForgeWithEnv [("FOUNDRY_ALLOW_INTERNAL_EXPECT_REVERT", "true")]
+          "test/contracts/fail/expectRevert.sol" ["--match", "prove_expectRevert_body_revert_matches"]
+        stdout `shouldContain` "[PASS]"
+        stdout `shouldContain` "prove_expectRevert_body_revert_matches"
+        exitCode `shouldBe` ExitSuccess
       it "keccak-wrong-preimage" $ do
         (exitCode, stdout, stderr) <- runForge "test/contracts/fail/keccak-wrong-preimage.sol" []
         stderr `shouldNotContain` "CallStack"
