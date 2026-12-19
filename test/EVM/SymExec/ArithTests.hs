@@ -44,6 +44,46 @@ tests =
           } |]
         (_, res) <- withShortBitwuzlaSolver $ \s -> checkAssert s defaultPanicCodes c Nothing [] defaultVeriOpts
         assertEqualM "Must be QED" [] res
+    , testCase "quotient and signed factor order" $ do
+        let x = SEx (Lit 7) (Var "x")
+            y = SEx (Lit 7) (Var "y")
+            d = Var "d"
+            p = Mul x y
+            q = Div p d
+            neg t = Sub (Lit 0) t
+            inputs = [PEq (SLT t (Lit 0)) (Lit 1) | t <- [x,y]]
+                  <> [PLT (Lit 0) d, PEq (SLT p (Lit 0)) (Lit 0)]
+        upper <- abstractPhase (PLEq (neg x) d : PLT (neg y) q : inputs)
+        lower <- abstractPhase (PLEq d (neg x) : PLT q (neg y) : inputs)
+        assertEqual "larger divisor" (Qed, PhaseAbstract) upper
+        assertEqual "smaller divisor" (Qed, PhaseAbstract) lower
+        (opposite, _) <- abstractPhase [PEq x (Lit (-2)), PEq y (Lit 3), PEq d (Lit 4), PLT (Lit 3) q]
+        assertBool "a negative product is a large unsigned dividend" (isCex opposite)
+        (zero, _) <- abstractPhase [PEq x (Lit 3), PEq y (Lit 4), PEq d (Lit 0), PEq q (Lit 0)]
+        assertBool "division by zero stays possible" (isCex zero)
+        let wide = SEx (Lit 19) (Var "wide")
+        (wrapped, _) <- abstractPhase [PEq wide (Lit (2^(128::Int))), PEq d (Lit 1),
+                                       PEq (Div (Mul wide wide) d) (Lit 0)]
+        assertBool "a wrapped product loses its factor bounds" (isCex wrapped)
+    , testCase "weighted divisor range" $ do
+        let x = And (Lit 65535) (Var "x")
+            y = And (Lit 65535) (Var "y")
+            p = Mul x y
+            d = Var "d"
+            msb w = Sub (Lit 255) (CLZ w)
+            t = SHR (Lit 1) (Add (Mul (Lit 3) d) (SHL (Lit 1) (Div p d)))
+            uses = PEq (Div p t) (Var "out")
+            inputs = [uses, PLT (Lit 0) p, PLEq x y, PEq (msb d) (SHR (Lit 1) (msb p))]
+        small <- abstractPhase (PLT t (Mul (Lit 2) x) : inputs)
+        large <- abstractPhase (PLT (Mul (Lit 4) y) t : inputs)
+        assertEqual "weighted lower bound" (Qed, PhaseAbstract) small
+        assertEqual "weighted upper bound" (Qed, PhaseAbstract) large
+        (outside, _) <- abstractPhase [uses, PEq x (Lit 6), PEq y (Lit 6), PEq d (Lit 1), PEq t (Lit 37)]
+        assertBool "a small divisor can exceed the upper bound" (isCex outside)
+        let sumWord = Add (SHL (Lit 255) d) (Div p d)
+        (wrap, _) <- abstractPhase [PEq x (Lit 6), PEq y (Lit 6), PEq d (Lit 4),
+                                    PEq (Div p sumWord) (Lit 4)]
+        assertBool "a weighted sum may wrap even for a divisor of the right size" (isCex wrap)
     , testCase "quotients with independent divisors" $ do
         let a = Var "a"
             b = Var "b"

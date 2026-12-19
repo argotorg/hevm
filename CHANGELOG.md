@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arithmetic abstraction bounds rounding differences between expressions
   with the same exact rational value using signed division, multiplication
   and arithmetic right shifts.
+- Arithmetic abstraction relates unsigned quotients to the factors of a
+  nonnegative product and bounds weighted sums of a divisor and its quotient.
+  The encoder shares composite divisors and limits pairwise shift bounds
+  when more than four divisions share a dividend.
 - A memory offset or size that depends on a subterm with at most
   `--max-mem-arg-split` values (default 8), such as the length of a short dynamic
   argument, forks the path on those values, each substituted into the state, so

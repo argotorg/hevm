@@ -803,6 +803,14 @@ genBaseArithCase = oneof
       divide <- elements [Div, SDiv]
       withBindings "shared dividend" (Add (divide arithA arithB) (divide arithA arithC)) signedEdges
   , do
+      a <- genSmallFactor
+      b <- genSmallFactor
+      k <- chooseInteger (1, 2 * toInteger (min a b))
+      let n = Mul (SEx (Lit 0) arithA) (SEx (Lit 0) arithB)
+          d = And (Lit 127) arithC
+          weighted = Add (Mul (Lit a) d) (Mul (Lit b) (Div n d))
+      withBindings "weighted divisor range" (Div n (Div weighted (Lit (fromInteger k)))) signedEdges
+  , do
       divide <- elements [Div, SDiv]
       k <- genSmallFactor
       l <- genSmallFactor
