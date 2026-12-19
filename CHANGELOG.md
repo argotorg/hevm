@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## Added
+- `hevm test` supports same-frame `vm.expectRevert` with Foundry's
+  `allow_internal_expect_revert = true` or `--allow-internal-expect-revert`.
 - Foundry tests can make an account's storage symbolic once per path with
   `setArbitraryStorage(address)` (alias `enableSymbolicStorage(address)`).
   Later writes are preserved. Use `store` with `randomUint()` for a single slot.
