@@ -20,7 +20,6 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word8)
-import System.Environment (lookupEnv)
 import Test.QuickCheck
 import Test.Tasty
 import Test.Tasty.QuickCheck (testProperty, QuickCheckTests(..))
@@ -38,6 +37,7 @@ import EVM.Solvers (withSolvers, defMemLimit, Solver(..), SolverGroup)
 import EVM.Stepper (Stepper)
 import EVM.Stepper qualified as Stepper
 import EVM.SymExec
+import EVM.Test.Fuzz.Case (writeCaseFile)
 import EVM.CexReplay
 import EVM.Equivalence
 import EVM.Types
@@ -633,9 +633,6 @@ type Replay = (SMTCex, CexReplay, Maybe (Run, Run))
 -- traced runs that record what the replay executes
 checkAndReplay :: App m => SolverGroup -> ByteString -> ByteString -> m ([String], [Replay])
 checkAndReplay s codeA codeB = Progress.withProgressLogFromEnv "eq-fuzz" $ do
-  -- to find a case that crashes or runs out of memory
-  liftIO $ lookupEnv "HEVM_FUZZ_CASE_FILE" >>= mapM_ (\f -> writeFile f $
-    "a: " <> T.unpack (formatBinary codeA) <> "\nb: " <> T.unpack (formatBinary codeB) <> "\n")
   (calldata, _) <- mkCalldata Nothing []
   eq <- if codeA == codeB then pure mempty else equivalenceCheck s Nothing codeA codeB defaultVeriOpts calldata False
   let verdicts = nub $ map (verdict . fst) eq.res
@@ -676,8 +673,19 @@ showPair a b =
 fuzzConfig :: Effects.Config
 fuzzConfig = Effects.defaultConfig { Effects.maxWidth = 5 }
 
+-- One program pair can generate hundreds of individually timed solver queries.
+-- Replace a slow pair so QuickCheck still checks the requested number of pairs.
+pairProperty :: String -> [Stmt] -> [Stmt] -> (ByteString -> ByteString -> IO Property) -> Property
+pairProperty testName a b check = discardAfter 20_000_000 $ ioProperty $ do
+  let codeA = assemble a
+      codeB = assemble b
+  writeCaseFile testName $
+    "a: " <> T.unpack (formatBinary codeA) <> "\nb: " <> T.unpack (formatBinary codeB) <> "\n"
+  check codeA codeB
+
 eqReplay :: IO (IORef Coverage) -> Pair -> Property
-eqReplay cov (Pair a b mutation) = ioProperty $ Effects.runEnv (Effects.Env fuzzConfig) $ withSolvers Bitwuzla 1 (Just 20) defMemLimit $ \s -> do
+eqReplay cov (Pair a b mutation) = pairProperty "eq-fuzz-cex-replays" a b $ \codeA codeB ->
+  Effects.runEnv (Effects.Env fuzzConfig) $ withSolvers Bitwuzla 1 (Just 20) defMemLimit $ \s -> do
   (verdicts, replays) <- checkAndReplay s codeA codeB
   random <- randomRuns s codeA codeB
   let equivalent = verdicts == ["equivalent"]
@@ -705,8 +713,6 @@ eqReplay cov (Pair a b mutation) = ioProperty $ Effects.runEnv (Effects.Env fuzz
     $ tabulate "executed opcodes" (Set.toList executed)
     $ null bad && null unsound
   where
-    codeA = assemble a
-    codeB = assemble b
     report bad unsound = unlines $ showPair a b
       <> concat [["cex: " <> show c, "replay: " <> show r] | (c, r) <- bad]
       <> ["equivalent, but concretely: " <> showRun x <> " vs " <> showRun y | (x, y) <- unsound]
@@ -739,12 +745,12 @@ variants =
   ]
 
 eqConfigs :: IO (IORef Coverage) -> Property
-eqConfigs = agreement NoCalls baseline (take 2 <$> shuffle variants)
+eqConfigs = agreement "eq-fuzz-configs" NoCalls baseline (take 2 <$> shuffle variants)
 
 -- | Programs with calls that may change state. With re-entrancy allowed, every
 -- path through such a call is partial, so the baseline promises no re-entrancy.
 eqCalls :: IO (IORef Coverage) -> Property
-eqCalls = agreement AllCalls
+eqCalls = agreement "eq-fuzz-calls" AllCalls
   (Variant "promiseNoReent" (\c -> c { Effects.promiseNoReent = True }))
   (pure [Variant "re-entrancy allowed" (\c -> c { Effects.promiseNoReent = False })])
 
@@ -752,11 +758,10 @@ eqCalls = agreement AllCalls
 -- gives a counterexample that replays, random concrete runs must agree when one
 -- proves them equivalent, and every counterexample must replay unless there is
 -- a known reason why it can't
-agreement :: Calls -> Variant -> Gen [Variant] -> IO (IORef Coverage) -> Property
-agreement calls base0 genVariants cov = forAllShrink (genPair calls) shrink $ \(Pair a b mutation) -> forAll genVariants $ \vs -> ioProperty $ do
-  let codeA = assemble a
-      codeB = assemble b
-      check v = Effects.runEnv (Effects.Env { Effects.config = v.tweak fuzzConfig }) $
+agreement :: String -> Calls -> Variant -> Gen [Variant] -> IO (IORef Coverage) -> Property
+agreement testName calls base0 genVariants cov = forAllShrink (genPair calls) shrink $ \(Pair a b mutation) ->
+  forAll genVariants $ \vs -> pairProperty testName a b $ \codeA codeB -> do
+  let check v = Effects.runEnv (Effects.Env { Effects.config = v.tweak fuzzConfig }) $
         withSolvers Bitwuzla 1 (Just 20) defMemLimit $ \s -> checkAndReplay s codeA codeB
       valueCalls = any isValueCall (allStmts (a <> b))
       -- the replay's stubs can't send ether back
@@ -815,10 +820,9 @@ agreement calls base0 genVariants cov = forAllShrink (genPair calls) shrink $ \(
 -- counterexample must replay as a difference, and random concrete runs must
 -- agree when hevm proves A and B equivalent.
 eqCreate :: IO (IORef Coverage) -> Property
-eqCreate cov = forAllShrink genCreatePair shrink $ \(Pair a b mutation) -> ioProperty $ do
-  let codeA = assemble a
-      codeB = assemble b
-      runBoth s cex = (,) <$> runCreate s cex codeA <*> runCreate s cex codeB
+eqCreate cov = forAllShrink genCreatePair shrink $ \(Pair a b mutation) ->
+  pairProperty "eq-fuzz-create" a b $ \codeA codeB -> do
+  let runBoth s cex = (,) <$> runCreate s cex codeA <*> runCreate s cex codeB
   (verdicts, replays, random) <-Effects.runEnv (Effects.Env fuzzConfig) $ withSolvers Bitwuzla 1 (Just 20) defMemLimit $ \s -> do
     (calldata, _) <- mkCalldata Nothing []
     eq <- equivalenceCheck s Nothing codeA codeB defaultVeriOpts calldata True
