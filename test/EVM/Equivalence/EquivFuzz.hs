@@ -229,7 +229,9 @@ asmBlock = \case
     <> [pushI (BS.length code), pushI 0x200, op (push 0), op (maybe OpCreate (const OpCreate2) salt)]
     <> (case flag of
           FPop -> [op OpPop]
-          FStore slot -> [op (push slot), op OpSstore])
+          -- Store success like CALL. A symbolic deployer's child address can
+          -- have different bits in the model and in concrete replay.
+          FStore slot -> [op OpIszero, op OpIszero, op (push slot), op OpSstore])
   where
     fresh = get >>= \l -> modify (+ 1) >> pure l
 
