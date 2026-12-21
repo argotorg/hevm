@@ -310,6 +310,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rest of the SMT query does, instead of writing out e.g. a copy into memory byte by byte in each lemma.
 - Collecting the variables and buffer reads an SMT query declares is linear in the number of props,
   instead of quadratic.
+- Keccak injectivity and congruence take a number of SMT assertions linear in the number of keccaks,
+  instead of one per pair, for inputs of a concrete length up to 1024 bytes: each hash is an
+  uninterpreted function of its input words, with inverse functions back to the length and words.
 - The assumption that bytes read past a buffer's end are zero costs one subtraction and comparison
   per read at a symbolic offset, and a comparison with a constant per byte, instead of a comparison of
   two symbolic words per byte.

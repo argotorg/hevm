@@ -2,7 +2,7 @@
     Module: EVM.Keccak
     Description: Expr passes to determine Keccak assumptions
 -}
-module EVM.Keccak (keccakAssumptions, concreteKeccaks, concreteKeccakValues, findKeccakPropsExprs) where
+module EVM.Keccak (keccakAssumptions, KeccakAssumptions(..), KeccakWords(..), concreteKeccaks, concreteKeccakValues, findKeccakPropsExprs) where
 
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -64,12 +64,31 @@ sameInput k1 k2 = case (k1.len, k2.len) of
     a = k1.input
     b = k2.input
     bytesEq 0 = PBool True
-    bytesEq n = foldr1 (.&&) [chunk n i a .== chunk n i b | i <- [0, 32 .. n - 1]]
-    -- a whole word is one readWord in SMT, not a concat of 32 selects
-    chunk n o
-      | n - o >= 32 = readWord (Lit o)
-      | otherwise = readBytes (unsafeInto (n - o)) (Lit o)
-    maxComparedLen = 1024
+    bytesEq n = foldr1 (.&&) (zipWith (.==) (inputWords n a) (inputWords n b))
+
+-- | The words of the first n bytes of a keccak's input. A whole word is one readWord in
+-- SMT, not a concat of 32 selects.
+inputWords :: W256 -> Expr Buf -> [Expr EWord]
+inputWords 0 _ = []
+inputWords n buf = [chunk o | o <- [0, 32 .. n - 1]]
+  where
+    chunk o
+      | n - o >= 32 = readWord (Lit o) buf
+      | otherwise = readBytes (unsafeInto (n - o)) (Lit o) buf
+
+maxComparedLen :: W256
+maxComparedLen = 1024
+
+-- | A keccak whose input has a concrete length of at most 'maxComparedLen' bytes, with the
+-- words of its input
+data KeccakWords = KeccakWords { hash :: Expr EWord, len :: W256, words :: [Expr EWord] }
+
+data KeccakAssumptions = KeccakAssumptions
+  { props :: [Prop]
+  -- | keccaks to encode as a function of their input words, with inverse functions from
+  -- the hash to the length and to each word: congruence and injectivity without pairs
+  , byWords :: [KeccakWords]
+  }
 
 congruenceProp :: (KeccakInput, KeccakInput) -> Prop
 congruenceProp (k1, k2) = PImpl (sameInput k1 k2) (PEq k1.hash k2.hash)
@@ -78,14 +97,16 @@ congruenceProp (k1, k2) = PImpl (sameInput k1 k2) (PEq k1.hash k2.hash)
 -- | Assumptions about the given keccaks:
 --   1. Output range: each is in [keccakMin, keccakMax], so that it does not collide with a
 --      value type's storage slot.
---   2. Injectivity and congruence, for each pair (avoiding quantifiers).
+--   2. Injectivity and congruence. Keccaks of inputs with concrete, short lengths are
+--      returned as 'byWords', for the SMT encoder to state both without pairs; the others
+--      get them for each pair (avoiding quantifiers).
 --   3. Distance: the results of different inputs are at least 'fieldOffsetWindow' apart, so
 --      that the fields of different mappings and arrays do not overlap. Only for pairs whose
 --      keccaks satisfy @spaced@, e.g. those used as storage slots: it is two 256-bit
 --      subtractions per pair. A concrete keccak used as a slot is usually a literal by now, so
 --      a symbolic keccak satisfying @spaced@ is kept apart from every concrete one.
-keccakAssumptions :: (Expr EWord -> Bool) -> Map.Map Int (Expr Buf) -> [Expr EWord] -> [Prop]
-keccakAssumptions spaced env keccaks = injectivity <> congruence <> minValue <> minDiffOfPairs
+keccakAssumptions :: (Expr EWord -> Bool) -> Map.Map Int (Expr Buf) -> [Expr EWord] -> KeccakAssumptions
+keccakAssumptions spaced env keccaks = KeccakAssumptions (injectivity <> congruence <> minValue <> minDiffOfPairs) byWords
   where
     -- Concrete hash values are asserted separately by the SMT encoder.
     (concrete, symbolic) = partition (isConcrete . fst) [(concretizeKeccakParam k, spaced k) | k <- keccaks]
@@ -94,7 +115,20 @@ keccakAssumptions spaced env keccaks = injectivity <> congruence <> minValue <> 
     symInputs = [(keccakInput env k, sp) | (k, sp) <- symbolic]
     concInputs = map (keccakInput env . fst) concrete
     symPairs = uniquePairs symInputs
-    keccakPairs = [(a, b) | ((a, _), (b, _)) <- symPairs] <> [(s, c) | (s, _) <- symInputs, c <- concInputs]
+    -- a pair of keccaks that both have words needs no assumption of its own
+    keccakPairs = filter (\(a, b) -> Prelude.not (hasWords a && hasWords b)) $
+      [(a, b) | ((a, _), (b, _)) <- symPairs] <> [(s, c) | (s, _) <- symInputs, c <- concInputs]
+    hasWords :: KeccakInput -> Bool
+    hasWords k = case k.len of
+      Lit n -> n <= maxComparedLen
+      _ -> False
+    symWords = [k | (k, _) <- symInputs, hasWords k]
+    -- concrete keccaks only matter against symbolic ones
+    byWords = if null symWords then [] else map toWords (symWords <> filter hasWords concInputs)
+    toWords :: KeccakInput -> KeccakWords
+    toWords k = case k.len of
+      Lit n -> KeccakWords k.hash n (inputWords n k.input)
+      _ -> internalError "expected a concrete length"
     spacedPairs = [(a, b) | ((a, True), (b, True)) <- symPairs] <> [(s, c) | (s, True) <- symInputs, c <- concInputs]
     injectivity = map injProp keccakPairs
     congruence = map congruenceProp keccakPairs

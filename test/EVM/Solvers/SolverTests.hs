@@ -57,7 +57,7 @@ import EVM.SymExec
 import EVM.Equivalence
 import EVM.Types hiding (Env)
 import EVM.Effects
-import EVM.Keccak (concreteKeccaks, keccakAssumptions)
+import EVM.Keccak (concreteKeccaks, keccakAssumptions, KeccakAssumptions(..))
 
 import EVM.Test.Helpers
 
@@ -149,8 +149,9 @@ tests =
         let a = Keccak (ConcreteBuf "first")
             b = Keccak (ConcreteBuf "second")
             nested = Keccak (WriteWord (Lit 0) a (ConcreteBuf ""))
+            assumed = keccakAssumptions (const True) mempty [a, b, nested]
         assertEqual "concrete hashes, including simplified inputs, need no assumptions"
-          [] (keccakAssumptions (const True) mempty [a, b, nested])
+          ([], 0) (assumed.props, length assumed.byWords)
     , testGroup "mixed-concrete-symbolic"
       [ testCase (show solver) $ runEnv (testEnv {config = testEnv.config {simp = False, keccakDistanceAll = True}}) $
           withSolvers solver 1 (Just 5) defMemLimit $ \s -> do

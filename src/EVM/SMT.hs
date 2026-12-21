@@ -68,7 +68,7 @@ import Data.Bifunctor (first)
 import EVM.CSE
 import EVM.Expr (bufLengthEnv, bufLength, minLength, inRange)
 import EVM.Expr qualified as Expr
-import EVM.Keccak (keccakAssumptions, concreteKeccaks, findKeccakPropsExprs)
+import EVM.Keccak (keccakAssumptions, KeccakAssumptions(..), KeccakWords(..), concreteKeccaks, findKeccakPropsExprs)
 import EVM.Traversals
 import EVM.Traversals.Children (mapPropChildrenM)
 import EVM.HashCons (memoFoldExpr)
@@ -272,7 +272,8 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
     --      This will make sure concrete values of Keccak are asserted, if they can be computed (i.e. can be concretized)
     concreteKecc = concreteKeccaks psPreConc
     allKeccaks = (findKeccakPropsExprs psElim bufVals storeVals) <> Set.map (Keccak . fst) concreteKecc
-    keccAssump = keccakAssumptions (\k -> distAll || Set.member k slotKeccaks) bufs $ Set.toList allKeccaks
+    kAssump = keccakAssumptions (\k -> distAll || Set.member k slotKeccaks) bufs $ Set.toList allKeccaks
+    keccAssump = kAssump.props
     slotKeccaks = Set.unions $ map (foldTermOnce inSlot mempty) psElim
       <> map (foldTermOnce inSlot mempty) bufVals <> map (foldTermOnce inSlot mempty) storeVals
     inSlot :: Expr a -> Set (Expr EWord)
@@ -284,8 +285,9 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
     keccComp = [(PEq (Lit l) (Keccak buf)) | (buf, l) <- Set.toList concreteKecc]
     keccakAssertions = do
       assumps <- mapM (assertSMTWith arithEnc) keccAssumpShared
+      byWords <- keccakByWords arithEnc kAssump.byWords
       comps <- mapM (assertSMTWith arithEnc) keccComp
-      pure $ ((SMTComment "keccak assumptions") : assumps) <> ((SMTComment "keccak computations") : comps)
+      pure $ ((SMTComment "keccak assumptions") : assumps) <> byWords <> ((SMTComment "keccak computations") : comps)
 
     -- assert that reads beyond size of buffer & storage is zero
     readAssumes = do
@@ -390,6 +392,31 @@ findBufferAccess = concatMap (foldTermOnce go mempty)
       ReadByte idx buf -> [(idx, Lit 1, buf)]
       CopySlice srcOff _ size src _  -> [(srcOff, size, src)]
       _ -> mempty
+
+-- | Congruence and injectivity of keccak in a number of assertions linear in the number of
+-- keccaks: each hash is a function of its input's length and words, and the inverse
+-- functions from the hash give back the length and each word. The solver relates two
+-- keccaks only when its model makes their inputs, or their hashes, equal.
+keccakByWords :: ArithEncoding -> [KeccakWords] -> Err [SMTEntry]
+keccakByWords _ [] = pure []
+keccakByWords enc ks = do
+  asserts <- concat <$> mapM assertWords ks
+  pure $ SMTComment "keccak as a function of its input words" : decls <> asserts
+  where
+    sizes = nubOrd [(k.len, length k.words) | k <- ks]
+    decls = SMTCommand "(declare-fun keccak!len (Word) Word)"
+      : [SMTCommand $ "(declare-fun " <> wordOf i <> " (Word) Word)" | i <- [0 .. maximum (map snd sizes) - 1]]
+      <> [SMTCommand $ "(declare-fun " <> hashOf l <> " (" <> mconcat (replicate n " Word") <> ") Word)" | (l, n) <- sizes]
+    hashOf l = "keccak!in" <> fromString (show (into l :: Integer))
+    wordOf i = "keccak!w" <> fromString (show (i :: Int))
+    assertWords k = do
+      h <- exprToSMTWith enc k.hash
+      ws <- mapM (exprToSMTWith enc) k.words
+      let applied = if null ws then hashOf k.len else "(" <> hashOf k.len <> mconcat [" " <> w | w <- ws] <> ")"
+          assert a b = SMTCommand $ "(assert (= " <> a `sp` b <> "))"
+      pure $ assert h applied
+        : assert ("(keccak!len " <> h <> ")") (wordAsBV k.len)
+        : [assert ("(" <> wordOf i <> " " <> h <> ")") w | (i, w) <- zip [0 ..] ws]
 
 -- | Asserts that buffer reads beyond the size of the buffer are equal
 -- to zero. Looks for buffer reads in the a list of given predicates
