@@ -49,6 +49,16 @@ shorter timeout, `--smt-branch-timeout`, 20 seconds by default and at most
 sides, so a timeout there costs no counterexamples, only time spent on paths
 that may be impossible.
 
+## Distance of Keccak Results, ``--keccak-distance-all``
+
+hevm treats keccak as an unknown function, and assumes the results of two keccaks of
+different inputs to be at least 256 apart. Solidity places the fields of a mapping
+or array at `keccak(...) + i`, so this keeps the fields of different mappings and
+arrays from overlapping. By default this is assumed only for keccaks used as
+storage slots: it costs the solver two 256-bit subtractions for every pair of
+keccaks, which adds up in code that hashes a lot in memory. With
+`--keccak-distance-all` it is assumed for every pair.
+
 ## Stopping at the First Counterexample, ``--no-early-abort``
 
 By default, hevm stops exploring once it finds a counterexample: the paths

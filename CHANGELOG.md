@@ -182,6 +182,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes of zero.
 
 ## Changed
+- The results of two keccaks are assumed to be at least 256 apart only if both are used as storage
+  slots, or one is used as a slot and the other is concrete. `--keccak-distance-all` assumes it for
+  every pair, as before.
 - `hevm equivalence` first checks whether the path conditions of a pair of end states can hold together,
   and only then whether their results differ, so pairs of exclusive paths skip the larger query.
 - A word subterm that a solver query uses more than once is defined once with

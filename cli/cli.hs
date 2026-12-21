@@ -123,6 +123,7 @@ data CommonOptions = CommonOptions
   , port          ::Int
   , snapshotEvery ::Int
   , checkStaticBranches ::Bool
+  , keccakDistanceAll ::Bool
   }
 
 commonOptions :: Parser CommonOptions
@@ -169,6 +170,7 @@ commonOptions = CommonOptions
   <*> (option auto $ long "port" <> showDefault <> value defaultDebuggerPort <> help "Port for --interactive and --serve, 0 picks a free one")
   <*> (option auto $ long "interactive-snapshot-every" <> showDefault <> value snapshotInterval <> help "Steps between the debugger's snapshots: fewer make going back faster and use more memory")
   <*> (switch $ long "check-static-branches" <> help "Slow: ask the solver about every branch that exploration decides by simplification alone. A dropped side that is reachable is an error; a side kept that the solver rules out is logged as a static-missed event in the progress log, and counted per location in its summary")
+  <*> (switch $ long "keccak-distance-all" <> help "Assume that the results of every two keccaks of different inputs are at least 256 apart. By default only keccaks used as storage slots are, which keeps the fields of different mappings and arrays apart: the assumption costs two 256-bit subtractions per pair of keccaks")
 
 data CommonExecOptions = CommonExecOptions
   { address       ::Maybe Addr
@@ -440,6 +442,7 @@ main = do
         , progressLog = progressFile cOpts
         , progressExprs = cOpts.progressExprs || cOpts.verb >= 4
         , checkStaticBranches = cOpts.checkStaticBranches
+        , keccakDistanceAll = cOpts.keccakDistanceAll
         , smtBranchTimeout = Just cOpts.smtBranchTimeout
         } }
     serving :: MonadUnliftIO m => CommonOptions -> m a -> m a

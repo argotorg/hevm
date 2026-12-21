@@ -161,9 +161,9 @@ decompose conf props = case Expr.decomposeStorageProps props of
 --         need unconcretized Props
 assertProps :: Config -> [Prop] -> Err SMT2
 assertProps conf ps =
-  if not conf.simp then assertPropsHelperWith ConcreteArith False [] ps
+  if not conf.simp then assertPropsHelperWith ConcreteArith False conf.keccakDistanceAll [] ps
   else let (decomposed, stores) = decompose conf ps
-       in (<> SMT2 mempty stores mempty) <$> assertPropsHelperWith ConcreteArith True [] decomposed
+       in (<> SMT2 mempty stores mempty) <$> assertPropsHelperWith ConcreteArith True conf.keccakDistanceAll [] decomposed
 
 data AbstractQuery = AbstractQuery
   { query :: SMT2
@@ -181,7 +181,7 @@ data AbstractQuery = AbstractQuery
 -- | Assert props with abstract div/mod/mul (uninterpreted functions + lemmas).
 assertPropsAbstract :: Config -> [Prop] -> Err AbstractQuery
 assertPropsAbstract conf ps = do
-  (base, goalPs) <- first (<> SMT2 mempty decompStores mempty) <$> assertPropsHelperShared AbstractArith conf.simp divModAbstractDecls psDecomp
+  (base, goalPs) <- first (<> SMT2 mempty decompStores mempty) <$> assertPropsHelperShared AbstractArith conf.simp conf.keccakDistanceAll divModAbstractDecls psDecomp
   -- Lemmas and ground truth come from the terms the goal is encoded from, after CSE: raw
   -- props keep storage reads that simplify away, and inline every buffer in every lemma.
   let (share, terms) = shareTerms goalPs
@@ -209,13 +209,13 @@ assertPropsAbstract conf ps = do
 -- Note: we need a version that does NOT call simplify,
 -- because we make use of it to verify the correctness of our simplification
 -- passes through property-based testing.
-assertPropsHelperWith :: ArithEncoding -> Bool -> [SMTEntry] -> [Prop]  -> Err SMT2
-assertPropsHelperWith arithEnc simp extraDecls ps = fst <$> assertPropsHelperShared arithEnc simp extraDecls ps
+assertPropsHelperWith :: ArithEncoding -> Bool -> Bool -> [SMTEntry] -> [Prop]  -> Err SMT2
+assertPropsHelperWith arithEnc simp distAll extraDecls ps = fst <$> assertPropsHelperShared arithEnc simp distAll extraDecls ps
 
 -- | Also returns the props as encoded, after CSE, with the definitions of the names they
 -- use as equalities: together, every term the query mentions. The equalities are not asserted.
-assertPropsHelperShared :: ArithEncoding -> Bool -> [SMTEntry] -> [Prop]  -> Err (SMT2, [Prop])
-assertPropsHelperShared arithEnc simp extraDecls psPreConc = do
+assertPropsHelperShared :: ArithEncoding -> Bool -> Bool -> [SMTEntry] -> [Prop]  -> Err (SMT2, [Prop])
+assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
  encs <- mapM (propToSMTWith arithEnc) psShared
  intermediates <- declareIntermediatesWith arithEnc bufs stores
  sharedDefs <- mapM (\(name, body) -> do
@@ -271,7 +271,15 @@ assertPropsHelperShared arithEnc simp extraDecls psPreConc = do
     --      This will make sure concrete values of Keccak are asserted, if they can be computed (i.e. can be concretized)
     concreteKecc = concreteKeccaks psPreConc
     allKeccaks = (findKeccakPropsExprs psElim bufVals storeVals) <> Set.map (Keccak . fst) concreteKecc
-    keccAssump = keccakAssumptions bufs $ Set.toList allKeccaks
+    keccAssump = keccakAssumptions (\k -> distAll || Set.member k slotKeccaks) bufs $ Set.toList allKeccaks
+    slotKeccaks = Set.unions $ map (foldTermOnce inSlot mempty) psElim
+      <> map (foldTermOnce inSlot mempty) bufVals <> map (foldTermOnce inSlot mempty) storeVals
+    inSlot :: Expr a -> Set (Expr EWord)
+    inSlot = \case
+      SLoad slot _ -> keccaksIn slot
+      SStore slot _ _ -> keccaksIn slot
+      _ -> mempty
+    keccaksIn = foldExprOnce (\case k@(Keccak _) -> Set.singleton k; _ -> mempty) mempty
     keccComp = [(PEq (Lit l) (Keccak buf)) | (buf, l) <- Set.toList concreteKecc]
     keccakAssertions = do
       assumps <- mapM (assertSMTWith arithEnc) keccAssumpShared

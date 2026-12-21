@@ -75,31 +75,35 @@ congruenceProp :: (KeccakInput, KeccakInput) -> Prop
 congruenceProp (k1, k2) = PImpl (sameInput k1 k2) (PEq k1.hash k2.hash)
 
 
--- Takes a list of props, find all keccak occurrences and generates two kinds of assumptions:
---   1. Output range: That the output of the invocation is in [keccakMin, keccakMax]
---      (needed to avoid spurious counterexamples due to storage collisions with
---      solidity mappings & value type storage slots)
---   2. Injectivity: That keccak is an injective function (we avoid quantifiers
---      here by making this claim for each unique pair of keccak invocations
---      discovered in the input expressions)
-keccakAssumptions :: Map.Map Int (Expr Buf) -> [Expr EWord] -> [Prop]
-keccakAssumptions env keccaks = injectivity <> congruence <> minValue <> minDiffOfPairs
+-- | Assumptions about the given keccaks:
+--   1. Output range: each is in [keccakMin, keccakMax], so that it does not collide with a
+--      value type's storage slot.
+--   2. Injectivity and congruence, for each pair (avoiding quantifiers).
+--   3. Distance: the results of different inputs are at least 'fieldOffsetWindow' apart, so
+--      that the fields of different mappings and arrays do not overlap. Only for pairs whose
+--      keccaks satisfy @spaced@, e.g. those used as storage slots: it is two 256-bit
+--      subtractions per pair. A concrete keccak used as a slot is usually a literal by now, so
+--      a symbolic keccak satisfying @spaced@ is kept apart from every concrete one.
+keccakAssumptions :: (Expr EWord -> Bool) -> Map.Map Int (Expr Buf) -> [Expr EWord] -> [Prop]
+keccakAssumptions spaced env keccaks = injectivity <> congruence <> minValue <> minDiffOfPairs
   where
     -- Concrete hash values are asserted separately by the SMT encoder.
-    (concrete, symbolic) = partition isConcrete (map concretizeKeccakParam keccaks)
+    (concrete, symbolic) = partition (isConcrete . fst) [(concretizeKeccakParam k, spaced k) | k <- keccaks]
     isConcrete (Keccak (ConcreteBuf _)) = True
     isConcrete _ = False
-    symInputs = map (keccakInput env) symbolic
-    concInputs = map (keccakInput env) concrete
-    keccakPairs = uniquePairs symInputs <> [(s, c) | s <- symInputs, c <- concInputs]
+    symInputs = [(keccakInput env k, sp) | (k, sp) <- symbolic]
+    concInputs = map (keccakInput env . fst) concrete
+    symPairs = uniquePairs symInputs
+    keccakPairs = [(a, b) | ((a, _), (b, _)) <- symPairs] <> [(s, c) | (s, _) <- symInputs, c <- concInputs]
+    spacedPairs = [(a, b) | ((a, True), (b, True)) <- symPairs] <> [(s, c) | (s, True) <- symInputs, c <- concInputs]
     injectivity = map injProp keccakPairs
     congruence = map congruenceProp keccakPairs
-    minValue = map minProp symbolic
+    minValue = map (minProp . fst) symbolic
       where
         minProp :: Expr EWord -> Prop
         minProp k@(Keccak _) = PAnd (PGEq k (Lit keccakMin)) (PLEq k (Lit keccakMax))
         minProp _ = internalError "expected keccak expression"
-    minDiffOfPairs = map minDistance keccakPairs
+    minDiffOfPairs = map minDistance spacedPairs
      where
       minDistance :: (KeccakInput, KeccakInput) -> Prop
       minDistance (ka, kb) = PImpl (PNeg (sameInput ka kb)) (PAnd req1 req2)

@@ -150,9 +150,9 @@ tests =
             b = Keccak (ConcreteBuf "second")
             nested = Keccak (WriteWord (Lit 0) a (ConcreteBuf ""))
         assertEqual "concrete hashes, including simplified inputs, need no assumptions"
-          [] (keccakAssumptions mempty [a, b, nested])
+          [] (keccakAssumptions (const True) mempty [a, b, nested])
     , testGroup "mixed-concrete-symbolic"
-      [ testCase (show solver) $ runEnv (testEnv {config = testEnv.config {simp = False}}) $
+      [ testCase (show solver) $ runEnv (testEnv {config = testEnv.config {simp = False, keccakDistanceAll = True}}) $
           withSolvers solver 1 (Just 5) defMemLimit $ \s -> do
             let key = Var "key"
                 symbolic = Keccak (WriteWord (Lit 0) key (ConcreteBuf ""))
@@ -174,6 +174,20 @@ tests =
                 assertBoolM (name <> ": expected unsat, got " <> show result) (isQed result)
       | solver <- [Bitwuzla, Z3]
       ]
+    , testCase "distance-only-between-storage-slots" $ do
+        let hash v = Keccak (WriteWord (Lit 0) (Var v) (ConcreteBuf ""))
+            (ka, kb) = (hash "a", hash "b")
+            store = AbstractStore (SymAddr "c") Nothing
+            adjacent = [PNeg (PEq (Var "a") (Var "b")), PEq ka (Add kb (Lit 1))]
+            asSlots = [PEq (Var "x") (SLoad ka store), PEq (Var "y") (SLoad kb store)]
+            check distAll props = runEnv (testEnv {config = testEnv.config {simp = False, keccakDistanceAll = distAll}}) $
+              withSolvers Bitwuzla 1 (Just 5) defMemLimit $ \s -> checkSatWithProps s props
+        notSlots <- check False adjacent
+        assertBool ("keccaks that are not slots may be adjacent, got " <> show notSlots) (isCex notSlots)
+        slots <- check False (adjacent <> asSlots)
+        assertBool ("storage-slot keccaks are 256 apart, got " <> show slots) (isQed slots)
+        allPairs <- check True adjacent
+        assertBool ("--keccak-distance-all keeps all keccaks apart, got " <> show allPairs) (isQed allPairs)
     ]
   -- the progress log is process-wide, so these must not run concurrently
   , dependentTestGroup "progress-log" AllFinish
