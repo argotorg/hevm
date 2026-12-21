@@ -174,6 +174,13 @@ tests =
             shifted = Or (SHL (Lit 104) (And (Lit 0x7fffff) (SHR (Lit 72) k))) (SHL (Lit 64) (And (Lit 31) (SHR (Lit 64) k)))
         assertEqual "the same bits of k" (Expr.bitFieldForm masked) (Expr.bitFieldForm shifted)
         assertBool "a different field stays apart" (Expr.bitFieldForm masked /= Expr.bitFieldForm (SHL (Lit 64) (And (Lit 31) k)))
+    , testCase "word-read-at-symbolic-offset-same-keccak" $ do
+        let off = Add (Lit 36) (ReadWord (Lit 132) (AbstractBuf "txdata"))
+            loaded = Keccak (WriteWord (Lit 0) (ReadWord off (AbstractBuf "txdata")) (ConcreteBuf ""))
+            copied = Keccak (CopySlice off (Lit 0) (Lit 32) (AbstractBuf "txdata") (ConcreteBuf ""))
+        case canonicalKeccaks [PEq (Var "a") loaded, PEq (Var "b") copied] of
+          [PEq _ x, PEq _ y] -> assertEqual "the same bytes" (show x) (show y)
+          ps -> assertFailure (show ps)
     , testCase "zero-bits-from-props" $ do
         let p = Var "p"
             fact = PEq (Lit 0) (SHL (Lit 144) p)

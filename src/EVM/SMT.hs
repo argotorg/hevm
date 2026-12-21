@@ -440,7 +440,8 @@ assertReads props benv senv = nubOrd $ concatMap assertRead allReads
     assertRead (_, _, _) = internalError "Cannot generate assertions for accesses of symbolic size"
 
     readParts idx buf = (at, bufLength buf, \k -> PEq (ReadByte (at k) buf) (LitByte 0))
-      where at k = Expr.add idx (Lit k)
+      -- folded into the offset, as the reads themselves are, so that a byte read is the same term
+      where at k = Expr.simplify (Expr.add idx (Lit k))
 
     allReads = filter keepRead $ nubOrd $ findBufferAccess props <> findBufferAccess (Map.elems benv) <> findBufferAccess (Map.elems senv)
 

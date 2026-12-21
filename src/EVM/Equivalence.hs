@@ -33,7 +33,7 @@ import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Format (formatExpr, formatProp, formatState, formatError)
 import EVM.Progress qualified as Progress
-import EVM.Solvers (SolverGroup, checkSatWithProps)
+import EVM.Solvers (SolverGroup, checkSatWithProps, checkBranchSat)
 import EVM.SymExec
 import EVM.Traversals (mapExpr)
 import EVM.Types
@@ -176,10 +176,11 @@ equivalenceCheck' solvers sess branchesA branchesB create = do
            res <- wrap $ do
              Progress.setWorker ["phase" .= ("check-pairs" :: Text), "pair" .= i, "of" .= total, "props" .= Set.size props]
              -- the path conditions alone are a much smaller query than with both outputs, and
-             -- for most pairs of a branching program they already exclude each other
+             -- for most pairs of a branching program they already exclude each other. Only a filter:
+             -- with the branch timeout, as a model of many keccaks can take far longer than the full query
              r <- env $ do
                compatible <- if pathProps == props then pure True
-                 else not . isQed <$> checkSatWithProps solvers (Set.toList pathProps)
+                 else not . isQed <$> checkBranchSat solvers (Set.toList pathProps)
                if not compatible then pure Qed else checkSatWithProps solvers (Set.toList props)
                  <&> \case
                    Cex c -> Cex c { unknownCalls = modelUnknownCalls c (Set.toList props) }

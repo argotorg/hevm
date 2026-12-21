@@ -326,6 +326,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `0x00` or `0xff`.
 - A word written at a constant offset zeroes the bytes it hides in the concrete buffer a few writes
   below, so buffers that differ only in overwritten bytes are the same term.
+- Comparisons of a word with a constant that the bounds of the other props decide are simplified,
+  e.g. hevm's clamp of a copy's source offset when the offset is bounded.
+- Bounds of a word carry over to the word minus a constant.
+- The assumptions that bytes read past a buffer's end are zero fold the read's offset as the reads
+  do, so they name the same bytes.
+- The check whether two end states' paths can both be taken, before their outputs are compared,
+  uses the branch timeout: it only filters, and can take longer than the comparison.
+- A byte of an or simplifies to the byte of one side where the other side is masked to zero there.
+- In the canonical input of a keccak, a byte of a word read at a symbolic offset becomes a read of
+  that byte, as when the bytes are copied.
 - The assumption that bytes read past a buffer's end are zero costs one subtraction and comparison
   per read at a symbolic offset, and a comparison with a constant per byte, instead of a comparison of
   two symbolic words per byte.

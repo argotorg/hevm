@@ -2165,7 +2165,7 @@ simplifyProps ps = if cannotBeSat then [PBool False] else simplified
     -- a term's bounds exclude each other, or every value its structure allows
     contradicts bs = any (\(Bounds l h _) -> l > h) bs || any (isNothing . wrapInterval bs) (Map.keys bs)
     goOne :: [Prop] -> [Prop]
-    goOne = remRedundantProps . map simplifyProp . boundedMasks . boundedScaling . boundedMulChecks . constPropagate . flattenProps
+    goOne = remRedundantProps . map simplifyProp . boundedCompares . boundedMasks . boundedScaling . boundedMulChecks . constPropagate . flattenProps
 
 
 -- | Evaluate the provided proposition down to its most concrete result
@@ -2471,11 +2471,16 @@ indexWord i@(Lit idx) e@(And (Lit mask) w)
   | otherwise = LitByte 0
   where
     maskByte = shiftR mask (248 - unsafeInto idx * 8) .&. 0xff
--- This pattern happens in Solidity for function selectors. Since Lit 0xfff... (28 bytes of 0xff)
--- is masking the function selector, it can be simplified to just the function selector bytes. Remember,
--- indexWord takes the MSB i-th byte when called with (indexWord i).
-indexWord (Lit a) (Or funSel (And (Lit 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffff) _)) | a < 4 =
-  indexWord (Lit a) funSel
+-- a byte that one side of an or leaves zero comes from the other side
+indexWord i@(Lit idx) (Or a b)
+  | idx <= 31, zeroByte a = indexWord i b
+  | idx <= 31, zeroByte b = indexWord i a
+  where
+    byteOf w = shiftR w (248 - unsafeInto idx * 8) .&. 0xff
+    zeroByte = \case
+      Lit w -> byteOf w == 0
+      And (Lit m) _ -> byteOf m == 0
+      _ -> False
 -- Read a byte directly from the source of a non-wrapping word read.
 indexWord (Lit idx) (ReadWord (Lit off) buf)
   | idx <= 31, off <= maxBound - 31 = readByte (Lit (off + idx)) buf
@@ -2950,6 +2955,29 @@ boundedMasks ps
     -- the bits a value at most ub can have set
     lowMask ub = if ub == 0 then 0 else maxLit `shiftR` countLeadingZeros ub
 
+-- | Decides a comparison of a word with a literal that the bounds of the other props settle, e.g.
+-- hevm's own clamp of a copy's source offset, which bounded calldata offsets never reach. One prop at
+-- a time, as in 'boundedScaling'.
+boundedCompares :: [Prop] -> [Prop]
+boundedCompares ps
+  | Prelude.not (any (getAny . foldPropOnce (Any . isSite) mempty) ps) = ps
+  | otherwise = go [] ps
+  where
+    go done [] = reverse done
+    go done (p : rest)
+      | getAny (foldPropOnce (Any . isSite) mempty p) = go (mapProp (rewrite (chainedBounds (done <> rest))) p : done) rest
+      | otherwise = go (p : done) rest
+    isSite :: Expr a -> Bool
+    isSite = \case
+      LT (Lit _) x -> Prelude.not (isLitWord x)
+      LT x (Lit _) -> Prelude.not (isLitWord x)
+      _ -> False
+    rewrite :: Map.Map (Expr EWord) Bounds -> Expr a -> Expr a
+    rewrite bs = \case
+      LT (Lit c) x | Prelude.not (isLitWord x), upperWithBounds bs x <= c -> Lit 0
+      LT x (Lit c) | Prelude.not (isLitWord x), upperWithBounds bs x < c -> Lit 1
+      e -> e
+
 -- | 'propBounds', also through @t <= u@, a few steps deep
 chainedBounds :: [Prop] -> Map.Map (Expr EWord) Bounds
 chainedBounds ps = iterate (\m -> foldl through m chains) (shiftedBounds ps) !! 3
@@ -3006,6 +3034,9 @@ wrapInterval bs = go (6 :: Int)
       Sub (Lit c) x -> go (d - 1) x <&> \case
         i | i == full -> full
         (a, b) -> (c - b, c - a)
+      Sub x (Lit c) -> go (d - 1) x <&> \case
+        i | i == full -> full
+        (a, b) -> (a - c, b - c)
       SEx (Lit k) x | k < 31 -> go (d - 1) x <&> \case
         i@(a, b) | fitsSigned k a b -> i
         _ -> let half = signedHalf k in (negate half, half - 1)

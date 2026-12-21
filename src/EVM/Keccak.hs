@@ -115,7 +115,10 @@ canonicalInput zeros n b = foldl' chunk (ConcreteBuf "") [0, 32 .. n - 1]
       | otherwise = foldl' (\a i -> writeByte (Lit i) (byte i) a) acc [o .. n - 1]
     -- reading through a write leaves the written word's byte unsimplified
     byte i = case readByte (Lit i) b of
-      IndexWord k w -> indexWord k w
+      IndexWord k w -> case indexWord k w of
+        -- as the SMT encoding of readWord: byte k of a word read at o is the byte at o + k, mod 2^256
+        IndexWord (Lit k') (ReadWord o src) | k' <= 31 -> readByte (add o (Lit k')) src
+        x -> x
       x -> x
     wordOf bs@(IndexWord (Lit 0) v : _) | bs == [IndexWord (Lit k) v | k <- [0 .. 31]] = v
     wordOf bs = bitFieldFormWith zeros (joinBytes bs)
