@@ -308,6 +308,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out e.g. a copy into memory byte by byte in each lemma.
 - Collecting the variables and buffer reads an SMT query declares is linear in the number of props,
   instead of quadratic.
+- `--smt-debug` no longer runs out of memory on props whose shared subterms make them huge as trees:
+  the query file's comments leave such props out.
 - Naming the arithmetic terms of an abstract-arithmetic query no longer walks each term as a tree.
 - The keccak assumptions compare the inputs of two keccaks a word at a time, each word one read,
   instead of a concatenation of 32 byte reads.

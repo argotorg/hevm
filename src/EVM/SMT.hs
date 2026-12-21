@@ -70,6 +70,10 @@ import EVM.Expr (bufLengthEnv, bufLength, minLength, inRange)
 import EVM.Expr qualified as Expr
 import EVM.Keccak (keccakAssumptions, concreteKeccaks, findKeccakPropsExprs)
 import EVM.Traversals
+import EVM.Traversals.Children (mapPropChildrenM)
+import EVM.HashCons (memoFoldExpr)
+import Data.Functor.Const (Const(..))
+import Data.Monoid (Sum(..))
 import EVM.Types
 import EVM.Effects
 import EVM.SMT.Types
@@ -109,7 +113,13 @@ getVar cex name = fromJust $ Map.lookup (Var name) cex.vars
 formatSMT2 :: SMT2 -> Text
 formatSMT2 (SMT2 (SMTScript entries) _ ps) = expr <> smt2
  where
- expr = T.concat [T.singleton ';', T.replace "\n" "\n;" $ T.pack . TS.unpack $  TS.unlines (fmap formatProp ps)]
+ expr = T.concat [T.singleton ';', T.replace "\n" "\n;" $ T.pack . TS.unpack $  TS.unlines (fmap formatSmall ps)]
+ -- printed as a tree, a prop with shared subterms can be exponentially larger than the query
+ formatSmall p
+   | treeSize p <= maxPrinted = formatProp p
+   | otherwise = "prop not printed, over " <> TS.pack (show maxPrinted) <> " nodes as a tree"
+ maxPrinted = 100000 :: Int
+ treeSize = getSum . getConst . mapPropChildrenM (Const . Sum . memoFoldExpr (\_ cs -> min (maxPrinted + 1) (1 + sum cs)))
  smt2 = T.unlines (fmap toText entries)
 
 -- | Reads all intermediate variables from the builder state and produces SMT declaring them as constants
