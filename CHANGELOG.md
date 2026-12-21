@@ -324,6 +324,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   term. Bits that a prop `0 == e` forces to zero, e.g. a padding check, count as zero.
 - A byte of a masked word simplifies to zero, or to the word's byte, where the mask's byte is
   `0x00` or `0xff`.
+- A word written at a constant offset zeroes the bytes it hides in the concrete buffer a few writes
+  below, so buffers that differ only in overwritten bytes are the same term.
 - The assumption that bytes read past a buffer's end are zero costs one subtraction and comparison
   per read at a symbolic offset, and a comparison with a constant per byte, instead of a comparison of
   two symbolic words per byte.

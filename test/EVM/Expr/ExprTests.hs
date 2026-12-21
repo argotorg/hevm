@@ -1495,6 +1495,13 @@ constantPropagationTests = testGroup "isUnsat-concrete-tests"
           t = [PEq (Lit 1) (SLT (Add (Lit 35) off) len), PEq (Lit 160) off]
       assertEqual "the other uses become concrete" [PEq (Lit 1) (SLT (Lit 195) len), PEq (Lit 160) off]
         (filter (/= PBool True) (Expr.simplifyProps t))
+  , testCase "word-write-hides-concrete-bytes" $ do
+      let fmp = ConcreteBuf (BS.replicate 95 0 <> BS.pack [0x80])
+          zeros = ConcreteBuf (BS.replicate 96 0)
+          mem base = Expr.writeWord (Lit 64) (Var "m0") (Expr.writeWord (Lit 96) (Var "m1") base)
+      assertEqual "the hidden byte is zeroed" (mem zeros) (mem fmp)
+      assertEqual "a visible byte stays" (Expr.writeWord (Lit 0) (Var "x") fmp)
+        (WriteWord (Lit 0) (Var "x") fmp)
   , testCase "disjunction-right-false" $
       let
         t = [PEq (Var "x") (Lit 1), POr (PEq (Var "y") (Lit 1)) (PEq (Var "x") (Lit 0)), PEq (Var "y") (Lit 2)]

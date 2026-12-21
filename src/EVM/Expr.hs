@@ -1043,8 +1043,27 @@ writeWord idx val b@(WriteWord idx' val' buf)
   -- push the write below a lower one it can't overlap; only for i > i', so this terminates
   | Lit i <- idx, Lit i' <- idx', i > i', i - i' >= 32, i <= maxWord256 - 31
   = WriteWord idx' val' (writeWord idx val buf)
-  | otherwise = WriteWord idx val b
-writeWord offset val src = WriteWord offset val src
+  | otherwise = WriteWord idx val (hideBase idx b)
+writeWord offset val src = WriteWord offset val (hideBase offset src)
+
+-- | Zeroes the bytes a word written at the offset hides in the concrete buffer a few writes below,
+-- keeping its length, so that two buffers differing only there become the same term
+hideBase :: Expr EWord -> Expr Buf -> Expr Buf
+hideBase (Lit off) buf = fromMaybe buf (go (8 :: Int) buf)
+  where
+    go 0 _ = Nothing
+    go _ (ConcreteBuf bs)
+      | off < len, BS.any (/= 0) (BS.take 32 (BS.drop o bs))
+      = Just $ ConcreteBuf (BS.take o bs <> BS.replicate (Prelude.min 32 (BS.length bs - o)) 0 <> BS.drop (o + 32) bs)
+      | otherwise = Nothing
+      where
+        len = unsafeInto (BS.length bs) :: W256
+        o = unsafeInto off :: Int
+    go d (WriteWord i v b) = WriteWord i v <$> go (d - 1) b
+    go d (WriteByte i v b) = WriteByte i v <$> go (d - 1) b
+    go d (CopySlice so dof sz src dst) = CopySlice so dof sz src <$> go (d - 1) dst
+    go _ _ = Nothing
+hideBase _ buf = buf
 
 
 -- | Returns the length of a given buffer
