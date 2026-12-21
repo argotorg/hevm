@@ -181,7 +181,7 @@ import Data.Containers.ListUtils (nubOrd)
 import EVM.HashCons qualified as HC
 import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax)
 import EVM.Traversals
-import EVM.Traversals.Children (mapPropChildrenM)
+import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import Data.Functor.Identity (Identity(..))
 import Data.Functor ((<&>))
 import EVM.Types
@@ -2583,9 +2583,13 @@ constPropagate ps =
  in if consts.canBeSat then substitute consts ps ++ fixVals consts
     else [PBool False]
   where
-    -- Fixes the values of the constants
+    -- Fixes the values of the constants. Their props were substituted away, so a pinned term's
+    -- own subterms are substituted here
     fixVals :: ConstState -> [Prop]
-    fixVals cs = Map.foldrWithKey (\k v acc -> peq (Lit v) k : acc) [] cs.values
+    fixVals cs = Map.foldrWithKey (\k v acc -> peq (Lit v) (inner cs k) : acc) [] cs.values
+    inner cs k
+      | all isVar (Map.keys cs.values) = k
+      | otherwise = runIdentity (mapChildrenM (Identity . mapExpr (subsTerm cs)) k)
 
     -- Substitutes the constants in the props.
     -- NOTE: will create PEq (Lit x) (Lit x) if x is a constant

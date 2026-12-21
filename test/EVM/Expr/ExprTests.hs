@@ -1489,6 +1489,12 @@ constantPropagationTests = testGroup "isUnsat-concrete-tests"
       mustContainFalse (Expr.simplifyProps t)
       assertEqual "the other uses become concrete" [PLT (Var "y") (Lit 8), PEq (Lit 1) idx]
         (filter (/= PBool True) (Expr.simplifyProps [PEq (Lit 1) idx, PLT (Var "y") slot]))
+  , testCase "pinned-calldata-word-substituted" $ do
+      let off = ReadWord (Lit 132) (AbstractBuf "txdata")
+          len = BufLength (AbstractBuf "txdata")
+          t = [PEq (Lit 1) (SLT (Add (Lit 35) off) len), PEq (Lit 160) off]
+      assertEqual "the other uses become concrete" [PEq (Lit 1) (SLT (Lit 195) len), PEq (Lit 160) off]
+        (filter (/= PBool True) (Expr.simplifyProps t))
   , testCase "disjunction-right-false" $
       let
         t = [PEq (Var "x") (Lit 1), POr (PEq (Var "y") (Lit 1)) (PEq (Var "x") (Lit 0)), PEq (Var "y") (Lit 2)]

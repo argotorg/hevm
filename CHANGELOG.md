@@ -313,6 +313,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keccak injectivity and congruence take a number of SMT assertions linear in the number of keccaks,
   instead of one per pair, for inputs of a concrete length up to 1024 bytes: each hash is an
   uninterpreted function of its input words, with inverse functions back to the length and words.
+- Constant propagation substitutes known values inside a term that a prop pins to a constant, too,
+  e.g. a calldata offset in `Add 35 offset < calldatasize` once `offset == 160` is known.
 - The assumption that bytes read past a buffer's end are zero costs one subtraction and comparison
   per read at a symbolic offset, and a comparison with a constant per byte, instead of a comparison of
   two symbolic words per byte.
