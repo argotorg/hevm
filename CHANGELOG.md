@@ -317,6 +317,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   e.g. a calldata offset in `Add 35 offset < calldatasize` once `offset == 160` is known.
 - A byte read at a concrete index from a copy with a symbolic source offset reads the source
   directly.
+- Keccaks of inputs of a concrete length up to 1024 bytes hash a canonical buffer of their input's
+  bytes before encoding, so keccaks of equal bytes, written differently, are the same SMT term.
 - The assumption that bytes read past a buffer's end are zero costs one subtraction and comparison
   per read at a symbolic offset, and a comparison with a constant per byte, instead of a comparison of
   two symbolic words per byte.

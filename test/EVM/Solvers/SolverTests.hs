@@ -57,7 +57,7 @@ import EVM.SymExec
 import EVM.Equivalence
 import EVM.Types hiding (Env)
 import EVM.Effects
-import EVM.Keccak (concreteKeccaks, keccakAssumptions, KeccakAssumptions(..))
+import EVM.Keccak (canonicalKeccaks, concreteKeccaks, keccakAssumptions, KeccakAssumptions(..))
 
 import EVM.Test.Helpers
 
@@ -152,6 +152,22 @@ tests =
             assumed = keccakAssumptions (const True) mempty [a, b, nested]
         assertEqual "concrete hashes, including simplified inputs, need no assumptions"
           ([], 0) (assumed.props, length assumed.byWords)
+    , testCase "same-bytes-same-keccak" $ do
+        let x = Var "x"
+            y = Var "y"
+            written = Keccak (WriteWord (Lit 32) y (WriteWord (Lit 0) x (ConcreteBuf "")))
+            copied = Keccak (CopySlice (Lit 8) (Lit 0) (Lit 64)
+              (WriteWord (Lit 40) y (WriteWord (Lit 8) x (AbstractBuf "mem"))) (ConcreteBuf ""))
+            inner = Keccak (WriteWord (Lit 0) x (ConcreteBuf ""))
+            nestedA = Keccak (WriteWord (Lit 0) written (ConcreteBuf ""))
+            nestedB = Keccak (WriteWord (Lit 0) copied (ConcreteBuf ""))
+            shorter = Keccak (CopySlice (Lit 0) (Lit 0) (Lit 31) (WriteWord (Lit 0) x (ConcreteBuf "")) (ConcreteBuf ""))
+        case canonicalKeccaks [PEq written copied, PEq nestedA nestedB, PEq inner shorter] of
+          [PEq a b, PEq c d, PEq e f] -> do
+            assertEqual "a copy of the same bytes" a b
+            assertEqual "keccaks of equal keccaks" c d
+            assertBool "different lengths stay apart" (e /= f)
+          ps -> assertFailure (show ps)
     , testGroup "mixed-concrete-symbolic"
       [ testCase (show solver) $ runEnv (testEnv {config = testEnv.config {simp = False, keccakDistanceAll = True}}) $
           withSolvers solver 1 (Just 5) defMemLimit $ \s -> do

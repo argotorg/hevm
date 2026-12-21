@@ -25,6 +25,7 @@ module EVM.HashCons
   , setHashConsLimit
   , memoFixTraverse
   , memoMapExpr
+  , memoMapProps
   , memoFoldExpr
   , AnyExpr(..)
   , nodeId
@@ -50,7 +51,7 @@ import System.Mem.StableName
 import Unsafe.Coerce (unsafeCoerce)
 import GHC.StaticPtr (StaticPtr, StaticKey, staticKey, deRefStaticPtr)
 
-import EVM.Traversals.Children (mapChildrenM)
+import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import EVM.Types
 
 -- | The non-term fields of a node, part of its key
@@ -412,6 +413,21 @@ nodeId e = unsafePerformIO (lookupSN e)
 -- e.g. a merged @x' = ITE (c x) x (f x)@ chain holds three references to each @x@
 memoMapExpr :: (forall a . Expr a -> Expr a) -> Expr b -> Expr b
 memoMapExpr f root = unsafePerformIO $ do
+  Mapper goM <- newMapper f
+  goM root
+{-# NOINLINE memoMapExpr #-}
+
+-- | 'memoMapExpr' over the expressions of several props, with one memo table for all of them
+memoMapProps :: (forall a . Expr a -> Expr a) -> [Prop] -> [Prop]
+memoMapProps f ps = unsafePerformIO $ do
+  Mapper goM <- newMapper f
+  mapM (mapPropChildrenM goM) ps
+{-# NOINLINE memoMapProps #-}
+
+newtype Mapper = Mapper (forall x . Expr x -> IO (Expr x))
+
+newMapper :: (forall a . Expr a -> Expr a) -> IO Mapper
+newMapper f = do
   memo <- newIORef IM.empty
   local <- newSNMemo
   let goM :: Expr x -> IO (Expr x)
@@ -435,8 +451,7 @@ memoMapExpr f root = unsafePerformIO $ do
         case n of
           C {} -> pure $! new
           _ -> evaluate (hashConsExpr (f new))
-  goM root
-{-# NOINLINE memoMapExpr #-}
+  pure (Mapper goM)
 
 -- | The canonical nodes a traversal has visited
 data Seen = Seen (IORef IS.IntSet) (SNMemo ())

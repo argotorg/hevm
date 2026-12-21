@@ -68,7 +68,7 @@ import Data.Bifunctor (first)
 import EVM.CSE
 import EVM.Expr (bufLengthEnv, bufLength, minLength, inRange)
 import EVM.Expr qualified as Expr
-import EVM.Keccak (keccakAssumptions, KeccakAssumptions(..), KeccakWords(..), concreteKeccaks, findKeccakPropsExprs)
+import EVM.Keccak (keccakAssumptions, canonicalKeccaks, KeccakAssumptions(..), KeccakWords(..), concreteKeccaks, findKeccakPropsExprs)
 import EVM.Traversals
 import EVM.Traversals.Children (mapPropChildrenM)
 import EVM.HashCons (memoFoldExpr)
@@ -240,7 +240,7 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
   <> SMT2 (SMTScript (fmap (\p -> SMTCommand("(assert " <> p <> ")")) encs)) (cexInfo storageReads) ps
 
   where
-    ps = if simp then Expr.concKeccakSimpProps psPreConc else Expr.concKeccakProps psPreConc
+    ps = (if simp then Expr.concKeccakSimpProps else Expr.concKeccakProps) (canonicalKeccaks psPreConc)
     (psElim, bufs, stores) = eliminateProps ps
     -- declarations come from psElim: the shared names are defined, not declared. The keccak
     -- assumptions share too: each pair of keccaks repeats both inputs' words

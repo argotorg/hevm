@@ -2,7 +2,7 @@
     Module: EVM.Keccak
     Description: Expr passes to determine Keccak assumptions
 -}
-module EVM.Keccak (keccakAssumptions, KeccakAssumptions(..), KeccakWords(..), concreteKeccaks, concreteKeccakValues, findKeccakPropsExprs) where
+module EVM.Keccak (keccakAssumptions, canonicalKeccaks, KeccakAssumptions(..), KeccakWords(..), concreteKeccaks, concreteKeccakValues, findKeccakPropsExprs) where
 
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -14,6 +14,7 @@ import EVM.Traversals
 import EVM.Types
 import EVM.Expr
 import EVM.Keccak.Preimages
+import EVM.HashCons (memoMapProps)
 
 
 findKeccakPropsExprs :: [Prop] -> [Expr Buf] -> [Expr Storage] -> Set (Expr EWord)
@@ -78,6 +79,29 @@ inputWords n buf = [chunk o | o <- [0, 32 .. n - 1]]
 
 maxComparedLen :: W256
 maxComparedLen = 1024
+
+-- | Rewrites each keccak of an input of concrete length up to 'maxComparedLen' to hash a
+-- buffer built from the input's bytes, innermost keccaks first. Two programs that write the
+-- same bytes in different ways then hash the same term, which the solver gets for free,
+-- instead of having to prove the inputs equal, hash by hash.
+canonicalKeccaks :: [Prop] -> [Prop]
+canonicalKeccaks = memoMapProps go
+  where
+    go :: Expr a -> Expr a
+    go k@(Keccak b) = case bufLength b of
+      Lit n | n > 0, n <= maxComparedLen, canon <- canonicalInput n b, bufLength canon == Lit n -> Keccak canon
+      _ -> k
+    go e = e
+
+canonicalInput :: W256 -> Expr Buf -> Expr Buf
+canonicalInput n b = foldl' chunk (ConcreteBuf "") [0, 32 .. n - 1]
+  where
+    chunk acc o
+      | n - o >= 32 = writeWord (Lit o) (wordOf [byte (o + i) | i <- [0 .. 31]]) acc
+      | otherwise = foldl' (\a i -> writeByte (Lit i) (byte i) a) acc [o .. n - 1]
+    byte i = readByte (Lit i) b
+    wordOf bs@(IndexWord (Lit 0) v : _) | bs == [IndexWord (Lit k) v | k <- [0 .. 31]] = v
+    wordOf bs = joinBytes bs
 
 -- | A keccak whose input has a concrete length of at most 'maxComparedLen' bytes, with the
 -- words of its input
