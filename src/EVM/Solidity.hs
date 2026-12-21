@@ -21,6 +21,7 @@ module EVM.Solidity
   , Reference(..)
   , Mutability(..)
   , readBuildOutput
+  , foundryAllowsInternalExpectRevert
   , readFilteredBuildOutput
   , functionAbi
   , makeSrcMaps
@@ -190,6 +191,18 @@ instance Monoid BuildOutput where
 -- | The various project types understood by hevm
 data ProjectType = CombinedJSON | Foundry
   deriving (Eq, Show, Read, ParseField)
+
+-- Let Forge resolve profiles and overrides. Prebuilt artifacts can also be
+-- used without Forge, in which case the strict call-depth rule still applies.
+foundryAllowsInternalExpectRevert :: FilePath -> IO Bool
+foundryAllowsInternalExpectRevert root = do
+  configured <- doesFileExist (root </> "foundry.toml")
+  if not configured then pure False else do
+    result <- try @IOException $ readProcess "forge" ["config", "--root", root, "--json"] ""
+    pure $ case result of
+      Right json | Just (Object cfg) <- decodeStrict (encodeUtf8 (pack json)) ->
+        KeyMap.lookup "allow_internal_expect_revert" cfg == Just (Bool True)
+      _ -> False
 
 data SourceCache = SourceCache
   { files  :: Map Int (FilePath, ByteString) -- ^ map from src id to (filepath, contents)

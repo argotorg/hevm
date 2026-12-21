@@ -205,6 +205,7 @@ makeVm o = do
     , constraints = snd o.calldata
     , config = RuntimeConfig
       { allowFFI = o.allowFFI
+      , allowInternalExpectRevert = False
       , baseState = o.baseState
       , recordKeccakPreImgs = True
       , arbitraryStorage = mempty
@@ -2436,10 +2437,20 @@ cheatActions = Map.fromList
       \_ _ -> setExpectedRevert Nothing False Nothing
 
   , action "expectRevert(bytes)" $
-      \sig input -> case decodeBuf [AbiBytesDynamicType] input of
-        (CAbi [AbiBytesDynamic bs],"") ->
-          setExpectedRevert (Just (ConcreteBuf bs)) False Nothing
-        _ -> vmError (BadCheatCode "expectRevert(bytes) parameter decoding failed" sig)
+      \sig input -> do
+        internal <- use (#config % #allowInternalExpectRevert)
+        case decodeBuf [AbiBytesDynamicType] input of
+          (CAbi [AbiBytesDynamic bs],"") ->
+            setExpectedRevert (Just (ConcreteBuf bs)) False Nothing
+          -- A custom error may carry symbolic arguments in a concrete ABI envelope.
+          _ | internal
+            , Just 32 <- maybeLitWordSimp (readWord (Lit 0) input)
+            , Just n <- maybeLitWordSimp (readWord (Lit 32) input)
+            , n <= 4096
+            , Just len <- maybeLitWordSimp (bufLength input)
+            , len == 64 + 32 * ((n + 31) `div` 32) ->
+              setExpectedRevert (Just (copySlice (Lit 64) (Lit 0) (Lit n) input mempty)) False Nothing
+          _ -> vmError (BadCheatCode "expectRevert(bytes) parameter decoding failed" sig)
 
   , action "expectRevert(bytes4)" $
       \sig input -> case decodeBuf [AbiBytesType 4] input of
@@ -2944,6 +2955,18 @@ matchFullReason expected actual = case (Expr.simplify expected, Expr.simplify ac
     in if normalize eBs == normalize aBs then Match else Mismatch
   _ -> Indeterminate "revert data is symbolic"
 
+-- Compare a short prefix and then whole words, keeping ABI arguments aligned.
+equalRevertData :: Expr Buf -> Expr Buf -> Maybe (Expr EWord)
+equalRevertData a b = do
+  n <- maybeLitWordSimp (bufLength a)
+  m <- maybeLitWordSimp (bufLength b)
+  let r = n `mod` 32
+      prefix = [Expr.eq (readBytes (unsafeInto r) (Lit 0) a) (readBytes (unsafeInto r) (Lit 0) b) | r /= 0]
+      args = [Expr.eq (readWord (Lit k) a) (readWord (Lit k) b) | k <- takeWhile (< n) [r,r+32..]]
+  if n /= m then Just (Lit 0)
+  else if n > 4096 then Nothing
+  else Just (Expr.simplify (foldl' Expr.and (Lit 1) (prefix <> args)))
+
 -- | Dummy success returndata used when swallowing a matched revert at a CALL
 -- boundary. 8192 zero bytes — large enough to satisfy Solidity's return-data
 -- decoders for any reasonable return type. Matches foundry's
@@ -3305,10 +3328,15 @@ finishAllFramesAndStop = do
 finishFrame :: VMOps t => FrameResult -> EVM t ()
 finishFrame how = do
   oldVm <- get
+  -- The cheat call itself counted as one frame when the expectation was set.
+  let internal :: ExpectedRevert -> Bool
+      internal e = oldVm.config.allowInternalExpectRevert
+        && length oldVm.frames + 1 == e.depth
+        && case how of FrameReverted _ -> isJust e.actualReverter; _ -> False
   case oldVm.cheats.expectedRevert of
     Just e
       -- we are back at the start depth (ignoring calls to the cheat address)
-      | length oldVm.frames == e.depth
+      | length oldVm.frames == e.depth || internal e
       , not (poppingCheatFrame oldVm.frames)
       -> do
           assign (#cheats % #expectedRevert) Nothing
@@ -3316,8 +3344,13 @@ finishFrame how = do
                 Frame { context = CreationContext {} } : _ -> True
                 _ -> False
           let
-            matchRevert actual reverterAddr = case matchExpectedRevert e actual reverterAddr of
+            matchRevert actual reverterAddr = resolve actual (matchExpectedRevert e actual reverterAddr)
+            resolve actual = \case
               Match
+                -- Roll back a top-level revert before reporting a successful test.
+                | null oldVm.frames -> do
+                    finishFrameNoExpectation (FrameReverted actual)
+                    assign #result (Just (VMSuccess mempty))
                 -- if the expected revert occured, then in order to match
                 -- foundry, we need to add some sentinel values to the stack
                 -- and pretend the actual call/create succeeded.
@@ -3339,8 +3372,15 @@ finishFrame how = do
               Mismatch ->
                 finishFrameNoExpectation
                   (FrameReverted (assertionFailedBuf "expected revert did not match"))
-              Indeterminate reason ->
-                unexpectedSymArg ("expectRevert: " <> reason) [actual]
+              Indeterminate reason
+                | internal e, not e.partialMatch, isNothing e.reverter
+                , Just expected <- e.reason
+                , Just cond <- equalRevertData expected actual ->
+                    let finish ok = resolve actual (if ok then Match else Mismatch)
+                    in case cond of
+                      Lit v -> finish (v /= 0)
+                      _ -> branch Nothing cond finish
+                | otherwise -> unexpectedSymArg ("expectRevert: " <> reason) [actual]
           case how of
             FrameReverted actual ->
               matchRevert actual $ fromMaybe

@@ -888,6 +888,7 @@ runSrcLookup (Just (SrcLookup f)) contracts addr pc = f contracts addr pc
 -- | Configuration options that need to be consulted at runtime
 data RuntimeConfig = RuntimeConfig
   { allowFFI :: Bool
+  , allowInternalExpectRevert :: Bool -- ^ Match a revert in the test's own frame
   , baseState :: BaseState
   , recordKeccakPreImgs :: Bool
   , arbitraryStorage :: Map Addr (Map W256 W256) -- ^ Concrete replay of arbitrary account storage
