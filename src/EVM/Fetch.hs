@@ -771,23 +771,14 @@ dispatch smt preSess rpcInfo q = do
       isAddressSpecial addr = LitAddr addr == cheatCode || LitAddr addr == consoleAddr
 
 
-getSolutions :: forall m . App m => SolverGroup -> Expr EWord -> Int -> Prop -> m (Maybe [W256])
-getSolutions solvers symExprPreSimp numBytes pathconditions = do
+-- | @Just []@ means the path is infeasible. 'Nothing' means enumeration was inconclusive.
+getSolutions :: App m => SolverGroup -> Expr EWord -> Int -> Prop -> m (Maybe [W256])
+getSolutions solvers expr numBytes pathconditions = do
   conf <- readConfig
-  liftIO $ do
-    let symExpr = Expr.concKeccakSimpExpr symExprPreSimp
-    -- when conf.debug $ putStrLn $ "Collecting solutions to symbolic query: " <> show symExpr
-    ret <- collectSolutions symExpr pathconditions conf
-    case ret of
-      Nothing -> pure Nothing
-      Just r -> case length r of
-        0 -> pure Nothing
-        _ -> pure $ Just r
-    where
-      collectSolutions :: Expr EWord -> Prop -> Config -> IO (Maybe [W256])
-      collectSolutions symExpr conds conf = do
-        let smt2 = assertProps conf [(PEq (Var "multiQueryVar") symExpr) .&& conds]
-        checkMulti solvers smt2 $ MultiSol { maxSols = conf.maxWidth , numBytes = numBytes , var = "multiQueryVar" }
+  let queryVar = "multiQueryVar"
+      symExpr = Expr.concKeccakSimpExpr expr
+      smt2 = assertProps conf [PEq (Var (pack queryVar)) symExpr .&& pathconditions]
+  liftIO $ checkMulti solvers smt2 MultiSol { maxSols = conf.maxWidth, numBytes, var = queryVar }
 
 -- | Which sides of a branch the path conditions allow. Each side is asked as
 -- execution records it when taken, which simplification can take apart, and a
