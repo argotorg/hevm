@@ -1051,12 +1051,14 @@ exec1 conf = do
                           let returnAddrs = filter $ \case
                                 Lit w -> w <= unsafeInto (maxBound :: Int) && isValidJumpDest vm (unsafeInto w)
                                 _ -> False
-                              -- reached again from the same call site: a loop, which must fork
-                              -- for the loop bound to apply, as its condition may be concrete
-                              inLoop = maybe False (\(_, old) -> returnAddrs old == returnAddrs vm.state.stack) seen
-                          merged <- if inLoop then pure False
+                              -- A fork at the loop head already checks the bound. If we came
+                              -- back without forking, this jump may be the only check.
+                              repeated old = old.depth == vm.exploration.exploreDepth
+                                          && returnAddrs old.stack == returnAddrs vm.state.stack
+                          merged <- if maybe False repeated seen then pure False
                             else Merge.tryMergeForwardJump conf (exec1 conf) (isValidJumpDest vm) vm.state.pc jumpTarget cond xs
-                          when merged $ assign (#exploration % #iterations % at loc) (Just (maybe 1 ((+ 1) . fst) seen, vm.state.stack))
+                          when merged $ assign (#exploration % #iterations % at loc) $
+                            Just (BranchVisit (maybe 0 (.visits) seen + 1) vm.state.stack vm.exploration.exploreDepth)
                           unless merged $ branchBounded conf cond jumpSym
                 in case eqT @t @Symbolic of
                      Just Refl -> symbolicMerge
@@ -4212,11 +4214,11 @@ instance VMOps Symbolic where
         let condSimp = Expr.simplify cond
         pushTo #constraints $ if v then Expr.simplifyProp (Lit 0 ./= condSimp)
                                    else Expr.simplifyProp (Lit 0 .== condSimp)
-        (iteration, _) <- use (#exploration % #iterations % at loc % non (0,[]))
+        iteration <- maybe 0 (.visits) <$> use (#exploration % #iterations % at loc)
         stack <- use (#state % #stack)
         assign (#exploration % #pathsVisited % at (loc, iteration)) (Just v)
-        let !visits = iteration + 1
-        assign (#exploration % #iterations % at loc) (Just (visits, stack))
+        depth <- use (#exploration % #exploreDepth)
+        assign (#exploration % #iterations % at loc) (Just (BranchVisit (iteration + 1) stack depth))
         continue v
       -- ends like a failed vm.assume: the leaf is skipped without a solver query
       runBothPaths _ _ Infeasible = do

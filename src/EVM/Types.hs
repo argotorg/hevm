@@ -819,12 +819,18 @@ data CheatState = CheatState
   }
   deriving (Generic, Show)
 
+-- | The number of visits to a branch and the stack and fork depth on its last visit.
+data BranchVisit = BranchVisit
+  { visits :: !Int
+  , stack :: [Expr EWord]
+  , depth :: !Int
+  } deriving (Show)
+
 -- | Bookkeeping for exploring symbolic paths. Ordinary concrete steps share
 -- this record as they update the running frame and gas counters.
 data ExplorationState = ExplorationState
   { pathsVisited   :: PathsVisited
-  , iterations     :: Map CodeLocation (Int, [Expr EWord])
-  -- ^ how many times we've visited a loc, and what the contents of the stack were when we were there last
+  , iterations     :: Map CodeLocation BranchVisit
   , simpConstraints :: ([Prop], [Prop])
   -- ^ earlier constraints, and them simplified, so a branch only simplifies what was added since
   , freshVar       :: Int
@@ -901,7 +907,7 @@ data Frame (t :: VMType) = Frame
   { context :: FrameContext
   , state   :: FrameState t
   , logs    :: [Expr Log] -- ^ the logs when the frame was entered, restored if it fails
-  , iterations :: Map CodeLocation (Int, [Expr EWord])
+  , iterations :: Map CodeLocation BranchVisit
     -- ^ the caller's loop counts, restored on return: each call counts its own, else
     -- repeated calls into a contract look like iterations of a loop
   }
