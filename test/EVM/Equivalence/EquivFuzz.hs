@@ -466,9 +466,17 @@ data Pair = Pair { progA :: [Stmt], progB :: [Stmt], mutation :: String }
 -- | A program and a mutation of it, with or without calls to unknown code
 genPair :: Calls -> Gen Pair
 genPair calls = do
-  a <- genProgram calls
-  (b, m) <- mutBlocks calls a
+  a <- genProgram calls `suchThat` withinBudget
+  (b, m) <- mutBlocks calls a `suchThat` (withinBudget . fst)
   pure $ Pair a b m
+  where
+    -- Equivalence compares paths from both programs. Sequential branches and
+    -- calls multiply the comparisons, even with a small nesting depth.
+    withinBudget ss = calls == NoCalls || sum (map weight (allStmts ss)) <= (3 :: Int)
+    weight If{} = 1
+    weight (Call _ FromCd{} _ _ _ _ _ _) = 3  -- enumerates several possible callees
+    weight Call{} = 1
+    weight _ = 0
 
 instance Arbitrary Pair where
   arbitrary = genPair StaticCalls

@@ -289,7 +289,7 @@ shareTerms props = (mapExpr (named table), reverse defs)
       in (Map.insert body name tbl, (name, body) : ds)
 
     termSize :: Expr EWord -> Int
-    termSize = getSum . foldExpr (const (Sum 1)) mempty
+    termSize = getSum . foldExprOnce (const (Sum 1)) mempty
 
     arithTerm :: Expr a -> [Expr EWord]
     arithTerm e = case e of
