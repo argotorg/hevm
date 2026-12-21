@@ -65,7 +65,10 @@ sameInput k1 k2 = case (k1.len, k2.len) of
     b = k2.input
     bytesEq 0 = PBool True
     bytesEq n = foldr1 (.&&) [chunk n i a .== chunk n i b | i <- [0, 32 .. n - 1]]
-    chunk n o = readBytes (unsafeInto (Prelude.min 32 (n - o))) (Lit o)
+    -- a whole word is one readWord in SMT, not a concat of 32 selects
+    chunk n o
+      | n - o >= 32 = readWord (Lit o)
+      | otherwise = readBytes (unsafeInto (n - o)) (Lit o)
     maxComparedLen = 1024
 
 congruenceProp :: (KeccakInput, KeccakInput) -> Prop
