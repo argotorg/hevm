@@ -48,13 +48,13 @@ module EVM.SMT.AbstractBase
 import Data.Containers.ListUtils (nubOrd)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Monoid (Sum(..))
 import Data.Text qualified as TS
 import Data.Text.Lazy.Builder
 
 import EVM.SMT.SMTLIB (sp, zero)
 import EVM.SMT.Types
 import EVM.Traversals
+import EVM.HashCons (memoFoldExpr)
 import EVM.Types (Prop(..), EType(EWord), Err, W256, Expr, Expr(Lit))
 import EVM.Types qualified as T
 
@@ -280,7 +280,8 @@ saturate props =
 shareTerms :: [Prop] -> (Expr EWord -> Expr EWord, [(TS.Text, Expr EWord)])
 shareTerms props = (mapExpr (named table), reverse defs)
   where
-    terms = List.sortOn termSize (collectFrom arithTerm props)
+    -- a term is higher than every term inside it, so those come first
+    terms = List.sortOn termHeight (collectFrom arithTerm props)
     (table, defs) = List.foldl' define (mempty, []) (zip [0 :: Int ..] terms)
     define (tbl, ds) (i, term) =
       let name = "arith_term_" <> TS.pack (show i)
@@ -288,8 +289,8 @@ shareTerms props = (mapExpr (named table), reverse defs)
           body = mapExpr (named tbl) term
       in (Map.insert body name tbl, (name, body) : ds)
 
-    termSize :: Expr EWord -> Int
-    termSize = getSum . foldExprOnce (const (Sum 1)) mempty
+    termHeight :: Expr EWord -> Int
+    termHeight = memoFoldExpr (\_ hs -> 1 + List.foldl' max 0 hs)
 
     arithTerm :: Expr a -> [Expr EWord]
     arithTerm e = case e of

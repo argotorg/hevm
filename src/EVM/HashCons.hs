@@ -25,6 +25,7 @@ module EVM.HashCons
   , setHashConsLimit
   , memoFixTraverse
   , memoMapExpr
+  , memoFoldExpr
   , AnyExpr(..)
   , nodeId
   , Seen
@@ -380,6 +381,25 @@ memoFixTraverse pass root = unsafePerformIO $ do
 {-# NOINLINE memoFixTraverse #-}
 
 data AnyExpr = forall x. AnyExpr (Expr x)
+
+-- | A bottom-up fold, given each node and the results of its children, that computes each
+-- shared node once
+memoFoldExpr :: forall r b . (forall a . Expr a -> [r] -> r) -> Expr b -> r
+memoFoldExpr f root = unsafePerformIO $ do
+  local <- newSNMemo
+  let goM :: Expr x -> IO r
+      goM n = do
+        sn <- stableName n
+        snMemoLookup local sn >>= \case
+          Just r -> pure r
+          Nothing -> do
+            rs <- newIORef []
+            _ <- mapChildrenM (\c -> do r <- goM c; modifyIORef' rs (r :); pure c) n
+            r <- evaluate . f n . reverse =<< readIORef rs
+            snMemoInsert local sn r
+            pure r
+  goM root
+{-# NOINLINE memoFoldExpr #-}
 
 -- | The id of a canonical node. Ids only grow, so a node keeps its id, or loses it when
 -- the tables are reset: a memo keyed by it misses then, but is never wrong.

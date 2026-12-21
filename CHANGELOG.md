@@ -308,6 +308,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out e.g. a copy into memory byte by byte in each lemma.
 - Collecting the variables and buffer reads an SMT query declares is linear in the number of props,
   instead of quadratic.
+- Naming the arithmetic terms of an abstract-arithmetic query no longer walks each term as a tree.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.
