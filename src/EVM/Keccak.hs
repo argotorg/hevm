@@ -7,6 +7,7 @@ module EVM.Keccak (keccakAssumptions, canonicalKeccaks, KeccakAssumptions(..), K
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Type.Equality ((:~:)(Refl))
 import Data.List (partition, tails)
 import Witch (unsafeInto)
 
@@ -14,7 +15,8 @@ import EVM.Traversals
 import EVM.Types
 import EVM.Expr
 import EVM.Keccak.Preimages
-import EVM.HashCons (memoMapProps)
+import EVM.HashCons (withMemoMap)
+import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 
 
 findKeccakPropsExprs :: [Prop] -> [Expr Buf] -> [Expr Storage] -> Set (Expr EWord)
@@ -81,27 +83,42 @@ maxComparedLen :: W256
 maxComparedLen = 1024
 
 -- | Rewrites each keccak of an input of concrete length up to 'maxComparedLen' to hash a
--- buffer built from the input's bytes, innermost keccaks first. Two programs that write the
+-- buffer built from the input's bytes, innermost keccaks first, and each word of bit fields to
+-- its 'bitFieldForm', with the bits the props force to zero. Two programs that write the
 -- same bytes in different ways then hash the same term, which the solver gets for free,
 -- instead of having to prove the inputs equal, hash by hash.
 canonicalKeccaks :: [Prop] -> [Prop]
-canonicalKeccaks = memoMapProps go
+canonicalKeccaks ps = withMemoMap go $ \m -> mapM (one m) ps
   where
+    -- a prop 'knownZeroBits' learns from keeps its term, and only that term's children change
+    one :: (forall x . Expr x -> IO (Expr x)) -> Prop -> IO Prop
+    one m p = case p of
+      PEq l@(Lit 0) x | isFact p -> PEq l <$> mapChildrenM m x
+      PEq x l@(Lit 0) | isFact p -> (`PEq` l) <$> mapChildrenM m x
+      _ -> mapPropChildrenM m p
+    zeros = knownZeroBits ps
+    isFact p = Prelude.not (Map.null (knownZeroBits [p]))
     go :: Expr a -> Expr a
-    go k@(Keccak b) = case bufLength b of
-      Lit n | n > 0, n <= maxComparedLen, canon <- canonicalInput n b, bufLength canon == Lit n -> Keccak canon
+    go e = case asWordRefl e of
+      Just Refl -> keccakWord (bitFieldFormWith zeros e)
+      Nothing -> e
+    keccakWord k@(Keccak b) = case bufLength b of
+      Lit n | n > 0, n <= maxComparedLen, canon <- canonicalInput zeros n b, bufLength canon == Lit n -> Keccak canon
       _ -> k
-    go e = e
+    keccakWord e = e
 
-canonicalInput :: W256 -> Expr Buf -> Expr Buf
-canonicalInput n b = foldl' chunk (ConcreteBuf "") [0, 32 .. n - 1]
+canonicalInput :: Map.Map (Expr EWord) W256 -> W256 -> Expr Buf -> Expr Buf
+canonicalInput zeros n b = foldl' chunk (ConcreteBuf "") [0, 32 .. n - 1]
   where
     chunk acc o
       | n - o >= 32 = writeWord (Lit o) (wordOf [byte (o + i) | i <- [0 .. 31]]) acc
       | otherwise = foldl' (\a i -> writeByte (Lit i) (byte i) a) acc [o .. n - 1]
-    byte i = readByte (Lit i) b
+    -- reading through a write leaves the written word's byte unsimplified
+    byte i = case readByte (Lit i) b of
+      IndexWord k w -> indexWord k w
+      x -> x
     wordOf bs@(IndexWord (Lit 0) v : _) | bs == [IndexWord (Lit k) v | k <- [0 .. 31]] = v
-    wordOf bs = joinBytes bs
+    wordOf bs = bitFieldFormWith zeros (joinBytes bs)
 
 -- | A keccak whose input has a concrete length of at most 'maxComparedLen' bytes, with the
 -- words of its input

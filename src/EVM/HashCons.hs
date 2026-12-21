@@ -26,6 +26,7 @@ module EVM.HashCons
   , memoFixTraverse
   , memoMapExpr
   , memoMapProps
+  , withMemoMap
   , memoFoldExpr
   , AnyExpr(..)
   , nodeId
@@ -419,10 +420,14 @@ memoMapExpr f root = unsafePerformIO $ do
 
 -- | 'memoMapExpr' over the expressions of several props, with one memo table for all of them
 memoMapProps :: (forall a . Expr a -> Expr a) -> [Prop] -> [Prop]
-memoMapProps f ps = unsafePerformIO $ do
+memoMapProps f ps = withMemoMap f (\goM -> mapM (mapPropChildrenM goM) ps)
+
+-- | Runs an action with 'memoMapExpr' of f as one memoized function, for any expressions
+withMemoMap :: (forall a . Expr a -> Expr a) -> ((forall x . Expr x -> IO (Expr x)) -> IO r) -> r
+withMemoMap f k = unsafePerformIO $ do
   Mapper goM <- newMapper f
-  mapM (mapPropChildrenM goM) ps
-{-# NOINLINE memoMapProps #-}
+  k goM
+{-# NOINLINE withMemoMap #-}
 
 newtype Mapper = Mapper (forall x . Expr x -> IO (Expr x))
 

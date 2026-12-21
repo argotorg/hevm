@@ -168,6 +168,26 @@ tests =
             assertEqual "keccaks of equal keccaks" c d
             assertBool "different lengths stay apart" (e /= f)
           ps -> assertFailure (show ps)
+    , testCase "same-bit-fields-same-term" $ do
+        let k = Var "k"
+            masked = Or (And (Lit (0x1f `shiftL` 64)) k) (And (Lit (0x7fffff `shiftL` 104)) (SHL (Lit 32) k))
+            shifted = Or (SHL (Lit 104) (And (Lit 0x7fffff) (SHR (Lit 72) k))) (SHL (Lit 64) (And (Lit 31) (SHR (Lit 64) k)))
+        assertEqual "the same bits of k" (Expr.bitFieldForm masked) (Expr.bitFieldForm shifted)
+        assertBool "a different field stays apart" (Expr.bitFieldForm masked /= Expr.bitFieldForm (SHL (Lit 64) (And (Lit 31) k)))
+    , testCase "zero-bits-from-props" $ do
+        let p = Var "p"
+            fact = PEq (Lit 0) (SHL (Lit 144) p)
+            hashOf w = Keccak (WriteWord (Lit 0) w (ConcreteBuf ""))
+            whole = hashOf (SHL (Lit 64) p)
+            high = hashOf (And (Lit (complement 0 `shiftL` 176)) (SHL (Lit 64) p))
+        case canonicalKeccaks [fact, PEq (Var "a") whole, PEq (Var "b") high] of
+          [f, PEq _ x, PEq _ y] -> do
+            assertEqual "the fact stays" fact f
+            assertEqual "equal under the fact" (show x) (show y)
+          ps -> assertFailure (show ps)
+        case canonicalKeccaks [PEq (Var "a") whole, PEq (Var "b") high] of
+          [PEq _ x, PEq _ y] -> assertBool "apart without it" (show x /= show y)
+          ps -> assertFailure (show ps)
     , testGroup "mixed-concrete-symbolic"
       [ testCase (show solver) $ runEnv (testEnv {config = testEnv.config {simp = False, keccakDistanceAll = True}}) $
           withSolvers solver 1 (Just 5) defMemLimit $ \s -> do

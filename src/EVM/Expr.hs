@@ -136,6 +136,10 @@ module EVM.Expr
   , containsNode
   , inRange
   , constPropagate
+  , bitFieldForm
+  , bitFieldFormWith
+  , knownZeroBits
+  , asWordRefl
   , concKeccakSimpExpr
   , concKeccakProps
   , concKeccakSimpProps
@@ -2440,30 +2444,14 @@ indexWord :: Expr EWord -> Expr EWord -> Expr Byte
 --                    indexWord 31 reads from the LSB
 --
 indexWord i@(Lit idx) e@(And (Lit mask) w)
-  -- if the mask is all 1s then read from the underlying word
-  -- we need this case to avoid overflow
-  | mask == fullWordMask = indexWord (Lit idx) w
-  -- if the index is a read from the masked region then read from the underlying word
-  | idx <= 31
-  , isPower2 (mask + 1)
-  , isByteAligned mask
-  , idx >= unmaskedBytes
-    = indexWord (Lit idx) w
-  -- if the read is outside of the masked region return 0
-  | idx <= 31
-  , isPower2 (mask + 1)
-  , isByteAligned mask
-  , idx < unmaskedBytes
-    = LitByte 0
-  -- if the mask is not a power of 2, or it does not align with a byte boundary return an abstract expression
+  -- a byte of the mask that keeps all or nothing of the word's byte
+  | idx <= 31, maskByte == 0 = LitByte 0
+  | idx <= 31, maskByte == 0xff = indexWord (Lit idx) w
   | idx <= 31 = IndexWord i e
   -- reads outside the range of the source word return 0
   | otherwise = LitByte 0
   where
-    isPower2 n = n .&. (n-1) == 0
-    fullWordMask = (2 ^ (256 :: W256)) - 1
-    unmaskedBytes = fromIntegral $ (countLeadingZeros mask) `Prelude.div` 8
-    isByteAligned m = (countLeadingZeros m) `Prelude.mod` 8 == 0
+    maskByte = shiftR mask (248 - unsafeInto idx * 8) .&. 0xff
 -- This pattern happens in Solidity for function selectors. Since Lit 0xfff... (28 bytes of 0xff)
 -- is masking the function selector, it can be simplified to just the function selector bytes. Remember,
 -- indexWord takes the MSB i-th byte when called with (indexWord i).
@@ -3083,6 +3071,107 @@ substWord :: Expr EWord -> Expr EWord -> Expr a -> Expr a
 substWord t r = mapExpr $ \e -> case asWordRefl e of
   Just Refl | e == t -> r
   _ -> e
+
+-- | The bits that props of the form @0 == e@ force to zero, per word: from a mask, a left shift
+-- and an or of such terms. Rewritten with what it states, such a prop would state nothing.
+knownZeroBits :: [Prop] -> Map.Map (Expr EWord) W256
+knownZeroBits = Map.fromListWith (.|.) . concatMap fromProp
+  where
+    fromProp :: Prop -> [(Expr EWord, W256)]
+    fromProp = \case
+      PEq (Lit 0) x -> zero maxBound x
+      PEq x (Lit 0) -> zero maxBound x
+      _ -> []
+    -- the bits of mask m of x are zero
+    zero :: W256 -> Expr EWord -> [(Expr EWord, W256)]
+    zero m = \case
+      Or a b -> zero m a <> zero m b
+      And (Lit k) x -> zero (m .&. k) x
+      SHL (Lit n) x | n < 256 -> zero (shiftR m (unsafeInto n)) x
+      Lit _ -> []
+      x -> [(x, m) | m /= 0]
+
+-- | The bytes of a JoinBytes, most significant first
+joinedBytes :: Expr EWord -> Maybe [Expr Byte]
+joinedBytes (JoinBytes b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15
+                       b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31) =
+  Just [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
+        b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31]
+joinedBytes _ = Nothing
+
+-- | Where a bit of a word comes from: a constant, a bit of another word, or more than one word
+data BitSrc = BitConst Bool | BitOf (Expr EWord) Int | BitMixed
+  deriving (Eq, Ord)
+
+-- | A word built of masks, shifts by constants, ors, and adds, as an or of masked shifts of the
+-- words its bits come from, sorted. Two such words with the same bits become the same term,
+-- however each was built. A bit from more than one word is fine as long as a mask clears it.
+bitFieldForm :: Expr EWord -> Expr EWord
+bitFieldForm = bitFieldFormWith mempty
+
+-- | 'bitFieldForm', with the bits of some words known to be zero, see 'knownZeroBits'
+bitFieldFormWith :: Map.Map (Expr EWord) W256 -> Expr EWord -> Expr EWord
+bitFieldFormWith zeros e
+  | isBitOp e, srcs <- bitSources (8 :: Int) e, BitMixed `V.notElem` srcs, srcs /= atom e = rebuild srcs
+  | otherwise = e
+  where
+    isBitOp = \case
+      And {} -> True; Or {} -> True; Add {} -> True; SHL (Lit _) _ -> True; SHR (Lit _) _ -> True
+      JoinBytes {} -> True
+      _ -> False
+    atom x = case Map.lookup x zeros of
+      Just m -> V.generate 256 (\i -> if testBit m i then BitConst False else BitOf x i)
+      Nothing -> V.generate 256 (BitOf x)
+    bitSources :: Int -> Expr EWord -> Vector BitSrc
+    bitSources depth x
+      | depth == 0 = atom x
+      | otherwise = case x of
+          Lit w -> V.generate 256 (BitConst . testBit w)
+          And a b -> V.zipWith andBit (inner a) (inner b)
+          Or a b -> V.zipWith orBit (inner a) (inner b)
+          Add a b -> addBits (inner a) (inner b)
+          SHL (Lit n) a -> let v = inner a in V.generate 256 (\i -> if unsafeInto i < n then BitConst False else v V.! (i - unsafeInto n))
+          SHR (Lit n) a -> let v = inner a in V.generate 256 (\i -> if n >= 256 || unsafeInto i + n > 255 then BitConst False else v V.! (i + unsafeInto n))
+          -- its first byte is the most significant
+          _ | Just bytes <- joinedBytes x, Just bs <- mapM byteBits bytes -> V.concat (reverse bs)
+            | otherwise -> atom x
+      where
+        inner = bitSources (depth - 1)
+        -- the 8 bits of a byte, least significant first
+        byteBits = \case
+          LitByte b -> Just $ V.generate 8 (BitConst . testBit b)
+          IndexWord (Lit k) w | k <= 31 -> Just $ V.slice (248 - 8 * unsafeInto k) 8 (inner w)
+          _ -> Nothing
+    andBit (BitConst False) _ = BitConst False
+    andBit _ (BitConst False) = BitConst False
+    andBit (BitConst True) y = y
+    andBit y (BitConst True) = y
+    andBit y z = if y == z then y else BitMixed
+    orBit (BitConst True) _ = BitConst True
+    orBit _ (BitConst True) = BitConst True
+    orBit (BitConst False) y = y
+    orBit y (BitConst False) = y
+    orBit y z = if y == z then y else BitMixed
+    -- below the lowest bit both sides may set, no carry: an or. From there on, anything
+    addBits a b = case V.findIndex id (V.zipWith (\y z -> y /= BitConst False && z /= BitConst False) a b) of
+      Nothing -> V.zipWith orBit a b
+      Just k -> V.imap (\i y -> if i < k then y else BitMixed) (V.zipWith orBit a b)
+    rebuild :: Vector BitSrc -> Expr EWord
+    rebuild srcs = case consts <> fields of
+        [] -> Lit 0
+        ts -> foldr1 Or ts
+      where
+        c = foldl' (\acc i -> if srcs V.! i == BitConst True then setBit acc i else acc) (0 :: W256) [0 .. 255]
+        consts = [Lit c | c /= 0]
+        groups = Map.fromListWith (flip (<>)) [((src, i - j), [i]) | (i, BitOf src j) <- zip [0 ..] (V.toList srcs)]
+        fields = [field src sh (foldl' setBit (0 :: W256) is) | ((src, sh), is) <- Map.toList groups]
+        field src sh mask
+          | sh == 0, mask == maxBound = src
+          | otherwise = And (Lit mask) (shifted src sh)
+        shifted src sh
+          | sh == 0 = src
+          | sh > 0 = SHL (Lit (unsafeInto sh)) src
+          | otherwise = SHR (Lit (unsafeInto (negate sh))) src
 
 asWordRefl :: Expr a -> Maybe (a :~: EWord)
 asWordRefl e = case exprType e of

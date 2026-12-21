@@ -319,6 +319,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directly.
 - Keccaks of inputs of a concrete length up to 1024 bytes hash a canonical buffer of their input's
   bytes before encoding, so keccaks of equal bytes, written differently, are the same SMT term.
+- Before encoding, a word built of masks, shifts by constants, ors and adds that cannot carry is
+  rewritten to one form per set of bits, so two such words with the same bits are the same SMT
+  term. Bits that a prop `0 == e` forces to zero, e.g. a padding check, count as zero.
+- A byte of a masked word simplifies to zero, or to the word's byte, where the mask's byte is
+  `0x00` or `0xff`.
 - The assumption that bytes read past a buffer's end are zero costs one subtraction and comparison
   per read at a symbolic offset, and a comparison with a constant per byte, instead of a comparison of
   two symbolic words per byte.
