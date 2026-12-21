@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-08ad2f72.js";
+            window.path_to_searchindex_js = "searchindex-f24aad1d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-db290892.js"></script>
@@ -851,6 +851,15 @@ contract MyContract is Test {
    [PASS] proveFail_allrevert_expected(uint256)
 </code></pre>
 <p>Which is now the expected outcome.</p>
+<h2 id="expecting-internal-reverts"><a class="header" href="#expecting-internal-reverts">Expecting internal reverts</a></h2>
+<p>By default, <code>vm.expectRevert</code> requires a call to a deeper frame. To test an
+internal function, set <code>allow_internal_expect_revert = true</code> in the active
+profile in <code>foundry.toml</code>. <code>hevm test</code> reads this setting through
+<code>forge config</code>. You can also pass <code>hevm test --allow-internal-expect-revert</code>
+when working with prebuilt artifacts without Forge.</p>
+<p>A matching internal revert rolls back the frame and ends its execution.
+Put each expected internal revert in a separate test. A missing revert or
+one with the wrong reason still fails the test.</p>
 <h2 id="panic-codes"><a class="header" href="#panic-codes">Panic Codes</a></h2>
 <p>Solidity generates <a href="https://docs.soliditylang.org/en/latest/control-structures.html#panic-via-assert-and-error-via-require">different panic
 codes</a>
