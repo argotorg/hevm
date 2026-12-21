@@ -1109,7 +1109,6 @@ exec1 conf = do
                   pure $ (\c -> c.nonce) =<< contr
 
                 newAddr <- createAddress from' nonce
-                _ <- accessAccountForGas newAddr
                 burn' cost $ do
                   initCode <- readMemory xOffset xSize
                   create from' this xSize gas' xValue xs newAddr initCode
@@ -1222,7 +1221,6 @@ exec1 conf = do
 
                       let (cost, gas') = costOfCreate fees availableGas xSize True
                       newAddr <- create2Address from' xSalt initCode
-                      _ <- accessAccountForGas newAddr
                       burn' cost $
                         create from' this xSize gas' xValue xs newAddr (ConcreteBuf initCode)
             _ -> underrun
@@ -3134,17 +3132,7 @@ create' self this xSize xGas xValue xs newAddr initCode = do
     assign (#state % #returndata) mempty
     pushTrace $ ErrorTrace CallDepthLimitReached
     next
-  -- are we deploying to an address that already has a contract?
-  -- note: the symbolic interpreter generates constraints ensuring that
-  -- symbolic storage keys cannot alias other storage keys, making this check
-  -- safe to perform statically
-  else if collision $ Map.lookup newAddr vm0.env.contracts
-  then burn' xGas $ do
-    assign' (#state % #stack) (literalWord 0 : xs)
-    assign (#state % #returndata) mempty
-    modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
-    next
-  -- do we have enough balance
+  -- Insufficient balance preserves the creator's nonce and the gas for init code.
   else branch (?conf).maxDepth (Expr.gt xValue this.balance) $ \case
       True -> do
         assign' (#state % #stack) (literalWord 0 : xs)
@@ -3153,18 +3141,25 @@ create' self this xSize xGas xValue xs newAddr initCode = do
         next
         touchAccount self
         touchAccount newAddr
-      -- are we overflowing the nonce
       False -> burn' xGas $ do
-        case parseInitCode initCode of
+        _ <- accessAccountForGas newAddr
+        if collision (Map.lookup newAddr vm0.env.contracts) then do
+          assign' (#state % #stack) (literalWord 0 : xs)
+          assign (#state % #returndata) mempty
+          modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
+          next
+        else case parseInitCode initCode of
           Nothing -> unexpectedSymArg "initcode must have a concrete prefix" ([] :: [Expr EWord])
           Just c -> do
+            -- The destination stays warm if the init code reverts.
+            subStateBeforeInit <- use (#tx % #subState)
             let
               newContract = initialContract c
               newContext  =
                 CreationContext { address   = newAddr
                                 , codehash  = newContract.codehash
                                 , createreversion = vm0.env.contracts
-                                , subState  = vm0.tx.subState
+                                , subState  = subStateBeforeInit
                                 }
 
             zoom (#env % #contracts) $ do
