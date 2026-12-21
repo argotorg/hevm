@@ -399,8 +399,21 @@ assertReads props benv senv = nubOrd $ concatMap assertRead allReads
   where
     assertRead :: (Expr EWord, Expr EWord, Expr Buf) -> [Prop]
     assertRead (_, Lit 0, _) = []
-    assertRead (idx, Lit sz, buf) = [PImpl (PGEq (Expr.add idx $ Lit offset) (bufLength buf)) (PEq (ReadByte (Expr.add idx $ Lit offset) buf) (LitByte 0)) | offset <- [(0::W256).. sz-1]]
+    assertRead (idx@(Lit _), Lit sz, buf) = [PImpl (PGEq (at k) len) (zeroAt k) | k <- [0 .. sz-1]]
+      where (at, len, zeroAt) = readParts idx buf
+    -- comparing two symbolic words for every byte is a 256-bit comparator per byte. Without
+    -- wrap-around, idx + k >= len iff idx >= len or k >= len - idx: with the subtraction and
+    -- the first comparison made once per read, each byte compares a word with a constant
+    assertRead (idx, Lit sz, buf) =
+      [PImpl (PAnd noWrap (POr past (PLEq (Sub len idx) (Lit k)))) (zeroAt k) | k <- [0 .. sz-1]]
+      where
+        (_, len, zeroAt) = readParts idx buf
+        noWrap = PLEq idx (Lit (maxBound - (sz - 1)))
+        past = PGEq idx len
     assertRead (_, _, _) = internalError "Cannot generate assertions for accesses of symbolic size"
+
+    readParts idx buf = (at, bufLength buf, \k -> PEq (ReadByte (at k) buf) (LitByte 0))
+      where at k = Expr.add idx (Lit k)
 
     allReads = filter keepRead $ nubOrd $ findBufferAccess props <> findBufferAccess (Map.elems benv) <> findBufferAccess (Map.elems senv)
 
