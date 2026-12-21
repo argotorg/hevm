@@ -212,8 +212,8 @@ assertPropsAbstract conf ps = do
 assertPropsHelperWith :: ArithEncoding -> Bool -> Bool -> [SMTEntry] -> [Prop]  -> Err SMT2
 assertPropsHelperWith arithEnc simp distAll extraDecls ps = fst <$> assertPropsHelperShared arithEnc simp distAll extraDecls ps
 
--- | Also returns the props as encoded, after CSE, with the definitions of the names they
--- use as equalities: together, every term the query mentions. The equalities are not asserted.
+-- | Also returns the props with buffers and stores named, and their definitions as
+-- equalities: together, every term the query mentions. The equalities are not asserted.
 assertPropsHelperShared :: ArithEncoding -> Bool -> Bool -> [SMTEntry] -> [Prop]  -> Err (SMT2, [Prop])
 assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
  encs <- mapM (propToSMTWith arithEnc) psShared
@@ -246,8 +246,9 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
     -- assumptions share too: each pair of keccaks repeats both inputs' words
     (sharedAll, wordDefs) = shareWords (psElim <> map Expr.hashConsProp keccAssump)
     (psShared, keccAssumpShared) = splitAt (length psElim) sharedAll
-    encodedPs = psShared
-      <> [PEq (Var n) b | (n, b) <- wordDefs]
+    -- before shareWords: the lemma generators recognise shapes such as a ceiling division
+    -- through the words inside an operation, which a shared word's name hides
+    encodedPs = psElim
       <> [PEq (GVar (BufVar i)) b | (i, b) <- Map.toList bufs]
       <> [PEq (GVar (StoreVar i)) b | (i, b) <- Map.toList stores]
 
