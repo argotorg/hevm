@@ -642,7 +642,7 @@ keccakInequalityTests = testGroup "Keccak simplification"
             separated = PAnd (PGEq (Sub (Keccak a) (Keccak b)) (Lit 256))
                              (PGEq (Sub (Keccak b) (Keccak a)) (Lit 256))
         -- Prove the distance premise for offsets below 256 separately from the storage read.
-        res <- checkSatWith equivConfig (PNeg separated)
+        res <- checkSatWith equivConfig {keccakDistanceAll = True} (PNeg separated)
         pure $ label name $ conjoin [simplified === Var "old", counterexample (show res) (isQed res)]
   , testProperty "near keccak inputs agree with SMT" $ withMaxSuccess 100 $
       forAll genNearKeccakInputs $ \(a, b) -> ioProperty $ do

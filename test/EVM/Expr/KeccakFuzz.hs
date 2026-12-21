@@ -82,7 +82,9 @@ checkSat :: [Prop] -> IO SMTResult
 checkSat = checkSatWith Bitwuzla
 
 checkSatWith :: Solver -> [Prop] -> IO SMTResult
-checkSatWith solver ps = runEnv (Env {config = defaultConfig {simp = False}}) $
+-- the simplifier keeps the slots of different keccaks apart, so the solver must assume it of
+-- the keccaks that simplification leaves outside a storage slot too
+checkSatWith solver ps = runEnv (Env {config = defaultConfig {simp = False, keccakDistanceAll = True}}) $
   withSolvers solver 1 (Just 5) defMemLimit $ \s -> checkSatWithProps s ps
 
 -- | Recovering a folded slot needs its keys above 255 to occur in the query, as when the
