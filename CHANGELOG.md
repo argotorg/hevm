@@ -315,6 +315,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uninterpreted function of its input words, with inverse functions back to the length and words.
 - Constant propagation substitutes known values inside a term that a prop pins to a constant, too,
   e.g. a calldata offset in `Add 35 offset < calldatasize` once `offset == 160` is known.
+- A byte read at a concrete index from a copy with a symbolic source offset reads the source
+  directly.
 - The assumption that bytes read past a buffer's end are zero costs one subtraction and comparison
   per read at a symbolic offset, and a comparison with a constant per byte, instead of a comparison of
   two symbolic words per byte.

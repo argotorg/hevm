@@ -490,6 +490,11 @@ readByte i@(Lit x) (CopySlice (Lit srcOffset) (Lit dstOffset) (Lit size) src dst
   = if x - dstOffset < size
     then readByte (Lit $ x - (dstOffset - srcOffset)) src
     else readByte i dst
+-- inside the copied region, from a symbolic source offset: SMT reads the source at the wrapped
+-- sum too
+readByte (Lit x) (CopySlice srcOffset (Lit dstOffset) (Lit size) src _)
+  | x - dstOffset < size
+  = readByte (add srcOffset (Lit $ x - dstOffset)) src
 readByte i@(Lit x) buf@(CopySlice _ (Lit dstOffset) (Lit size) _ dst)
   -- the byte we are trying to read is completely outside of the sliced region
   = if x - dstOffset >= size
