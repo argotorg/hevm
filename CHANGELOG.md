@@ -314,7 +314,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of one per pair, for inputs of a concrete length up to 1024 bytes: each hash is an
   uninterpreted function of its input words, with inverse functions back to the length and words.
 - Constant propagation substitutes known values inside a term that a prop pins to a constant, too,
-  e.g. a calldata offset in `Add 35 offset < calldatasize` once `offset == 160` is known.
+  e.g. a calldata offset in `Add 35 offset < calldatasize` once `offset == 160` is known. Terms with
+  a keccak in them stay as they are.
 - A byte read at a concrete index from a copy with a symbolic source offset reads the source
   directly.
 - Keccaks of inputs of a concrete length up to 1024 bytes hash a canonical buffer of their input's

@@ -159,7 +159,7 @@ import Prelude hiding (LT, GT, exp, drop, take, not, and, or, div, mod, min, max
 import Prelude qualified (div, mod, not, take, min, max)
 import Control.Monad (guard, unless, when)
 import Control.Monad.ST (ST)
-import Control.Monad.State (put, get, execState, State)
+import Control.Monad.State (put, get, gets, modify', evalState, execState, State)
 import Data.Bits hiding (And, Xor, xor)
 import Data.Bits qualified (xor)
 import Data.ByteString (ByteString)
@@ -2601,11 +2601,12 @@ constPropagate ps =
     else [PBool False]
   where
     -- Fixes the values of the constants. Their props were substituted away, so a pinned term's
-    -- own subterms are substituted here
+    -- own subterms are substituted here. Not with a keccak in it: made concrete, it would drop out,
+    -- and with it what the solver knows of that hash's preimage
     fixVals :: ConstState -> [Prop]
     fixVals cs = Map.foldrWithKey (\k v acc -> peq (Lit v) (inner cs k) : acc) [] cs.values
     inner cs k
-      | all isVar (Map.keys cs.values) = k
+      | all isVar (Map.keys cs.values) || containsNode (\case Keccak _ -> True; _ -> False) k = k
       | otherwise = runIdentity (mapChildrenM (Identity . mapExpr (subsTerm cs)) k)
 
     -- Substitutes the constants in the props.
@@ -3162,7 +3163,7 @@ bitFieldForm = bitFieldFormWith mempty
 -- | 'bitFieldForm', with the bits of some words known to be zero, see 'knownZeroBits'
 bitFieldFormWith :: Map.Map (Expr EWord) W256 -> Expr EWord -> Expr EWord
 bitFieldFormWith zeros e
-  | isBitOp e, srcs <- bitSources (8 :: Int) e, BitMixed `V.notElem` srcs, srcs /= atom e = rebuild srcs
+  | isBitOp e, srcs <- evalState (bitSources (8 :: Int) e) mempty, BitMixed `V.notElem` srcs, srcs /= atom e = rebuild srcs
   | otherwise = e
   where
     isBitOp = \case
@@ -3172,25 +3173,32 @@ bitFieldFormWith zeros e
     atom x = case Map.lookup x zeros of
       Just m -> V.generate 256 (\i -> if testBit m i then BitConst False else BitOf x i)
       Nothing -> V.generate 256 (BitOf x)
-    bitSources :: Int -> Expr EWord -> Vector BitSrc
+    -- memoized: each of a JoinBytes' 32 bytes can come from the same word
+    bitSources :: Int -> Expr EWord -> State (Map.Map (Int, Expr EWord) (Vector BitSrc)) (Vector BitSrc)
     bitSources depth x
-      | depth == 0 = atom x
-      | otherwise = case x of
-          Lit w -> V.generate 256 (BitConst . testBit w)
-          And a b -> V.zipWith andBit (inner a) (inner b)
-          Or a b -> V.zipWith orBit (inner a) (inner b)
-          Add a b -> addBits (inner a) (inner b)
-          SHL (Lit n) a -> let v = inner a in V.generate 256 (\i -> if unsafeInto i < n then BitConst False else v V.! (i - unsafeInto n))
-          SHR (Lit n) a -> let v = inner a in V.generate 256 (\i -> if n >= 256 || unsafeInto i + n > 255 then BitConst False else v V.! (i + unsafeInto n))
-          -- its first byte is the most significant
-          _ | Just bytes <- joinedBytes x, Just bs <- mapM byteBits bytes -> V.concat (reverse bs)
-            | otherwise -> atom x
+      | depth == 0 = pure (atom x)
+      | otherwise = gets (Map.lookup (depth, x)) >>= \case
+          Just v -> pure v
+          Nothing -> do
+            v <- sources
+            modify' (Map.insert (depth, x) v)
+            pure v
       where
+        sources = case x of
+          Lit w -> pure $ V.generate 256 (BitConst . testBit w)
+          And a b -> V.zipWith andBit <$> inner a <*> inner b
+          Or a b -> V.zipWith orBit <$> inner a <*> inner b
+          Add a b -> addBits <$> inner a <*> inner b
+          SHL (Lit n) a -> inner a <&> \v -> V.generate 256 (\i -> if unsafeInto i < n then BitConst False else v V.! (i - unsafeInto n))
+          SHR (Lit n) a -> inner a <&> \v -> V.generate 256 (\i -> if n >= 256 || unsafeInto i + n > 255 then BitConst False else v V.! (i + unsafeInto n))
+          -- its first byte is the most significant
+          _ | Just bytes <- joinedBytes x, Just bs <- mapM byteBits bytes -> V.concat . reverse <$> sequence bs
+            | otherwise -> pure (atom x)
         inner = bitSources (depth - 1)
         -- the 8 bits of a byte, least significant first
         byteBits = \case
-          LitByte b -> Just $ V.generate 8 (BitConst . testBit b)
-          IndexWord (Lit k) w | k <= 31 -> Just $ V.slice (248 - 8 * unsafeInto k) 8 (inner w)
+          LitByte b -> Just . pure $ V.generate 8 (BitConst . testBit b)
+          IndexWord (Lit k) w | k <= 31 -> Just $ V.slice (248 - 8 * unsafeInto k) 8 <$> inner w
           _ -> Nothing
     andBit (BitConst False) _ = BitConst False
     andBit _ (BitConst False) = BitConst False

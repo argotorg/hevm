@@ -242,7 +242,7 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
 
   where
     ps = (if simp then Expr.concKeccakSimpProps else Expr.concKeccakProps) canonical
-    canonical = canonicalKeccaks psPreConc
+    canonical = if simp then canonicalKeccaks psPreConc else psPreConc
     (psElim, bufs, stores) = eliminateProps ps
     -- declarations come from psElim: the shared names are defined, not declared. The keccak
     -- assumptions share too: each pair of keccaks repeats both inputs' words
@@ -303,7 +303,7 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
 
     -- assert that reads beyond size of buffer & storage is zero
     readAssumes = do
-      assumps <- mapM (assertSMTWith arithEnc) $ assertReads psElim bufs stores
+      assumps <- mapM (assertSMTWith arithEnc) $ assertReads simp psElim bufs stores
       pure (SMTComment "read assumptions" : assumps)
 
     cexInfo :: StorageReads -> CexVars
@@ -433,8 +433,8 @@ keccakByWords enc ks = do
 -- | Asserts that buffer reads beyond the size of the buffer are equal
 -- to zero. Looks for buffer reads in the a list of given predicates
 -- and the buffer and storage environments.
-assertReads :: [Prop] -> BufEnv -> StoreEnv -> [Prop]
-assertReads props benv senv = nubOrd $ concatMap assertRead allReads
+assertReads :: Bool -> [Prop] -> BufEnv -> StoreEnv -> [Prop]
+assertReads simp props benv senv = nubOrd $ concatMap assertRead allReads
   where
     assertRead :: (Expr EWord, Expr EWord, Expr Buf) -> [Prop]
     assertRead (_, Lit 0, _) = []
@@ -455,7 +455,7 @@ assertReads props benv senv = nubOrd $ concatMap assertRead allReads
 
     readParts idx buf = (at, bufLength buf, \k -> PEq (ReadByte (at k) buf) (LitByte 0))
       -- folded into the offset, as the reads themselves are, so that a byte read is the same term
-      where at k = Expr.simplify (Expr.add idx (Lit k))
+      where at k = (if simp then Expr.simplify else id) (Expr.add idx (Lit k))
 
     allReads = filter keepRead $ nubOrd $ findBufferAccess props <> findBufferAccess (Map.elems benv) <> findBufferAccess (Map.elems senv)
 

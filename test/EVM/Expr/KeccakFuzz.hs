@@ -16,6 +16,7 @@ import Test.Tasty.QuickCheck (testProperty, QuickCheckTests(..))
 import EVM.Effects (Env(..), Config(..), defaultConfig, runEnv)
 import EVM.Expr qualified as Expr
 import EVM.Expr.Generator ()
+import EVM.Keccak (canonicalKeccaks)
 import EVM.Solvers (Solver(..), withSolvers, checkSatWithProps, defMemLimit)
 import EVM.Types hiding (Env, Case)
 
@@ -83,9 +84,10 @@ checkSat = checkSatWith Bitwuzla
 
 checkSatWith :: Solver -> [Prop] -> IO SMTResult
 -- the simplifier keeps the slots of different keccaks apart, so the solver must assume it of
--- the keccaks that simplification leaves outside a storage slot too
+-- the keccaks that simplification leaves outside a storage slot too. Without simp the encoder
+-- does not canonicalize keccaks, so that is done here, to fuzz it
 checkSatWith solver ps = runEnv (Env {config = defaultConfig {simp = False, keccakDistanceAll = True}}) $
-  withSolvers solver 1 (Just 5) defMemLimit $ \s -> checkSatWithProps s ps
+  withSolvers solver 1 (Just 5) defMemLimit $ \s -> checkSatWithProps s (canonicalKeccaks ps)
 
 -- | Recovering a folded slot needs its keys above 255 to occur in the query, as when the
 -- program compares against them

@@ -174,6 +174,18 @@ tests =
             shifted = Or (SHL (Lit 104) (And (Lit 0x7fffff) (SHR (Lit 72) k))) (SHL (Lit 64) (And (Lit 31) (SHR (Lit 64) k)))
         assertEqual "the same bits of k" (Expr.bitFieldForm masked) (Expr.bitFieldForm shifted)
         assertBool "a different field stays apart" (Expr.bitFieldForm masked /= Expr.bitFieldForm (SHL (Lit 64) (And (Lit 31) k)))
+    , testCase "no-canonical-form-without-simp" $ do
+        let k = Var "k"
+            query simp w = formatSMT2 $ fromRight (internalError "Must succeed") $
+              assertProps testEnv.config {simp} [PEq (Var "a") w]
+            (whole, twice) = (And (Lit 0xff) k, And (Lit 0xff) (And (Lit 0xffff) k))
+        assertEqual "one form with simp" (query True whole) (query True twice)
+        assertBool "left as written without simp" (query False whole /= query False twice)
+    , testCase "bit-fields-of-nested-byte-shuffles" $ do
+        let shuffle w = Expr.joinBytes [IndexWord (Lit (fromIntegral ((j * 7 + 3) `mod` 32 :: Int))) w | j <- [0 .. 31]]
+            nested = iterate (\w -> shuffle (Add w (Var "r"))) (Var "p") !! 8
+        res <- timeout 10_000_000 $ evaluate (Expr.bitFieldForm nested == nested)
+        assertBool "each source word must be visited once" (isJust res)
     , testCase "word-read-at-symbolic-offset-same-keccak" $ do
         let off = Add (Lit 36) (ReadWord (Lit 132) (AbstractBuf "txdata"))
             loaded = Keccak (WriteWord (Lit 0) (ReadWord off (AbstractBuf "txdata")) (ConcreteBuf ""))
@@ -239,12 +251,17 @@ tests =
             buf = AbstractBuf "buf"
             mem = WriteWord (Lit 32) kb (WriteWord (Lit 0) ka (ConcreteBuf ""))
             loadAt off = SLoad (ReadWord off mem) (AbstractStore (SymAddr "c") Nothing)
-            unsat name props = testCase name $ do
-              res <- runEnv (testEnv {config = testEnv.config {simp = False}}) $
-                withSolvers Bitwuzla 1 (Just 10) defMemLimit $ \s -> checkSatWithProps s props
-              assertBool ("expected unsat, got " <> show res) (isQed res)
+            unsat name props = testCase name $
+              forM_ [("raw", False, props), ("canonical", False, canonicalKeccaks props), ("simplified", True, props)] $
+                \(mode, simp, ps) -> do
+                  res <- runEnv (testEnv {config = testEnv.config {simp}}) $
+                    withSolvers Bitwuzla 1 (Just 10) defMemLimit $ \s -> checkSatWithProps s ps
+                  assertBool (mode <> ": expected unsat, got " <> show res) (isQed res)
         in
-        [ unsat "zero-bits-of-shifted-word"
+        [ let digest = Lit (keccak' (word256Bytes 1000))
+          in unsat "preimage-of-pinned-keccak"
+            [PEq x (Lit 1000), PEq (hash x) digest, PEq (hash y) digest, PNeg (PEq y (Lit 1000))]
+        , unsat "zero-bits-of-shifted-word"
             [PEq (Lit 0) (And (Lit 0xff00) (SHL (Lit 8) x)), PNeg (PEq x (Lit 0)), PLT x (Lit 5)]
         , unsat "zero-bits-of-masked-word"
             [PEq (SHL (Lit 144) (And (Lit 0xffff) x)) (Lit 0), PNeg (PEq x (Lit 0)), PLT x (Lit 5)]
