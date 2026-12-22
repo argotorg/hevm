@@ -27,6 +27,9 @@ import Data.Vector qualified as V
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck
+  ( Arbitrary(..), Positive(..), Property, chooseInt, counterexample, frequency
+  , ioProperty, listOf, shrinkList, testProperty, vectorOf, within
+  )
 
 import EVM.ABI (Sig(..))
 import EVM.Dapp (emptyDapp)
