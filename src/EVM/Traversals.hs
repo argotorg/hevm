@@ -178,6 +178,10 @@ mapPropsSharedM f ps = evalStateT (traverse (mapPropChildrenM go) ps) IM.empty
           r <- lift (f new)
           pure $! hashConsExpr r
 
+-- | 'mapProp' with 'mapExprShared', so terms that share subterms stay DAGs
+mapPropShared :: StaticPtr Rewrite -> Prop -> Prop
+mapPropShared pass = runIdentity . mapPropChildrenM (Identity . mapExprShared pass)
+
 mapEContractM :: Monad m => (forall a . Expr a -> m (Expr a)) -> Expr EContract -> m (Expr EContract)
 mapEContractM _ g@(GVar _) = pure g
 mapEContractM f c = mapChildrenM (mapExprM f) c

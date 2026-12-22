@@ -642,7 +642,7 @@ keccakInequalityTests = testGroup "Keccak simplification"
             separated = PAnd (PGEq (Sub (Keccak a) (Keccak b)) (Lit 256))
                              (PGEq (Sub (Keccak b) (Keccak a)) (Lit 256))
         -- Prove the distance premise for offsets below 256 separately from the storage read.
-        res <- checkSatWith equivConfig (PNeg separated)
+        res <- checkSatWith equivConfig {keccakDistanceAll = True} (PNeg separated)
         pure $ label name $ conjoin [simplified === Var "old", counterexample (show res) (isQed res)]
   , testProperty "near keccak inputs agree with SMT" $ withMaxSuccess 100 $
       forAll genNearKeccakInputs $ \(a, b) -> ioProperty $ do
@@ -1489,6 +1489,39 @@ constantPropagationTests = testGroup "isUnsat-concrete-tests"
       mustContainFalse (Expr.simplifyProps t)
       assertEqual "the other uses become concrete" [PLT (Var "y") (Lit 8), PEq (Lit 1) idx]
         (filter (/= PBool True) (Expr.simplifyProps [PEq (Lit 1) idx, PLT (Var "y") slot]))
+  , testCase "pinned-calldata-word-substituted" $ do
+      let off = ReadWord (Lit 132) (AbstractBuf "txdata")
+          len = BufLength (AbstractBuf "txdata")
+          t = [PEq (Lit 1) (SLT (Add (Lit 35) off) len), PEq (Lit 160) off]
+      assertEqual "the other uses become concrete" [PEq (Lit 1) (SLT (Lit 195) len), PEq (Lit 160) off]
+        (filter (/= PBool True) (Expr.simplifyProps t))
+  , testCase "word-write-hides-concrete-bytes" $ do
+      let fmp = ConcreteBuf (BS.replicate 95 0 <> BS.pack [0x80])
+          zeros = ConcreteBuf (BS.replicate 96 0)
+          mem base = Expr.writeWord (Lit 64) (Var "m0") (Expr.writeWord (Lit 96) (Var "m1") base)
+      assertEqual "the hidden byte is zeroed" (mem zeros) (mem fmp)
+      assertEqual "a visible byte stays" (Expr.writeWord (Lit 0) (Var "x") fmp)
+        (WriteWord (Lit 0) (Var "x") fmp)
+  , testCase "byte-of-or-from-one-side" $ do
+      let h = Var "h"
+          low = 2 ^ (112 :: Int) - 1 :: W256
+          w = Or (And (Lit low) (Not h)) (And (Lit (complement low)) h)
+      assertEqual "a high byte comes from h" (IndexWord (Lit 2) h) (Expr.indexWord (Lit 2) w)
+      assertEqual "a low byte comes from not h" (IndexWord (Lit 31) (Not h)) (Expr.indexWord (Lit 31) w)
+      let mixed = Or (And (Lit (2 ^ (116 :: Int) - 1)) (Not h)) (And (Lit (complement (2 ^ (116 :: Int) - 1))) h)
+      assertEqual "a byte across the boundary stays" (IndexWord (Lit 17) mixed) (Expr.indexWord (Lit 17) mixed)
+  , testCase "bounded-offset-clamp-decided" $ do
+      let off = ReadWord (Lit 132) (AbstractBuf "txdata")
+          top = maxBound - 197 :: W256
+          clamp = ITE (LT (Lit top) (Add (Lit 3024) off)) (Lit top) (Add (Lit 3024) off)
+          used = PEq (Var "x") clamp
+      assertEqual "below the bound, the clamp goes" [PLEq off (Lit 0xffffffffffffffff), PEq (Var "x") (Add (Lit 3024) off)]
+        (Expr.simplifyProps [PLEq off (Lit 0xffffffffffffffff), used])
+      assertBool "unbounded, it stays" (used `elem` Expr.simplifyProps [used])
+      let len = BufLength (AbstractBuf "txdata")
+          viaLength = [PLT len (Lit 0x1000000), PLEq (Lit 164) len, PLEq off (Sub len (Lit 36))]
+      assertBool "bounded through the calldata size, it goes"
+        (PEq (Var "x") (Add (Lit 3024) off) `elem` Expr.simplifyProps (viaLength <> [used]))
   , testCase "disjunction-right-false" $
       let
         t = [PEq (Var "x") (Lit 1), POr (PEq (Var "y") (Lit 1)) (PEq (Var "x") (Lit 0)), PEq (Var "y") (Lit 2)]

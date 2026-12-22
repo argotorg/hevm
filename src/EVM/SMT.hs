@@ -47,6 +47,7 @@ import Data.List.NonEmpty qualified as NonEmpty
 import Data.Maybe (fromJust, fromMaybe, listToMaybe)
 import Data.Either.Extra (fromRight')
 import Data.Map.Strict (Map)
+import Data.Map.Lazy qualified as LMap
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -64,11 +65,16 @@ import Numeric (readHex, readBin, showHex)
 import Witch (into, unsafeInto)
 import EVM.Format (formatProp)
 
+import Data.Bifunctor (first)
 import EVM.CSE
 import EVM.Expr (bufLengthEnv, bufLength, minLength, inRange)
 import EVM.Expr qualified as Expr
-import EVM.Keccak (keccakAssumptions, concreteKeccaks, findKeccakPropsExprs)
+import EVM.Keccak (keccakAssumptions, canonicalKeccaks, KeccakAssumptions(..), KeccakWords(..), concreteKeccaks, findKeccakPropsExprs)
 import EVM.Traversals
+import EVM.Traversals.Children (mapPropChildrenM)
+import EVM.HashCons (memoFoldExpr)
+import Data.Functor.Const (Const(..))
+import Data.Monoid (Sum(..))
 import EVM.Types
 import EVM.Effects
 import EVM.SMT.Types
@@ -108,7 +114,13 @@ getVar cex name = fromJust $ Map.lookup (Var name) cex.vars
 formatSMT2 :: SMT2 -> Text
 formatSMT2 (SMT2 (SMTScript entries) _ ps) = expr <> smt2
  where
- expr = T.concat [T.singleton ';', T.replace "\n" "\n;" $ T.pack . TS.unpack $  TS.unlines (fmap formatProp ps)]
+ expr = T.concat [T.singleton ';', T.replace "\n" "\n;" $ T.pack . TS.unpack $  TS.unlines (fmap formatSmall ps)]
+ -- printed as a tree, a prop with shared subterms can be exponentially larger than the query
+ formatSmall p
+   | treeSize p <= maxPrinted = formatProp p
+   | otherwise = "prop not printed, over " <> TS.pack (show maxPrinted) <> " nodes as a tree"
+ maxPrinted = 100000 :: Int
+ treeSize = getSum . getConst . mapPropChildrenM (Const . Sum . memoFoldExpr (\_ cs -> min (maxPrinted + 1) (1 + sum cs)))
  smt2 = T.unlines (fmap toText entries)
 
 -- | Reads all intermediate variables from the builder state and produces SMT declaring them as constants
@@ -150,9 +162,9 @@ decompose conf props = case Expr.decomposeStorageProps props of
 --         need unconcretized Props
 assertProps :: Config -> [Prop] -> Err SMT2
 assertProps conf ps =
-  if not conf.simp then assertPropsHelperWith ConcreteArith False [] ps
+  if not conf.simp then assertPropsHelperWith ConcreteArith False conf.keccakDistanceAll [] ps
   else let (decomposed, stores) = decompose conf ps
-       in (<> SMT2 mempty stores mempty) <$> assertPropsHelperWith ConcreteArith True [] decomposed
+       in (<> SMT2 mempty stores mempty) <$> assertPropsHelperWith ConcreteArith True conf.keccakDistanceAll [] decomposed
 
 data AbstractQuery = AbstractQuery
   { query :: SMT2
@@ -170,10 +182,9 @@ data AbstractQuery = AbstractQuery
 -- | Assert props with abstract div/mod/mul (uninterpreted functions + lemmas).
 assertPropsAbstract :: Config -> [Prop] -> Err AbstractQuery
 assertPropsAbstract conf ps = do
-  base@(SMT2 _ _ goalPs) <- (<> SMT2 mempty decompStores mempty) <$> assertPropsHelperWith AbstractArith conf.simp divModAbstractDecls psDecomp
-  -- Lemmas and ground truth come from the helper's concretized props, the ones
-  -- the goal is encoded from: raw props can keep storage reads that simplify
-  -- away in the goal, so their terms would not match.
+  (base, goalPs) <- first (<> SMT2 mempty decompStores mempty) <$> assertPropsHelperShared AbstractArith conf.simp conf.keccakDistanceAll divModAbstractDecls psDecomp
+  -- Lemmas and ground truth come from the terms the goal is encoded from, after CSE: raw
+  -- props keep storage reads that simplify away, and inline every buffer in every lemma.
   let (share, terms) = shareTerms goalPs
       enc = exprToSMTWith AbstractArith . share
   termDefs <- mapM defineTerm terms
@@ -199,8 +210,13 @@ assertPropsAbstract conf ps = do
 -- Note: we need a version that does NOT call simplify,
 -- because we make use of it to verify the correctness of our simplification
 -- passes through property-based testing.
-assertPropsHelperWith :: ArithEncoding -> Bool -> [SMTEntry] -> [Prop]  -> Err SMT2
-assertPropsHelperWith arithEnc simp extraDecls psPreConc = do
+assertPropsHelperWith :: ArithEncoding -> Bool -> Bool -> [SMTEntry] -> [Prop]  -> Err SMT2
+assertPropsHelperWith arithEnc simp distAll extraDecls ps = fst <$> assertPropsHelperShared arithEnc simp distAll extraDecls ps
+
+-- | Also returns the props with buffers and stores named, and their definitions as
+-- equalities: together, every term the query mentions. The equalities are not asserted.
+assertPropsHelperShared :: ArithEncoding -> Bool -> Bool -> [SMTEntry] -> [Prop]  -> Err (SMT2, [Prop])
+assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
  encs <- mapM (propToSMTWith arithEnc) psShared
  intermediates <- declareIntermediatesWith arithEnc bufs stores
  sharedDefs <- mapM (\(name, body) -> do
@@ -208,14 +224,14 @@ assertPropsHelperWith arithEnc simp extraDecls psPreConc = do
    pure $ SMTCommand $ "(define-fun " <> fromText name <> " () (_ BitVec 256) " <> encoded <> ")") wordDefs
  readAssumes' <- readAssumes
  keccakAssertions' <- keccakAssertions
- frameCtxs <- (declareFrameContext . nubOrd $ foldl' (<>) [] frameCtx)
- blockCtxs <- (declareBlockContext . nubOrd $ foldl' (<>) [] blockCtx)
- pure $ prelude
+ frameCtxs <- (declareFrameContext . nubOrd $ concat frameCtx)
+ blockCtxs <- (declareBlockContext . nubOrd $ concat blockCtx)
+ pure . (, encodedPs) $ prelude
   <> SMT2 (SMTScript extraDecls) mempty mempty
   <> SMT2 (SMTScript (declareAbstractStores abstractStores)) mempty mempty
   <> declareConstrainAddrs addresses
   <> (declareBufs toDeclarePsElim bufs stores)
-  <> (declareVars . nubOrd $ foldl' (<>) [] allVars)
+  <> (declareVars . nubOrd $ concat allVars)
   <> frameCtxs
   <> blockCtxs
   <> SMT2 (SMTScript intermediates) mempty mempty
@@ -225,10 +241,18 @@ assertPropsHelperWith arithEnc simp extraDecls psPreConc = do
   <> SMT2 (SMTScript (fmap (\p -> SMTCommand("(assert " <> p <> ")")) encs)) (cexInfo storageReads) ps
 
   where
-    ps = if simp then Expr.concKeccakSimpProps psPreConc else Expr.concKeccakProps psPreConc
+    ps = (if simp then Expr.concKeccakSimpProps else Expr.concKeccakProps) canonical
+    canonical = if simp then canonicalKeccaks psPreConc else psPreConc
     (psElim, bufs, stores) = eliminateProps ps
-    -- declarations come from psElim: the shared names are defined, not declared
-    (psShared, wordDefs) = shareWords psElim
+    -- declarations come from psElim: the shared names are defined, not declared. The keccak
+    -- assumptions share too: each pair of keccaks repeats both inputs' words
+    (sharedAll, wordDefs) = shareWords (psElim <> map Expr.hashConsProp keccAssump)
+    (psShared, keccAssumpShared) = splitAt (length psElim) sharedAll
+    -- before shareWords: the lemma generators recognise shapes such as a ceiling division
+    -- through the words inside an operation, which a shared word's name hides
+    encodedPs = psElim
+      <> [PEq (GVar (BufVar i)) b | (i, b) <- Map.toList bufs]
+      <> [PEq (GVar (StoreVar i)) b | (i, b) <- Map.toList stores]
 
     -- Props storing info that need declaration(s)
     toDeclarePs     = ps <> keccAssump <> keccComp
@@ -248,18 +272,38 @@ assertPropsHelperWith arithEnc simp extraDecls psPreConc = do
 
     -- Keccak assertions: concrete values, distance between pairs, injectivity, etc.
     --      This will make sure concrete values of Keccak are asserted, if they can be computed (i.e. can be concretized)
-    concreteKecc = concreteKeccaks psPreConc
+    -- canonicalization can make an input concrete, whose hash is then only a literal in ps
+    concreteKecc = concreteKeccaks (psPreConc <> canonical)
     allKeccaks = (findKeccakPropsExprs psElim bufVals storeVals) <> Set.map (Keccak . fst) concreteKecc
-    keccAssump = keccakAssumptions bufs $ Set.toList allKeccaks
+    kAssump = keccakAssumptions (\k -> distAll || Set.member k slotKeccaks) bufs $ Set.toList allKeccaks
+    keccAssump = kAssump.props
+    slotKeccaks = Set.unions $ map (foldTermOnce inSlot mempty) psElim
+      <> map (foldTermOnce inSlot mempty) bufVals <> map (foldTermOnce inSlot mempty) storeVals
+    inSlot :: Expr a -> Set (Expr EWord)
+    inSlot = \case
+      SLoad slot _ -> keccaksIn slot
+      SStore slot _ _ -> keccaksIn slot
+      _ -> mempty
+    -- the keccaks a slot's value can come from, also through memory and storage, but not
+    -- those that are only hashed again
+    keccaksIn :: Expr a -> Set (Expr EWord)
+    keccaksIn = memoFoldExpr $ \e inChildren -> case e of
+      Keccak _ -> Set.singleton e
+      GVar (BufVar n) -> Map.findWithDefault mempty n bufKeccaks
+      GVar (StoreVar n) -> Map.findWithDefault mempty n storeKeccaks
+      _ -> Set.unions inChildren
+    bufKeccaks = LMap.map keccaksIn bufs
+    storeKeccaks = LMap.map keccaksIn stores
     keccComp = [(PEq (Lit l) (Keccak buf)) | (buf, l) <- Set.toList concreteKecc]
     keccakAssertions = do
-      assumps <- mapM (assertSMTWith arithEnc) keccAssump
+      assumps <- mapM (assertSMTWith arithEnc) keccAssumpShared
+      byWords <- keccakByWords arithEnc kAssump.byWords
       comps <- mapM (assertSMTWith arithEnc) keccComp
-      pure $ ((SMTComment "keccak assumptions") : assumps) <> ((SMTComment "keccak computations") : comps)
+      pure $ ((SMTComment "keccak assumptions") : assumps) <> byWords <> ((SMTComment "keccak computations") : comps)
 
     -- assert that reads beyond size of buffer & storage is zero
     readAssumes = do
-      assumps <- mapM (assertSMTWith arithEnc) $ assertReads psElim bufs stores
+      assumps <- mapM (assertSMTWith arithEnc) $ assertReads simp psElim bufs stores
       pure (SMTComment "read assumptions" : assumps)
 
     cexInfo :: StorageReads -> CexVars
@@ -352,7 +396,7 @@ findStorageReads p = foldPropOnce go mempty p
     baseIsAbstractStore (GVar _) = internalError "Unexpected GVar"
 
 findBufferAccess :: TraversableTerm a => [a] -> [(Expr EWord, Expr EWord, Expr Buf)]
-findBufferAccess = foldl' (foldTermOnce go) mempty
+findBufferAccess = concatMap (foldTermOnce go mempty)
   where
     go :: Expr a -> [(Expr EWord, Expr EWord, Expr Buf)]
     go = \case
@@ -361,16 +405,57 @@ findBufferAccess = foldl' (foldTermOnce go) mempty
       CopySlice srcOff _ size src _  -> [(srcOff, size, src)]
       _ -> mempty
 
+-- | Congruence and injectivity of keccak in a number of assertions linear in the number of
+-- keccaks: each hash is a function of its input's length and words, and the inverse
+-- functions from the hash give back the length and each word. The solver relates two
+-- keccaks only when its model makes their inputs, or their hashes, equal.
+keccakByWords :: ArithEncoding -> [KeccakWords] -> Err [SMTEntry]
+keccakByWords _ [] = pure []
+keccakByWords enc ks = do
+  asserts <- concat <$> mapM assertWords ks
+  pure $ SMTComment "keccak as a function of its input words" : decls <> asserts
+  where
+    sizes = nubOrd [(k.len, length k.words) | k <- ks]
+    decls = SMTCommand "(declare-fun keccak!len (Word) Word)"
+      : [SMTCommand $ "(declare-fun " <> wordOf i <> " (Word) Word)" | i <- [0 .. maximum (map snd sizes) - 1]]
+      <> [SMTCommand $ "(declare-fun " <> hashOf l <> " (" <> mconcat (replicate n " Word") <> ") Word)" | (l, n) <- sizes]
+    hashOf l = "keccak!in" <> fromString (show (into l :: Integer))
+    wordOf i = "keccak!w" <> fromString (show (i :: Int))
+    assertWords k = do
+      h <- exprToSMTWith enc k.hash
+      ws <- mapM (exprToSMTWith enc) k.words
+      let applied = if null ws then hashOf k.len else "(" <> hashOf k.len <> mconcat [" " <> w | w <- ws] <> ")"
+          assert a b = SMTCommand $ "(assert (= " <> a `sp` b <> "))"
+      pure $ assert h applied
+        : assert ("(keccak!len " <> h <> ")") (wordAsBV k.len)
+        : [assert ("(" <> wordOf i <> " " <> h <> ")") w | (i, w) <- zip [0 ..] ws]
+
 -- | Asserts that buffer reads beyond the size of the buffer are equal
 -- to zero. Looks for buffer reads in the a list of given predicates
 -- and the buffer and storage environments.
-assertReads :: [Prop] -> BufEnv -> StoreEnv -> [Prop]
-assertReads props benv senv = nubOrd $ concatMap assertRead allReads
+assertReads :: Bool -> [Prop] -> BufEnv -> StoreEnv -> [Prop]
+assertReads simp props benv senv = nubOrd $ concatMap assertRead allReads
   where
     assertRead :: (Expr EWord, Expr EWord, Expr Buf) -> [Prop]
     assertRead (_, Lit 0, _) = []
-    assertRead (idx, Lit sz, buf) = [PImpl (PGEq (Expr.add idx $ Lit offset) (bufLength buf)) (PEq (ReadByte (Expr.add idx $ Lit offset) buf) (LitByte 0)) | offset <- [(0::W256).. sz-1]]
+    assertRead (idx@(Lit _), Lit sz, buf) = [PImpl (PGEq (at k) len) (zeroAt k) | k <- [0 .. sz-1]]
+      where (at, len, zeroAt) = readParts idx buf
+    -- comparing two symbolic words for every byte is a 256-bit comparator per byte. Without
+    -- wrap-around, idx + k >= len iff idx >= len or k >= len - idx; with it, iff idx > len and
+    -- k >= len - idx. With the subtraction and the comparisons of idx with len made once per
+    -- read, each byte compares words with constants
+    assertRead (idx, Lit sz, buf) =
+      [ PImpl (POr (PAnd (noWrap k) past) (PAnd (PLEq (Sub len idx) (Lit k)) (POr (noWrap k) (PGT idx len)))) (zeroAt k)
+      | k <- [0 .. sz-1] ]
+      where
+        (_, len, zeroAt) = readParts idx buf
+        noWrap k = PLEq idx (Lit (maxBound - k))
+        past = PGEq idx len
     assertRead (_, _, _) = internalError "Cannot generate assertions for accesses of symbolic size"
+
+    readParts idx buf = (at, bufLength buf, \k -> PEq (ReadByte (at k) buf) (LitByte 0))
+      -- folded into the offset, as the reads themselves are, so that a byte read is the same term
+      where at k = (if simp then Expr.simplify else id) (Expr.add idx (Lit k))
 
     allReads = filter keepRead $ nubOrd $ findBufferAccess props <> findBufferAccess (Map.elems benv) <> findBufferAccess (Map.elems senv)
 

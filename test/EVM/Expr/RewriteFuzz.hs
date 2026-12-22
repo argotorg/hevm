@@ -52,6 +52,9 @@ tests = testGroup "Rewrite fuzzing"
       testProperty "bounds-fuzz" prop_bounds
   , adjustOption (\(QuickCheckTests n) -> QuickCheckTests (if n == 100 then 10000 else n)) $
       testProperty "const-propagate-fuzz" prop_constPropagate
+  , adjustOption (\(QuickCheckTests n) -> QuickCheckTests (if n == 100 then 10000 else n)) $
+      testProperty "rewrite-fuzz-bit-fields" prop_bitFields
+    , testProperty "rewrite-fuzz-known-zero-bits" prop_knownZeroBits
   ]
 
 prop_word :: Property
@@ -59,6 +62,31 @@ prop_word = forAllShrink (sized $ \n -> genShapedWord (min n 40)) shrinkWord $ \
   let s = Expr.simplify e
   in forAll (vectorOf 20 (genEnv e)) $ \envs -> within 5_000_000 $
     checkAll (s == e) [(env, evalWord env e, evalWord env s, show s) | env <- envs]
+
+prop_bitFields :: Property
+prop_bitFields = forAllShrink (sized $ \n -> genShapedWord (min n 40)) shrinkWord $ \e ->
+  let s = mapExpr (\x -> case Expr.asWordRefl x of Just Refl -> Expr.bitFieldForm x; Nothing -> x) e
+  in forAll (vectorOf 20 (genEnv e)) $ \envs -> within 5_000_000 $
+    checkAll (s == e) [(env, evalWord env e, evalWord env s, show s) | env <- envs]
+
+-- | Rewrites words with the bits a fact @0 == (k & v) | (v << n)@ forces to zero, in environments where it holds
+prop_knownZeroBits :: Property
+prop_knownZeroBits = forAllShrink (sized $ \n -> genShapedWord (min n 40)) shrinkWord $ \e ->
+  forAll genFact $ \(v, k, n, fact) ->
+    let zeros = Expr.knownZeroBits [fact, PLT (Var v) (Lit 1)]
+        s = mapExpr (\x -> case Expr.asWordRefl x of Just Refl -> Expr.bitFieldFormWith zeros x; Nothing -> x) e
+        holds env = FuzzEnv (Map.adjust (.&. complement (k .|. shiftR maxBound (fromIntegral n))) v env.vars) env.bufs
+    in forAll (vectorOf 20 (holds <$> genEnv e)) $ \envs -> within 5_000_000 $
+      checkAll (s == e) [(env, evalWord env e, evalWord env s, show s) | env <- envs]
+  where
+    genFact = do
+      v <- elements varNames
+      k <- genSpecialLit
+      n <- fromIntegral <$> choose (1 :: Int, 256)
+      shl <- elements [SHL (Lit n) (Var v), Or (Lit 0) (SHL (Lit n) (Var v))]
+      let t = Or (And (Lit k) (Var v)) shl
+      fact <- elements [PEq (Lit 0) t, PEq t (Lit 0)]
+      pure (v, k, n, fact)
 
 prop_prop :: Property
 prop_prop = forAllShrink (sized $ \n -> genShapedProp (min n 30)) shrinkProp $ \p ->
@@ -487,6 +515,17 @@ genTemplate s shiftAmt = oneof
   , IsZero . Not <$> s
   , And <$> lit <*> (shiftOp <*> shiftAmt <*> s)
   , And <$> lit <*> (Or <$> s <*> (shiftOp <*> shiftAmt <*> s))
+  -- bit fields of one word, joined by or, or by an add that cannot carry
+  , do x <- s
+       let field = And <$> lit <*> (shiftOp <*> shiftAmt <*> pure x)
+       elements [Or, Add] <*> field <*> (elements [Or, Add] <*> field <*> pure (SHL (Lit 200) x))
+  -- a word put together from bytes of a word and of a field of it
+  , do x <- s
+       f <- And <$> lit <*> (shiftOp <*> shiftAmt <*> pure x)
+       let byte = frequency [(4, LitByte . fromIntegral <$> choose (0 :: Int, 255)),
+                             (8, IndexWord . Lit . fromIntegral <$> choose (0 :: Int, 33) <*> elements [x, f]),
+                             (1, IndexWord (Var "a") <$> elements [x, f])]
+       Expr.joinBytes <$> vectorOf 32 byte
   , shiftOp <*> shiftAmt <*> (shiftOp <*> shiftAmt <*> s)
   , SAR <$> shiftAmt <*> (SAR <$> shiftAmt <*> s)
   , Mod <$> s <*> pow2, Div <$> s <*> pow2

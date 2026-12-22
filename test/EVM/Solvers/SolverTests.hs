@@ -57,7 +57,7 @@ import EVM.SymExec
 import EVM.Equivalence
 import EVM.Types hiding (Env)
 import EVM.Effects
-import EVM.Keccak (concreteKeccaks, keccakAssumptions)
+import EVM.Keccak (canonicalKeccaks, concreteKeccaks, keccakAssumptions, KeccakAssumptions(..))
 
 import EVM.Test.Helpers
 
@@ -149,10 +149,66 @@ tests =
         let a = Keccak (ConcreteBuf "first")
             b = Keccak (ConcreteBuf "second")
             nested = Keccak (WriteWord (Lit 0) a (ConcreteBuf ""))
+            assumed = keccakAssumptions (const True) mempty [a, b, nested]
         assertEqual "concrete hashes, including simplified inputs, need no assumptions"
-          [] (keccakAssumptions mempty [a, b, nested])
+          ([], 0) (assumed.props, length assumed.byWords)
+    , testCase "same-bytes-same-keccak" $ do
+        let x = Var "x"
+            y = Var "y"
+            written = Keccak (WriteWord (Lit 32) y (WriteWord (Lit 0) x (ConcreteBuf "")))
+            copied = Keccak (CopySlice (Lit 8) (Lit 0) (Lit 64)
+              (WriteWord (Lit 40) y (WriteWord (Lit 8) x (AbstractBuf "mem"))) (ConcreteBuf ""))
+            inner = Keccak (WriteWord (Lit 0) x (ConcreteBuf ""))
+            nestedA = Keccak (WriteWord (Lit 0) written (ConcreteBuf ""))
+            nestedB = Keccak (WriteWord (Lit 0) copied (ConcreteBuf ""))
+            shorter = Keccak (CopySlice (Lit 0) (Lit 0) (Lit 31) (WriteWord (Lit 0) x (ConcreteBuf "")) (ConcreteBuf ""))
+        case canonicalKeccaks [PEq written copied, PEq nestedA nestedB, PEq inner shorter] of
+          [PEq a b, PEq c d, PEq e f] -> do
+            assertEqual "a copy of the same bytes" a b
+            assertEqual "keccaks of equal keccaks" c d
+            assertBool "different lengths stay apart" (e /= f)
+          ps -> assertFailure (show ps)
+    , testCase "same-bit-fields-same-term" $ do
+        let k = Var "k"
+            masked = Or (And (Lit (0x1f `shiftL` 64)) k) (And (Lit (0x7fffff `shiftL` 104)) (SHL (Lit 32) k))
+            shifted = Or (SHL (Lit 104) (And (Lit 0x7fffff) (SHR (Lit 72) k))) (SHL (Lit 64) (And (Lit 31) (SHR (Lit 64) k)))
+        assertEqual "the same bits of k" (Expr.bitFieldForm masked) (Expr.bitFieldForm shifted)
+        assertBool "a different field stays apart" (Expr.bitFieldForm masked /= Expr.bitFieldForm (SHL (Lit 64) (And (Lit 31) k)))
+    , testCase "no-canonical-form-without-simp" $ do
+        let k = Var "k"
+            query simp w = formatSMT2 $ fromRight (internalError "Must succeed") $
+              assertProps testEnv.config {simp} [PEq (Var "a") w]
+            (whole, twice) = (And (Lit 0xff) k, And (Lit 0xff) (And (Lit 0xffff) k))
+        assertEqual "one form with simp" (query True whole) (query True twice)
+        assertBool "left as written without simp" (query False whole /= query False twice)
+    , testCase "bit-fields-of-nested-byte-shuffles" $ do
+        let shuffle w = Expr.joinBytes [IndexWord (Lit (fromIntegral ((j * 7 + 3) `mod` 32 :: Int))) w | j <- [0 .. 31]]
+            nested = iterate (\w -> shuffle (Add w (Var "r"))) (Var "p") !! 8
+        res <- timeout 10_000_000 $ evaluate (Expr.bitFieldForm nested == nested)
+        assertBool "each source word must be visited once" (isJust res)
+    , testCase "word-read-at-symbolic-offset-same-keccak" $ do
+        let off = Add (Lit 36) (ReadWord (Lit 132) (AbstractBuf "txdata"))
+            loaded = Keccak (WriteWord (Lit 0) (ReadWord off (AbstractBuf "txdata")) (ConcreteBuf ""))
+            copied = Keccak (CopySlice off (Lit 0) (Lit 32) (AbstractBuf "txdata") (ConcreteBuf ""))
+        case canonicalKeccaks [PEq (Var "a") loaded, PEq (Var "b") copied] of
+          [PEq _ x, PEq _ y] -> assertEqual "the same bytes" (show x) (show y)
+          ps -> assertFailure (show ps)
+    , testCase "zero-bits-from-props" $ do
+        let p = Var "p"
+            fact = PEq (Lit 0) (SHL (Lit 144) p)
+            hashOf w = Keccak (WriteWord (Lit 0) w (ConcreteBuf ""))
+            whole = hashOf (SHL (Lit 64) p)
+            high = hashOf (And (Lit (complement 0 `shiftL` 176)) (SHL (Lit 64) p))
+        case canonicalKeccaks [fact, PEq (Var "a") whole, PEq (Var "b") high] of
+          [f, PEq _ x, PEq _ y] -> do
+            assertEqual "the fact stays" fact f
+            assertEqual "equal under the fact" (show x) (show y)
+          ps -> assertFailure (show ps)
+        case canonicalKeccaks [PEq (Var "a") whole, PEq (Var "b") high] of
+          [PEq _ x, PEq _ y] -> assertBool "apart without it" (show x /= show y)
+          ps -> assertFailure (show ps)
     , testGroup "mixed-concrete-symbolic"
-      [ testCase (show solver) $ runEnv (testEnv {config = testEnv.config {simp = False}}) $
+      [ testCase (show solver) $ runEnv (testEnv {config = testEnv.config {simp = False, keccakDistanceAll = True}}) $
           withSolvers solver 1 (Just 5) defMemLimit $ \s -> do
             let key = Var "key"
                 symbolic = Keccak (WriteWord (Lit 0) key (ConcreteBuf ""))
@@ -174,6 +230,54 @@ tests =
                 assertBoolM (name <> ": expected unsat, got " <> show result) (isQed result)
       | solver <- [Bitwuzla, Z3]
       ]
+    , testCase "distance-only-between-storage-slots" $ do
+        let hash v = Keccak (WriteWord (Lit 0) (Var v) (ConcreteBuf ""))
+            (ka, kb) = (hash "a", hash "b")
+            store = AbstractStore (SymAddr "c") Nothing
+            adjacent = [PNeg (PEq (Var "a") (Var "b")), PEq ka (Add kb (Lit 1))]
+            asSlots = [PEq (Var "x") (SLoad ka store), PEq (Var "y") (SLoad kb store)]
+            check distAll props = runEnv (testEnv {config = testEnv.config {simp = False, keccakDistanceAll = distAll}}) $
+              withSolvers Bitwuzla 1 (Just 5) defMemLimit $ \s -> checkSatWithProps s props
+        notSlots <- check False adjacent
+        assertBool ("keccaks that are not slots may be adjacent, got " <> show notSlots) (isCex notSlots)
+        slots <- check False (adjacent <> asSlots)
+        assertBool ("storage-slot keccaks are 256 apart, got " <> show slots) (isQed slots)
+        allPairs <- check True adjacent
+        assertBool ("--keccak-distance-all keeps all keccaks apart, got " <> show allPairs) (isQed allPairs)
+    , testGroup "query-keeps-constraints" $
+        let hash w = Keccak (WriteWord (Lit 0) w (ConcreteBuf ""))
+            (x, y, offA, offB) = (Var "x", Var "y", Var "offA", Var "offB")
+            (ka, kb) = (hash (Var "a"), hash (Var "b"))
+            buf = AbstractBuf "buf"
+            mem = WriteWord (Lit 32) kb (WriteWord (Lit 0) ka (ConcreteBuf ""))
+            loadAt off = SLoad (ReadWord off mem) (AbstractStore (SymAddr "c") Nothing)
+            unsat name props = testCase name $
+              forM_ [("raw", False, props), ("canonical", False, canonicalKeccaks props), ("simplified", True, props)] $
+                \(mode, simp, ps) -> do
+                  res <- runEnv (testEnv {config = testEnv.config {simp}}) $
+                    withSolvers Bitwuzla 1 (Just 10) defMemLimit $ \s -> checkSatWithProps s ps
+                  assertBool (mode <> ": expected unsat, got " <> show res) (isQed res)
+        in
+        [ let digest = Lit (keccak' (word256Bytes 1000))
+          in unsat "preimage-of-pinned-keccak"
+            [PEq x (Lit 1000), PEq (hash x) digest, PEq (hash y) digest, PNeg (PEq y (Lit 1000))]
+        , unsat "zero-bits-of-shifted-word"
+            [PEq (Lit 0) (And (Lit 0xff00) (SHL (Lit 8) x)), PNeg (PEq x (Lit 0)), PLT x (Lit 5)]
+        , unsat "zero-bits-of-masked-word"
+            [PEq (SHL (Lit 144) (And (Lit 0xffff) x)) (Lit 0), PNeg (PEq x (Lit 0)), PLT x (Lit 5)]
+        , unsat "keccak-concrete-under-zero-bits"
+            [PEq (Lit 0) (SHL (Lit 144) x), PEq y (Lit 0), PNeg (PEq (hash (And (Lit (2 ^ (112 :: Int) - 1)) x)) (hash y))]
+        , unsat "read-at-end-of-address-space"
+            [PEq x (Lit maxBound), PLEq (BufLength buf) (Lit 1024), PGEq (ReadWord x buf) (Lit (2 ^ (248 :: Int)))]
+        , unsat "wrapping-read-of-empty-buffer"
+            [PEq x (Lit maxBound), PEq (BufLength buf) (Lit 0), PNeg (PEq (ReadWord x buf) (Lit 0))]
+        , let off = SLoad x (SStore (Lit 2) y (AbstractStore (SymAddr "c") Nothing))
+          in unsat "past-end-read-at-offset-from-storage"
+            [PEq off (Lit 64), PLEq (BufLength buf) (Lit 32), PNeg (PEq (ReadWord off buf) (Lit 0))]
+        , unsat "distance-of-slots-loaded-from-memory"
+            [ PNeg (PEq (Var "a") (Var "b")), PEq ka (Add kb (Lit 1)), PEq offA (Lit 0), PEq offB (Lit 32)
+            , PEq x (loadAt offA), PEq y (loadAt offB) ]
+        ]
     ]
   -- the progress log is process-wide, so these must not run concurrently
   , dependentTestGroup "progress-log" AllFinish

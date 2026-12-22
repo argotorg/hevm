@@ -182,6 +182,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes of zero.
 
 ## Changed
+- The results of two keccaks are assumed to be at least 256 apart only if both are used as storage
+  slots, or one is used as a slot and the other is concrete. `--keccak-distance-all` assumes it for
+  every pair, as before.
+- `hevm equivalence` first checks whether the path conditions of a pair of end states can hold together,
+  and only then whether their results differ, so pairs of exclusive paths skip the larger query.
 - A word subterm that a solver query uses more than once is defined once with
   `define-fun` and referred to by name, instead of being written out at every use.
 - `mapExpr` visits each hash-consed node once per call, and the simplifier's
@@ -293,6 +298,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   discarded branch cannot change the caller's memory.
 - `CALL` and `CALLCODE` now require the full upfront gas cost before granting
   the callee the 2,300 gas stipend for a nonzero value.
+- Exploration no longer hangs on path conditions with deeply shared terms, e.g. keccaks of memory
+  holding earlier keccaks built with `MSTORE8`: `JoinBytes` terms are now hash-consed, hash-consing
+  builds a shared non-canonical subterm once, and the path-condition simplifiers compare hash-consed
+  terms between rounds.
+- Rewriting, folding, simplifying and storage decomposition of terms that are not hash-consed, e.g.
+  the end states of `hevm equivalence`, visit each shared subterm once instead of once per path to it.
+- The keccak injectivity and distance assumptions compute the length of each keccak's input once, from
+  its chain of writes, instead of rewriting the whole input for every pair of keccaks.
+- The keccak assumptions name shared words, and the abstract arithmetic lemmas name buffers, as the
+  rest of the SMT query does, instead of writing out e.g. a copy into memory byte by byte in each lemma.
+- Collecting the variables and buffer reads an SMT query declares is linear in the number of props,
+  instead of quadratic.
+- Keccak injectivity and congruence take a number of SMT assertions linear in the number of keccaks,
+  instead of one per pair, for inputs of a concrete length up to 1024 bytes: each hash is an
+  uninterpreted function of its input words, with inverse functions back to the length and words.
+- Constant propagation substitutes known values inside a term that a prop pins to a constant, too,
+  e.g. a calldata offset in `Add 35 offset < calldatasize` once `offset == 160` is known. Terms with
+  a keccak in them stay as they are.
+- A byte read at a concrete index from a copy with a symbolic source offset reads the source
+  directly.
+- Keccaks of inputs of a concrete length up to 1024 bytes hash a canonical buffer of their input's
+  bytes before encoding, so keccaks of equal bytes, written differently, are the same SMT term.
+- Before encoding, a word built of masks, shifts by constants, ors and adds that cannot carry is
+  rewritten to one form per set of bits, so two such words with the same bits are the same SMT
+  term. Bits that a prop `0 == e` forces to zero, e.g. a padding check, count as zero.
+- A byte of a masked word simplifies to zero, or to the word's byte, where the mask's byte is
+  `0x00` or `0xff`.
+- A word written at a constant offset zeroes the bytes it hides in the concrete buffer a few writes
+  below, so buffers that differ only in overwritten bytes are the same term.
+- Comparisons of a word with a constant that the bounds of the other props decide are simplified,
+  e.g. hevm's clamp of a copy's source offset when the offset is bounded.
+- Bounds of a word carry over to the word minus a constant.
+- The assumptions that bytes read past a buffer's end are zero fold the read's offset as the reads
+  do, so they name the same bytes.
+- The check whether two end states' paths can both be taken, before their outputs are compared,
+  uses the branch timeout: it only filters, and can take longer than the comparison.
+- A byte of an or simplifies to the byte of one side where the other side is masked to zero there.
+- In the canonical input of a keccak, a byte of a word read at a symbolic offset becomes a read of
+  that byte, as when the bytes are copied.
+- The assumption that bytes read past a buffer's end are zero costs one subtraction and two
+  comparisons per read at a symbolic offset, and two comparisons with constants per byte, instead of a
+  comparison of two symbolic words per byte.
+- `--smt-debug` no longer runs out of memory on props whose shared subterms make them huge as trees:
+  the query file's comments leave such props out.
+- Naming the arithmetic terms of an abstract-arithmetic query no longer walks each term as a tree.
+- The keccak assumptions compare the inputs of two keccaks a word at a time, each word one read,
+  instead of a concatenation of 32 byte reads.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

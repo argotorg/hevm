@@ -33,7 +33,7 @@ import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Format (formatExpr, formatProp, formatState, formatError)
 import EVM.Progress qualified as Progress
-import EVM.Solvers (SolverGroup, checkSatWithProps)
+import EVM.Solvers (SolverGroup, checkSatWithProps, checkBranchSat)
 import EVM.SymExec
 import EVM.Traversals (mapExpr)
 import EVM.Types
@@ -138,13 +138,13 @@ equivalenceCheck' solvers sess branchesA branchesB create = do
             Progress.phaseAt i
           r <- distinct a b
           -- force the simplification here, or it would be timed as part of the next phase
-          _ <- liftIO $ evaluate $ maybe 0 (Set.size . fst) (fst r)
+          _ <- liftIO $ evaluate $ maybe 0 (Set.size . view _1) (fst r)
           pure r
       Progress.clearWorker
       let differingEndStates = sortBySize $ mapMaybe (view _1) ps
       let knownIssues = foldr ((<>) . (view _2)) mempty ps
       when conf.debug $ liftIO $ putStrLn $ "Asking the SMT solver for " <> (show $ length differingEndStates) <> " pairs"
-      when conf.dumpEndStates $ forM_ (zip differingEndStates [(1::Integer)..]) (\((props, msg), i) ->
+      when conf.dumpEndStates $ forM_ (zip differingEndStates [(1::Integer)..]) (\((props, _, msg), i) ->
         liftIO $ T.writeFile ("prop-checked-" <> show i <> ".prop") (T.pack $ show props <> msg))
 
       procs <- liftIO getNumProcessors
@@ -159,26 +159,32 @@ equivalenceCheck' solvers sess branchesA branchesB create = do
   where
     -- we order the sets by size because this gives us more UNSAT cache hits when
     -- running our queries later on (since we rely on a subset check)
-    sortBySize :: [(Set a, b)] -> [(Set a, b)]
-    sortBySize = sortBy (\(a, _) (b, _) -> compare (Set.size a) (Set.size b))
+    sortBySize :: [(Set a, b, c)] -> [(Set a, b, c)]
+    sortBySize = sortBy (\(a, _, _) (b, _, _) -> compare (Set.size a) (Set.size b))
 
     -- Allows us to run the queries in parallel. Note that this (seems to) run it
     -- from left-to-right, and with a max of K threads. This is in contrast to
     -- mapConcurrently which would spawn as many threads as there are jobs, and
     -- run them in a random order. We ordered them correctly, though so that'd be bad
-    checkAll :: (App m, MonadUnliftIO m) => [(Set Prop, String)] -> Int -> m [(EquivResult, String)]
+    checkAll :: (App m, MonadUnliftIO m) => [(Set Prop, Set Prop, String)] -> Int -> m [(EquivResult, String)]
     checkAll input numproc = withRunInIO $ \env -> do
        wrap <- pool numproc
        parMapIO (runOne env wrap) (zip [(0::Int)..] input)
        where
          total = length input
-         runOne env wrap (i, (props, meaning)) = do
+         runOne env wrap (i, (props, pathProps, meaning)) = do
            res <- wrap $ do
              Progress.setWorker ["phase" .= ("check-pairs" :: Text), "pair" .= i, "of" .= total, "props" .= Set.size props]
-             r <- env $ checkSatWithProps solvers (Set.toList props)
-                    <&> \case
-                      Cex c -> Cex c { unknownCalls = modelUnknownCalls c (Set.toList props) }
-                      other -> other
+             -- the path conditions alone are a much smaller query than with both outputs, and
+             -- for most pairs of a branching program they already exclude each other. Only a filter:
+             -- with the branch timeout, as a model of many keccaks can take far longer than the full query
+             r <- env $ do
+               compatible <- if pathProps == props then pure True
+                 else not . isQed <$> checkBranchSat solvers (Set.toList pathProps)
+               if not compatible then pure Qed else checkSatWithProps solvers (Set.toList props)
+                 <&> \case
+                   Cex c -> Cex c { unknownCalls = modelUnknownCalls c (Set.toList props) }
+                   other -> other
              Progress.clearWorker
              Progress.phaseTick
              pure r
@@ -189,12 +195,15 @@ equivalenceCheck' solvers sess branchesA branchesB create = do
     -- for a given pair of branches, equivalence is violated if there exists an
     -- input that satisfies the branch conditions from both sides and produces
     -- a differing result in each branch
-    distinct :: App m => Expr End -> Expr End -> m (Maybe (Set Prop, String), EqIssues)
+    distinct :: App m => Expr End -> Expr End -> m (Maybe (Set Prop, Set Prop, String), EqIssues)
     distinct aEnd bEnd = do
       (requireToDiff, issues) <- resultsDiffer aEnd bEnd
       pure (collectReqs requireToDiff, issues)
       where
-        collectReqs (Just (reqToDiff, meaning)) = Just (Set.fromList $ Expr.simplifyProps (reqToDiff : extractProps aEnd <> extractProps bEnd), meaning)
+        pathConds = Expr.simplifyProps (extractProps aEnd <> extractProps bEnd)
+        collectReqs (Just (reqToDiff, meaning))
+          | pathConds == [PBool False] = Nothing
+          | otherwise = Just (Set.fromList $ Expr.simplifyProps (reqToDiff : pathConds), Set.fromList pathConds, meaning)
         collectReqs Nothing  = Nothing
 
     -- Note that the a==b and similar checks are ONLY syntactic checks. If they are true,
