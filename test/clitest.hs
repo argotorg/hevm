@@ -343,7 +343,7 @@ main = do
               Just c <- runApp $ solcRuntime (T.pack "C") (T.pack ("contract C { function stuff(uint x, uint y) public { " <> body <> " } }"))
               readProcessWithExitCode "cabal"
                 ["run", "exe:hevm", "--", "symbolic", "--code", Types.bsToHex c, "--verb", "2"] ""
-        (passCode, passOut, _) <- summarised "unchecked { require(x < 100 && y < 100); assert(x + y < 200); }"
+        (passCode, passOut, _) <- summarised "unchecked { require(x < y); assert(x ^ y != 0); }"
         passCode `shouldBe` ExitSuccess
         passOut `shouldContain` "Queries answered:"
         (failCode, failOut, _) <- summarised "unchecked { assert(x + y != 5); }"
