@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## Added
+- The invariant driver exposes all counterexamples already found in the first
+  failing state through `CheckResult.counterexamples`.
 - `hevm test` supports same-frame `vm.expectRevert` with Foundry's
   `allow_internal_expect_revert = true` or `--allow-internal-expect-revert`.
 - Foundry tests can make an account's storage symbolic once per path with
