@@ -47,6 +47,7 @@ import Data.List.NonEmpty qualified as NonEmpty
 import Data.Maybe (fromJust, fromMaybe, listToMaybe)
 import Data.Either.Extra (fromRight')
 import Data.Map.Strict (Map)
+import Data.Map.Lazy qualified as LMap
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -240,7 +241,8 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
   <> SMT2 (SMTScript (fmap (\p -> SMTCommand("(assert " <> p <> ")")) encs)) (cexInfo storageReads) ps
 
   where
-    ps = (if simp then Expr.concKeccakSimpProps else Expr.concKeccakProps) (canonicalKeccaks psPreConc)
+    ps = (if simp then Expr.concKeccakSimpProps else Expr.concKeccakProps) canonical
+    canonical = canonicalKeccaks psPreConc
     (psElim, bufs, stores) = eliminateProps ps
     -- declarations come from psElim: the shared names are defined, not declared. The keccak
     -- assumptions share too: each pair of keccaks repeats both inputs' words
@@ -270,7 +272,8 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
 
     -- Keccak assertions: concrete values, distance between pairs, injectivity, etc.
     --      This will make sure concrete values of Keccak are asserted, if they can be computed (i.e. can be concretized)
-    concreteKecc = concreteKeccaks psPreConc
+    -- canonicalization can make an input concrete, whose hash is then only a literal in ps
+    concreteKecc = concreteKeccaks (psPreConc <> canonical)
     allKeccaks = (findKeccakPropsExprs psElim bufVals storeVals) <> Set.map (Keccak . fst) concreteKecc
     kAssump = keccakAssumptions (\k -> distAll || Set.member k slotKeccaks) bufs $ Set.toList allKeccaks
     keccAssump = kAssump.props
@@ -281,7 +284,16 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
       SLoad slot _ -> keccaksIn slot
       SStore slot _ _ -> keccaksIn slot
       _ -> mempty
-    keccaksIn = foldExprOnce (\case k@(Keccak _) -> Set.singleton k; _ -> mempty) mempty
+    -- the keccaks a slot's value can come from, also through memory and storage, but not
+    -- those that are only hashed again
+    keccaksIn :: Expr a -> Set (Expr EWord)
+    keccaksIn = memoFoldExpr $ \e inChildren -> case e of
+      Keccak _ -> Set.singleton e
+      GVar (BufVar n) -> Map.findWithDefault mempty n bufKeccaks
+      GVar (StoreVar n) -> Map.findWithDefault mempty n storeKeccaks
+      _ -> Set.unions inChildren
+    bufKeccaks = LMap.map keccaksIn bufs
+    storeKeccaks = LMap.map keccaksIn stores
     keccComp = [(PEq (Lit l) (Keccak buf)) | (buf, l) <- Set.toList concreteKecc]
     keccakAssertions = do
       assumps <- mapM (assertSMTWith arithEnc) keccAssumpShared
@@ -429,13 +441,15 @@ assertReads props benv senv = nubOrd $ concatMap assertRead allReads
     assertRead (idx@(Lit _), Lit sz, buf) = [PImpl (PGEq (at k) len) (zeroAt k) | k <- [0 .. sz-1]]
       where (at, len, zeroAt) = readParts idx buf
     -- comparing two symbolic words for every byte is a 256-bit comparator per byte. Without
-    -- wrap-around, idx + k >= len iff idx >= len or k >= len - idx: with the subtraction and
-    -- the first comparison made once per read, each byte compares a word with a constant
+    -- wrap-around, idx + k >= len iff idx >= len or k >= len - idx; with it, iff idx > len and
+    -- k >= len - idx. With the subtraction and the comparisons of idx with len made once per
+    -- read, each byte compares words with constants
     assertRead (idx, Lit sz, buf) =
-      [PImpl (PAnd noWrap (POr past (PLEq (Sub len idx) (Lit k)))) (zeroAt k) | k <- [0 .. sz-1]]
+      [ PImpl (POr (PAnd (noWrap k) past) (PAnd (PLEq (Sub len idx) (Lit k)) (POr (noWrap k) (PGT idx len)))) (zeroAt k)
+      | k <- [0 .. sz-1] ]
       where
         (_, len, zeroAt) = readParts idx buf
-        noWrap = PLEq idx (Lit (maxBound - (sz - 1)))
+        noWrap k = PLEq idx (Lit (maxBound - k))
         past = PGEq idx len
     assertRead (_, _, _) = internalError "Cannot generate assertions for accesses of symbolic size"
 

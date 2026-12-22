@@ -16,7 +16,7 @@ import EVM.Types
 import EVM.Expr
 import EVM.Keccak.Preimages
 import EVM.HashCons (withMemoMap)
-import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
+import EVM.Traversals.Children (mapPropChildrenM)
 
 
 findKeccakPropsExprs :: [Prop] -> [Expr Buf] -> [Expr Storage] -> Set (Expr EWord)
@@ -90,14 +90,20 @@ maxComparedLen = 1024
 canonicalKeccaks :: [Prop] -> [Prop]
 canonicalKeccaks ps = withMemoMap go $ \m -> mapM (one m) ps
   where
-    -- a prop 'knownZeroBits' learns from keeps its term, and only that term's children change
     one :: (forall x . Expr x -> IO (Expr x)) -> Prop -> IO Prop
     one m p = case p of
-      PEq l@(Lit 0) x | isFact p -> PEq l <$> mapChildrenM m x
-      PEq x l@(Lit 0) | isFact p -> (`PEq` l) <$> mapChildrenM m x
+      PEq l@(Lit 0) x -> PEq l <$> belowFact m x
+      PEq x l@(Lit 0) -> (`PEq` l) <$> belowFact m x
       _ -> mapPropChildrenM m p
+    -- The operations 'knownZeroBits' looks through stay as they are: rewritten with the zero
+    -- bits learned from this very prop, they would make it trivially true
+    belowFact :: (forall x . Expr x -> IO (Expr x)) -> Expr EWord -> IO (Expr EWord)
+    belowFact m = \case
+      Or a b -> Or <$> belowFact m a <*> belowFact m b
+      And k@(Lit _) x -> And k <$> belowFact m x
+      SHL n@(Lit _) x -> SHL n <$> belowFact m x
+      x -> m x
     zeros = knownZeroBits ps
-    isFact p = Prelude.not (Map.null (knownZeroBits [p]))
     go :: Expr a -> Expr a
     go e = case asWordRefl e of
       Just Refl -> keccakWord (bitFieldFormWith zeros e)

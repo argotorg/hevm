@@ -1266,7 +1266,7 @@ readStorage :: Expr EWord -> Expr Storage -> Maybe (Expr EWord)
 readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
   where
     go :: Expr EWord -> Expr Storage -> Maybe (Expr EWord)
-    go _ (GVar _) = internalError "Can't read from a GVar"
+    go slot s@(GVar _) = Just $ SLoad slot s
     go slot s@(AbstractStore _ _) = Just $ SLoad slot s
     go slot (ConcreteStore s) | Just l <- concreteSlot slot = Lit <$> Map.lookup l s
     go slot store@(ConcreteStore _) = Just $ SLoad slot store

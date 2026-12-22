@@ -232,6 +232,35 @@ tests =
         assertBool ("storage-slot keccaks are 256 apart, got " <> show slots) (isQed slots)
         allPairs <- check True adjacent
         assertBool ("--keccak-distance-all keeps all keccaks apart, got " <> show allPairs) (isQed allPairs)
+    , testGroup "query-keeps-constraints" $
+        let hash w = Keccak (WriteWord (Lit 0) w (ConcreteBuf ""))
+            (x, y, offA, offB) = (Var "x", Var "y", Var "offA", Var "offB")
+            (ka, kb) = (hash (Var "a"), hash (Var "b"))
+            buf = AbstractBuf "buf"
+            mem = WriteWord (Lit 32) kb (WriteWord (Lit 0) ka (ConcreteBuf ""))
+            loadAt off = SLoad (ReadWord off mem) (AbstractStore (SymAddr "c") Nothing)
+            unsat name props = testCase name $ do
+              res <- runEnv (testEnv {config = testEnv.config {simp = False}}) $
+                withSolvers Bitwuzla 1 (Just 10) defMemLimit $ \s -> checkSatWithProps s props
+              assertBool ("expected unsat, got " <> show res) (isQed res)
+        in
+        [ unsat "zero-bits-of-shifted-word"
+            [PEq (Lit 0) (And (Lit 0xff00) (SHL (Lit 8) x)), PNeg (PEq x (Lit 0)), PLT x (Lit 5)]
+        , unsat "zero-bits-of-masked-word"
+            [PEq (SHL (Lit 144) (And (Lit 0xffff) x)) (Lit 0), PNeg (PEq x (Lit 0)), PLT x (Lit 5)]
+        , unsat "keccak-concrete-under-zero-bits"
+            [PEq (Lit 0) (SHL (Lit 144) x), PEq y (Lit 0), PNeg (PEq (hash (And (Lit (2 ^ (112 :: Int) - 1)) x)) (hash y))]
+        , unsat "read-at-end-of-address-space"
+            [PEq x (Lit maxBound), PLEq (BufLength buf) (Lit 1024), PGEq (ReadWord x buf) (Lit (2 ^ (248 :: Int)))]
+        , unsat "wrapping-read-of-empty-buffer"
+            [PEq x (Lit maxBound), PEq (BufLength buf) (Lit 0), PNeg (PEq (ReadWord x buf) (Lit 0))]
+        , let off = SLoad x (SStore (Lit 2) y (AbstractStore (SymAddr "c") Nothing))
+          in unsat "past-end-read-at-offset-from-storage"
+            [PEq off (Lit 64), PLEq (BufLength buf) (Lit 32), PNeg (PEq (ReadWord off buf) (Lit 0))]
+        , unsat "distance-of-slots-loaded-from-memory"
+            [ PNeg (PEq (Var "a") (Var "b")), PEq ka (Add kb (Lit 1)), PEq offA (Lit 0), PEq offB (Lit 32)
+            , PEq x (loadAt offA), PEq y (loadAt offB) ]
+        ]
     ]
   -- the progress log is process-wide, so these must not run concurrently
   , dependentTestGroup "progress-log" AllFinish

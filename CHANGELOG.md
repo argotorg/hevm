@@ -336,9 +336,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A byte of an or simplifies to the byte of one side where the other side is masked to zero there.
 - In the canonical input of a keccak, a byte of a word read at a symbolic offset becomes a read of
   that byte, as when the bytes are copied.
-- The assumption that bytes read past a buffer's end are zero costs one subtraction and comparison
-  per read at a symbolic offset, and a comparison with a constant per byte, instead of a comparison of
-  two symbolic words per byte.
+- The assumption that bytes read past a buffer's end are zero costs one subtraction and two
+  comparisons per read at a symbolic offset, and two comparisons with constants per byte, instead of a
+  comparison of two symbolic words per byte.
 - `--smt-debug` no longer runs out of memory on props whose shared subterms make them huge as trees:
   the query file's comments leave such props out.
 - Naming the arithmetic terms of an abstract-arithmetic query no longer walks each term as a tree.
