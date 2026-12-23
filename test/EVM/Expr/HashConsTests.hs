@@ -88,16 +88,19 @@ tests = withResource (newMVar ()) (const (pure ())) $ \getLock ->
   , testCase "unhashconsed-dags-stay-linear" $ do
       let depth = 64 :: Int
           dag = iterate (\x -> Keccak (WriteWord (Lit 32) x (WriteWord (Lit 0) x (AbstractBuf "m")))) (Var "x") !! depth
-          finishes :: String -> IO a -> IO ()
-          finishes what act = timeout 20000000 act >>= assertBool (what <> " must not walk the DAG as a tree") . (/= Nothing) . fmap (const ())
-      withHC True $ do
-        finishes "hashConsExprIO" $ hashConsExprIO dag
-        finishes "mapExpr" $ evaluate (mapExpr id dag)
-        finishes "simplify" $ evaluate (Expr.simplify dag)
-        finishes "simplifyProp" $ evaluate (Expr.simplifyProp (PEq dag (Var "y")))
-        finishes "simplifyProps" $ evaluate (length (Expr.simplifyProps [PEq dag (Var "y")]))
-        finishes "concKeccakSimpProps" $ evaluate (length (Expr.concKeccakSimpProps [PEq dag (Var "y")]))
-        finishes "decomposeStorageProps" $ evaluate (Expr.decomposeStorageProps [PEq dag (Var "y")] /= Nothing)
+          finishes :: String -> IO a -> IO [String]
+          finishes what act = maybe [what] (const []) <$> timeout 20000000 act
+      -- asserted after 'withHC', which reruns if a concurrent test switched hash-consing off
+      slow <- withHC True $ concat <$> sequence
+        [ finishes "hashConsExprIO" $ hashConsExprIO dag
+        , finishes "mapExpr" $ evaluate (mapExpr id dag)
+        , finishes "simplify" $ evaluate (Expr.simplify dag)
+        , finishes "simplifyProp" $ evaluate (Expr.simplifyProp (PEq dag (Var "y")))
+        , finishes "simplifyProps" $ evaluate (length (Expr.simplifyProps [PEq dag (Var "y")]))
+        , finishes "concKeccakSimpProps" $ evaluate (length (Expr.concKeccakSimpProps [PEq dag (Var "y")]))
+        , finishes "decomposeStorageProps" $ evaluate (Expr.decomposeStorageProps [PEq dag (Var "y")] /= Nothing)
+        ]
+      assertBool ("walked the DAG as a tree: " <> show slow) (null slow)
   , testProperty "simplify-differential-trees" $
       \(b :: Expr Buf, s :: Expr Storage, y :: Expr Byte, GenWriteStorageLoad l, ps :: [Prop]) -> ioProperty $
         differential
