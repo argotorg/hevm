@@ -291,6 +291,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of simplifying an ITE of them.
 
 ## Fixed
+- Storage simplification and decomposition keep potentially overlapping writes
+  when an array offset is too large or has no known upper bound. Dropping such
+  writes could cause a false pass (#1300).
 - When the solver finds no possible call target, hevm stops exploring that
   path. This avoids spurious symbolic call failures and unnecessary forks
   with `--only-deployed` (#1292).

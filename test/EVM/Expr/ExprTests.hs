@@ -366,33 +366,57 @@ storageTests = testGroup "Storage tests"
     , testCase "decompose-props-declines-array-and-mapping-on-one-slot" $ assertEqual errorMsg
         Nothing
         (Expr.decomposeStorageProps
-          [PEq (Lit 0) (SLoad (mappingRead 2 "k") (SStore (arrElem 2 (Var "i")) (Lit 3) emptyStore))])
+          [PEq (Lit 0) (SLoad (mappingRead 2 "k") (SStore (arrElem 2 idxI) (Lit 3) emptyStore))])
     , testCase "decompose-props-declines-clash-across-props" $ assertEqual errorMsg
         Nothing
         (Expr.decomposeStorageProps
           [ PEq (Lit 0) (SLoad (mappingRead 2 "k") emptyStore)
-          , PEq (Lit 0) (SLoad (arrElem 2 (Var "i")) emptyStore) ])
+          , PEq (Lit 0) (SLoad (arrElem 2 idxI) emptyStore) ])
     , testCase "decompose-props-mixes-array-and-mapping-on-different-slots" $ assertEqual errorMsg
         (Just [PEq (Lit 0) (SLoad (Var "k") emptyStore)])
         (Expr.decomposeStorageProps
-          [PEq (Lit 0) (SLoad (mappingRead 1 "k") (SStore (arrElem 2 (Var "i")) (Lit 3) emptyStore))])
+          [PEq (Lit 0) (SLoad (mappingRead 1 "k") (SStore (arrElem 2 idxI) (Lit 3) emptyStore))])
     , testCase "decompose-props-declines-unrecognized-key" $ assertEqual errorMsg
         Nothing
         (Expr.decomposeStorageProps
           [ PEq (Lit 0) (SLoad (mappingRead 1 "k") emptyStore)
           , PEq (Lit 0) (SLoad (Var "x") emptyStore) ])
+    , testCase "decompose-unbounded-array-offset" $ do
+        let key = arrElem 2 (Var "i")
+            base = ConcreteStore (Map.singleton 3 7)
+            store = SStore key (Lit 9) base
+        result <- checkSatWith defaultConfig (PEq (SLoad (Lit 3) store) (Lit 9))
+        assertBool "an unbounded array write may affect a small slot (#1300)" (isSat result)
+        assertEqual "an unbounded read may see the concrete base" Nothing
+          (Expr.decomposeStorage (SLoad key base))
+    , testCase "decompose-combined-array-offset" $ do
+        let key n = Expr.ArraySlotWithOffs2 (arrId 2) n (And (Lit 127) (Var "i"))
+            readAt n = Expr.decomposeStorage (SLoad (key n) emptyStore)
+        assertBool "total offset at most 255" (isJust (readAt 128))
+        assertEqual "total offset can reach 256" Nothing (readAt 129)
+    , testCase "readStorage-unbounded-array-offset" $ do
+        let key = arrElem 2 (Var "i")
+            check readKey writeKey = do
+              let store = SStore writeKey (Lit 9) emptyStore
+              assertEqual "keep a possibly overlapping write" (Just (SLoad readKey store))
+                (Expr.readStorage readKey store)
+        forM_ [arrZero 1, mappingRead 1 "k"] $ \other -> do
+          check key other
+          check other key
+          assertEqual "skip a disjoint bounded write" (Lit 0)
+            (Expr.readStorage' other (SStore (arrElem 2 idxI) (Lit 9) emptyStore))
     -- decomposition: keys of the read array become offsets, writes to other stores are dropped
     , testCase "decompose-array-read-rebases-keys" $ assertEqual errorMsg
-        (Just $ SLoad (Var "i") (SStore (Lit 0) (Lit 1) emptyStore))
-        (Expr.decomposeStorage $ SLoad (arrElem 2 (Var "i"))
+        (Just $ SLoad idxI (SStore (Lit 0) (Lit 1) emptyStore))
+        (Expr.decomposeStorage $ SLoad (arrElem 2 idxI)
           (SStore (arrZero 2) (Lit 1) emptyStore))
     , testCase "decompose-array-read-drops-small-slot-write" $ assertEqual errorMsg
-        (Just $ SLoad (Var "i") emptyStore)
-        (Expr.decomposeStorage $ SLoad (arrElem 2 (Var "i"))
+        (Just $ SLoad idxI emptyStore)
+        (Expr.decomposeStorage $ SLoad (arrElem 2 idxI)
           (SStore (Lit 0) (Var "a") emptyStore))
     , testCase "decompose-array-read-drops-other-array-write" $ assertEqual errorMsg
-        (Just $ SLoad (Var "i") emptyStore)
-        (Expr.decomposeStorage $ SLoad (arrElem 2 (Var "i"))
+        (Just $ SLoad idxI emptyStore)
+        (Expr.decomposeStorage $ SLoad (arrElem 2 idxI)
           (SStore (arrZero 1) (Lit 5) emptyStore))
     , testCase "decompose-small-slot-read-drops-array-write" $ assertEqual errorMsg
         (Just $ SLoad (Lit 0) (SStore (Lit 0) (Var "a") emptyStore))
@@ -401,22 +425,22 @@ storageTests = testGroup "Storage tests"
     , testCase "decompose-small-slot-read-keeps-concrete-base" $ assertEqual errorMsg
         (Just $ SLoad (Lit 3) (ConcreteStore $ Map.fromList [(3, 7)]))
         (Expr.decomposeStorage $ SLoad (Lit 3)
-          (SStore (arrElem 1 (Var "i")) (Var "v") (ConcreteStore $ Map.fromList [(3, 7)])))
+          (SStore (arrElem 1 idxI) (Var "v") (ConcreteStore $ Map.fromList [(3, 7)])))
     , testCase "decompose-array-read-empties-small-slot-base" $ assertEqual errorMsg
-        (Just $ SLoad (Var "i") emptyStore)
-        (Expr.decomposeStorage $ SLoad (arrElem 1 (Var "i")) (ConcreteStore $ Map.fromList [(3, 7)]))
+        (Just $ SLoad idxI emptyStore)
+        (Expr.decomposeStorage $ SLoad (arrElem 1 idxI) (ConcreteStore $ Map.fromList [(3, 7)]))
     -- #1086: a skipped write must not cause the already-rebased writes below it to be rebased again
     , testCase "decompose-keeps-array-write-below-other-array-write" $ assertEqual errorMsg
-        (Just $ SLoad (Var "i") (SStore (Lit 0) (Lit 1) emptyStore))
-        (Expr.decomposeStorage $ SLoad (arrElem 2 (Var "i"))
+        (Just $ SLoad idxI (SStore (Lit 0) (Lit 1) emptyStore))
+        (Expr.decomposeStorage $ SLoad (arrElem 2 idxI)
           (SStore (arrZero 1) (Lit 5) (SStore (arrZero 2) (Lit 1) emptyStore)))
     , testCase "decompose-keeps-symbolic-array-write-below-small-slot" $ assertEqual errorMsg
-        (Just $ SLoad (Var "i") (SStore (Var "j") (Lit 1) emptyStore))
-        (Expr.decomposeStorage $ SLoad (arrElem 2 (Var "i"))
-          (SStore (Lit 0) (Var "a") (SStore (arrElem 2 (Var "j")) (Lit 1) emptyStore)))
+        (Just $ SLoad idxI (SStore idxJ (Lit 1) emptyStore))
+        (Expr.decomposeStorage $ SLoad (arrElem 2 idxI)
+          (SStore (Lit 0) (Var "a") (SStore (arrElem 2 idxJ) (Lit 1) emptyStore)))
     , testCase "decompose-keeps-array-write-below-small-slot" $ assertEqual errorMsg
-        (Just $ SLoad (Var "i") (SStore (Lit 0) (Lit 1) emptyStore))
-        (Expr.decomposeStorage $ SLoad (arrElem 2 (Var "i"))
+        (Just $ SLoad idxI (SStore (Lit 0) (Lit 1) emptyStore))
+        (Expr.decomposeStorage $ SLoad (arrElem 2 idxI)
           (SStore (Lit 0) (Var "a") (SStore (arrZero 2) (Lit 1) emptyStore)))
     , concreteKeccakStorageTests
     , testCase "read-through-unresolved-copy-terminates" $ do
@@ -478,6 +502,8 @@ storageTests = testGroup "Storage tests"
     emptyStore = ConcreteStore mempty
     -- element `off` of the dynamic array at storage slot n: keccak(n) + off
     arrElem n off = Expr.ArraySlotWithOffs (arrId n) off
+    idxI = And (Lit 255) (Var "i")
+    idxJ = And (Lit 255) (Var "j")
     arrZero n = Expr.ArraySlotZero (arrId n)
     arrId n = BS.pack (replicate 31 0 ++ [n])
     -- a symbolic read of the mapping at storage slot n: keccak(key . n)

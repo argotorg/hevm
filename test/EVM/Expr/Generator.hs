@@ -81,7 +81,7 @@ genFoldedMappingLoad = do
 -- GenDecomposableLoad
 -- Loads over chains of writes that storage decomposition must handle: small slots, arrays and
 -- mappings mixed, over a concrete or abstract base. Written values can themselves be loads.
--- Array offsets are Lit or Var "i0"/"i1".
+-- The array index and any additional field offset must fit in the 256-slot window.
 newtype GenDecomposableLoad = GenDecomposableLoad (Expr EWord)
   deriving (Show, Eq)
 
@@ -116,8 +116,8 @@ genDecomposableKey :: Gen (Expr EWord)
 genDecomposableKey = oneof
   [ Lit . fromIntegral <$> chooseInt (0, 3)
   , Expr.ArraySlotZero <$> slotId 32 (1, 3)
-  , Expr.ArraySlotWithOffs <$> slotId 32 (1, 3) <*> oneof [smallLit (1, 3), Var <$> elements ["i0", "i1"]]
-  , Expr.ArraySlotWithOffs2 <$> slotId 32 (1, 3) <*> (fromIntegral <$> chooseInt (1, 3)) <*> (Var <$> elements ["i0", "i1"])
+  , Expr.ArraySlotWithOffs <$> slotId 32 (1, 3) <*> oneof [smallLit (1, 3), index]
+  , Expr.ArraySlotWithOffs2 <$> slotId 32 (1, 3) <*> elements [1, 2, 3] <*> index
   -- decomposition identifies a store by its slot alone, so an array and a mapping must not share one
   , Expr.MappingSlot <$> slotId 64 (4, 5) <*> oneof [smallLit (0, 3), Var <$> elements ["k0", "k1"]]
   -- a mapping access with a concrete key, as it looks once the preimage is folded: key || slot
@@ -125,6 +125,7 @@ genDecomposableKey = oneof
   ]
   where
     smallLit range = Lit . fromIntegral <$> chooseInt range
+    index = And (Lit 127) . Var <$> elements ["i0", "i1"]
 
 -- GenDecomposableProps
 -- Props over decomposable loads. Some contain what decomposition must back off from: a key of an
@@ -149,6 +150,7 @@ genOddKey :: Gen (Expr EWord)
 genOddKey = elements
   [ Var "x"
   , Lit 1000
+  , Expr.ArraySlotWithOffs (word256Bytes 1) (Var "i0")
   -- a mapping at a symbolic slot
   , Keccak (WriteWord (Lit 32) (Var "s") (WriteWord (Lit 0) (Var "k0") (ConcreteBuf (BS.replicate 64 0))))
   -- ids of the wrong length
