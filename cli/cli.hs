@@ -124,6 +124,7 @@ data CommonOptions = CommonOptions
   , snapshotEvery ::Int
   , checkStaticBranches ::Bool
   , keccakDistanceAll ::Bool
+  , keccakDistance ::Natural
   }
 
 commonOptions :: Parser CommonOptions
@@ -170,7 +171,8 @@ commonOptions = CommonOptions
   <*> (option auto $ long "port" <> showDefault <> value defaultDebuggerPort <> help "Port for --interactive and --serve, 0 picks a free one")
   <*> (option auto $ long "interactive-snapshot-every" <> showDefault <> value snapshotInterval <> help "Steps between the debugger's snapshots: fewer make going back faster and use more memory")
   <*> (switch $ long "check-static-branches" <> help "Slow: ask the solver about every branch that exploration decides by simplification alone. A dropped side that is reachable is an error; a side kept that the solver rules out is logged as a static-missed event in the progress log, and counted per location in its summary")
-  <*> (switch $ long "keccak-distance-all" <> help "Assume that the results of every two keccaks of different inputs are at least 256 apart. By default only keccaks used as storage slots are, which keeps the fields of different mappings and arrays apart: the assumption costs two 256-bit subtractions per pair of keccaks")
+  <*> (switch $ long "keccak-distance-all" <> help "Assume that the results of every two keccaks of different inputs are at least --keccak-distance apart. By default only keccaks used as storage slots are, which keeps the fields of different mappings and arrays apart: the assumption costs two 256-bit subtractions per pair of keccaks")
+  <*> (option auto $ long "keccak-distance" <> showDefault <> value 256 <> help "Assume that the keccaks used as storage slots are at least this far apart. Raise it above the number of storage slots of the longest array to avoid false counterexamples")
 
 data CommonExecOptions = CommonExecOptions
   { address       ::Maybe Addr
@@ -418,6 +420,9 @@ main = do
       when (cOpts.maxBufSize < 0) $ do
         putStrLn "Error: maxBufSize must be at least 0. Negative values do not make sense. A value of zero means at most 1 byte long buffers"
         exitFailure
+      when (cOpts.keccakDistance < 256 || cOpts.keccakDistance > 2 ^ (64 :: Int)) $ do
+        putStrLn "Error: --keccak-distance must be between 256 and 2^64"
+        exitFailure
       pure Env { config = defaultConfig
         { dumpQueries = cOpts.smtDebug
         , dumpUnsolved = cOpts.dumpUnsolved
@@ -443,6 +448,7 @@ main = do
         , progressExprs = cOpts.progressExprs || cOpts.verb >= 4
         , checkStaticBranches = cOpts.checkStaticBranches
         , keccakDistanceAll = cOpts.keccakDistanceAll
+        , keccakDistance = cOpts.keccakDistance
         , smtBranchTimeout = Just cOpts.smtBranchTimeout
         } }
     serving :: MonadUnliftIO m => CommonOptions -> m a -> m a

@@ -139,12 +139,36 @@ instance Arbitrary GenDecomposableProps where
       [ (5, pure (genDecomposableKey, pure []))
       , (2, pure (frequency [(10, genDecomposableKey), (1, genOddKey)], frequency [(2, pure []), (1, pure <$> genUndecomposableProp)]))
       , (3, pure (frequency [(4, genDecomposableKey), (1, genClashKey)], pure []))
+      , (3, pure (frequency [(4, genDecomposableKey), (2, genIndexedKey)], pure [PLT (Var i) (Lit 100) | i <- ["i0", "i1"]]))
       ]
     let load = genLoadOver genKey 1
     n <- chooseInt (1, 3)
     props <- vectorOf n $ PEq <$> oneof [Lit . fromIntegral <$> chooseInt (0, 9), Var <$> elements ["r0", "r1"], load] <*> load
     oddProp <- genOddProp
     GenDecomposableProps <$> shuffle (props <> oddProp)
+
+-- an array element whose index only the props can bound
+genIndexedKey :: Gen (Expr EWord)
+genIndexedKey = do
+  i <- Var <$> elements ["i0", "i1"]
+  arr <- slotId 32 (1, 3)
+  elements [ Expr.ArraySlotWithOffs arr i, Expr.ArraySlotWithOffs arr (Mul (Lit 2) i)
+           , Expr.ArraySlotWithOffs2 arr 1 (Mul (Lit 2) i) ]
+
+-- GenPathBoundedLoad
+-- A load over array writes at indices that props bound, or not, and the keccak distance to assume
+newtype GenPathBoundedLoad = GenPathBoundedLoad (W256, [Prop], Expr EWord, Expr Storage)
+  deriving (Show, Eq)
+
+instance Arbitrary GenPathBoundedLoad where
+  arbitrary = do
+    props <- concat <$> mapM bound ["i0", "i1"]
+    distance <- elements [256, 1024]
+    genLoadOver (frequency [(1, genDecomposableKey), (1, genIndexedKey)]) 0 >>= \case
+      SLoad key store -> pure $ GenPathBoundedLoad (distance, props, key, store)
+      _ -> internalError "genLoadOver makes loads"
+    where
+      bound i = frequency [(1, pure []), (4, (\n -> [PLT (Var i) (Lit n)]) <$> elements [5, 127, 128, 129, 256, 257, 511, 512, 1024, 1025])]
 
 genOddKey :: Gen (Expr EWord)
 genOddKey = elements

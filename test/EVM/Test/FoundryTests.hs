@@ -263,8 +263,12 @@ tests = testGroup "Foundry tests"
     , test "Array-Bounded-Index" $ do
         let testFile = "test/contracts/pass/arrayBoundedIndex.sol"
         executeSingleMethod testFile "prove_owner_unchanged" >>= assertRun "an in-bounds array write cannot reach slot 0" (True, True)
+    , testCase "Array-Long-Keccak-Distance" $ do
+        let testFile = "test/contracts/pass/arrayLong.sol"
+            run distance = runEnv (Env foundryTestConfig { keccakDistance = distance }) $ executeSingleMethod testFile "prove_mapping_unchanged"
+        run 256 >>= assertBool "keccaks 256 apart let the array reach the mapping" . not . fst . fst
+        run 1024 >>= assertEqual "keccaks 1024 apart do not" (True, True) . fst
     , test "Array-Unbounded-Index-Fail" $ do
-        -- #1300
         let testFile = "test/contracts/fail/arrayUnboundedIndex.sol"
         run@(_, output) <- executeSingleMethod testFile "prove_owner_unchanged"
         assertRun "an unbounded array write can reach slot 0" (False, True) run

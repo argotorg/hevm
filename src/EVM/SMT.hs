@@ -147,11 +147,12 @@ declareIntermediatesWith enc bufs stores = do
       pure [SMTCommand ("(define-fun store" <> (Data.Text.Lazy.Builder.Int.decimal n) <> " () Storage " <> storage <> ")")]
 
 decompose :: Config -> [Prop] -> ([Prop], CexVars)
-decompose conf props = case Expr.decomposeStorageProps props of
+decompose conf props = case Expr.decomposeStoragePropsWithin distance props of
   Just decomposed | conf.decomposeStorage ->
-    (decomposed, mempty { logicalStores = Map.fromList [(i, s) | s <- Expr.accessedLogicalStores props, i <- storeIdx s] })
+    (decomposed, mempty { logicalStores = Map.fromList [(i, s) | s <- Expr.accessedLogicalStores distance props, i <- storeIdx s] })
   _ -> (props, mempty)
   where
+    distance = fromIntegral conf.keccakDistance
     storeIdx = \case
       MapStore i -> [i]
       ArrayStore i -> [i]
@@ -162,9 +163,9 @@ decompose conf props = case Expr.decomposeStorageProps props of
 --         need unconcretized Props
 assertProps :: Config -> [Prop] -> Err SMT2
 assertProps conf ps =
-  if not conf.simp then assertPropsHelperWith ConcreteArith False conf.keccakDistanceAll [] ps
+  if not conf.simp then assertPropsHelperWith ConcreteArith conf [] ps
   else let (decomposed, stores) = decompose conf ps
-       in (<> SMT2 mempty stores mempty) <$> assertPropsHelperWith ConcreteArith True conf.keccakDistanceAll [] decomposed
+       in (<> SMT2 mempty stores mempty) <$> assertPropsHelperWith ConcreteArith conf [] decomposed
 
 data AbstractQuery = AbstractQuery
   { query :: SMT2
@@ -182,7 +183,7 @@ data AbstractQuery = AbstractQuery
 -- | Assert props with abstract div/mod/mul (uninterpreted functions + lemmas).
 assertPropsAbstract :: Config -> [Prop] -> Err AbstractQuery
 assertPropsAbstract conf ps = do
-  (base, goalPs) <- first (<> SMT2 mempty decompStores mempty) <$> assertPropsHelperShared AbstractArith conf.simp conf.keccakDistanceAll divModAbstractDecls psDecomp
+  (base, goalPs) <- first (<> SMT2 mempty decompStores mempty) <$> assertPropsHelperShared AbstractArith conf divModAbstractDecls psDecomp
   -- Lemmas and ground truth come from the terms the goal is encoded from, after CSE: raw
   -- props keep storage reads that simplify away, and inline every buffer in every lemma.
   let (share, terms) = shareTerms goalPs
@@ -210,13 +211,13 @@ assertPropsAbstract conf ps = do
 -- Note: we need a version that does NOT call simplify,
 -- because we make use of it to verify the correctness of our simplification
 -- passes through property-based testing.
-assertPropsHelperWith :: ArithEncoding -> Bool -> Bool -> [SMTEntry] -> [Prop]  -> Err SMT2
-assertPropsHelperWith arithEnc simp distAll extraDecls ps = fst <$> assertPropsHelperShared arithEnc simp distAll extraDecls ps
+assertPropsHelperWith :: ArithEncoding -> Config -> [SMTEntry] -> [Prop]  -> Err SMT2
+assertPropsHelperWith arithEnc conf extraDecls ps = fst <$> assertPropsHelperShared arithEnc conf extraDecls ps
 
 -- | Also returns the props with buffers and stores named, and their definitions as
 -- equalities: together, every term the query mentions. The equalities are not asserted.
-assertPropsHelperShared :: ArithEncoding -> Bool -> Bool -> [SMTEntry] -> [Prop]  -> Err (SMT2, [Prop])
-assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
+assertPropsHelperShared :: ArithEncoding -> Config -> [SMTEntry] -> [Prop]  -> Err (SMT2, [Prop])
+assertPropsHelperShared arithEnc conf extraDecls psPreConc = do
  encs <- mapM (propToSMTWith arithEnc) psShared
  intermediates <- declareIntermediatesWith arithEnc bufs stores
  sharedDefs <- mapM (\(name, body) -> do
@@ -241,6 +242,7 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
   <> SMT2 (SMTScript (fmap (\p -> SMTCommand("(assert " <> p <> ")")) encs)) (cexInfo storageReads) ps
 
   where
+    simp = conf.simp
     ps = (if simp then Expr.concKeccakSimpProps else Expr.concKeccakProps) canonical
     canonical = if simp then canonicalKeccaks psPreConc else psPreConc
     (psElim, bufs, stores) = eliminateProps ps
@@ -275,7 +277,7 @@ assertPropsHelperShared arithEnc simp distAll extraDecls psPreConc = do
     -- canonicalization can make an input concrete, whose hash is then only a literal in ps
     concreteKecc = concreteKeccaks (psPreConc <> canonical)
     allKeccaks = (findKeccakPropsExprs psElim bufVals storeVals) <> Set.map (Keccak . fst) concreteKecc
-    kAssump = keccakAssumptions (\k -> distAll || Set.member k slotKeccaks) bufs $ Set.toList allKeccaks
+    kAssump = keccakAssumptions (fromIntegral conf.keccakDistance) (\k -> conf.keccakDistanceAll || Set.member k slotKeccaks) bufs $ Set.toList allKeccaks
     keccAssump = kAssump.props
     slotKeccaks = Set.unions $ map (foldTermOnce inSlot mempty) psElim
       <> map (foldTermOnce inSlot mempty) bufVals <> map (foldTermOnce inSlot mempty) storeVals

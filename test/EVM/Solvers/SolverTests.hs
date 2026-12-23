@@ -149,7 +149,7 @@ tests =
         let a = Keccak (ConcreteBuf "first")
             b = Keccak (ConcreteBuf "second")
             nested = Keccak (WriteWord (Lit 0) a (ConcreteBuf ""))
-            assumed = keccakAssumptions (const True) mempty [a, b, nested]
+            assumed = keccakAssumptions 256 (const True) mempty [a, b, nested]
         assertEqual "concrete hashes, including simplified inputs, need no assumptions"
           ([], 0) (assumed.props, length assumed.byWords)
     , testCase "same-bytes-same-keccak" $ do

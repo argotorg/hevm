@@ -49,15 +49,27 @@ shorter timeout, `--smt-branch-timeout`, 20 seconds by default and at most
 sides, so a timeout there costs no counterexamples, only time spent on paths
 that may be impossible.
 
-## Distance of Keccak Results, ``--keccak-distance-all``
+## Distance of Keccak Results, ``--keccak-distance``, ``--keccak-distance-all``
 
-hevm treats keccak as an unknown function, and assumes the results of two keccaks of
-different inputs to be at least 256 apart. Solidity places the fields of a mapping
-or array at `keccak(...) + i`, so this keeps the fields of different mappings and
-arrays from overlapping. By default this is assumed only for keccaks used as
-storage slots: it costs the solver two 256-bit subtractions for every pair of
-keccaks, which adds up in code that hashes a lot in memory. With
-`--keccak-distance-all` it is assumed for every pair.
+hevm treats keccak as an unknown function, and assumes the results of two
+keccaks of different inputs to be at least `--keccak-distance` apart, 256 by
+default. Solidity places the fields of a mapping or array at `keccak(...) + i`,
+so this keeps the fields of different mappings and arrays from overlapping. By
+default this is assumed only for keccaks used as storage slots: it costs the
+solver two 256-bit subtractions for every pair of keccaks, which adds up in code
+that hashes a lot in memory. With `--keccak-distance-all` it is assumed for
+every pair.
+
+An array that takes up more storage slots than this distance may overlap other
+mappings and arrays as far as hevm can tell, even when its index is checked
+against its length. This cannot hide a bug, but it can cause false
+counterexamples, reported as `[not reproducible]`, and slower queries. To avoid
+them, raise `--keccak-distance` above the number of slots of the longest array,
+which is its length times the slots of an element: an array of 1000 two-slot
+structs needs `--keccak-distance 2000`. The highest value is 2^64.
+
+An array without a bound on its length, e.g. with the abstract storage of `hevm
+symbolic`, can reach every slot at any distance.
 
 ## Stopping at the First Counterexample, ``--no-early-abort``
 

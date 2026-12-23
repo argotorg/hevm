@@ -287,6 +287,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The simplifier cancels addends common to both sides of a subtraction.
 - Reads from buffers written at offsets from the same symbolic pointer skip
   the writes they are disjoint from and resolve the writes they hit.
+- Storage reads use the path conditions, such as an array's bounds check, to skip
+  array writes that cannot reach the slot.
+- `--keccak-distance N` sets how far apart the keccaks used as storage slots are
+  assumed to be (default 256). Raise it for arrays that take up more slots.
 - Path merging keeps stack slots that both branches leave equal as they are,
   instead of simplifying an ITE of them.
 

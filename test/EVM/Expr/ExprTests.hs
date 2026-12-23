@@ -405,6 +405,19 @@ storageTests = testGroup "Storage tests"
           check other key
           assertEqual "skip a disjoint bounded write" (Lit 0)
             (Expr.readStorage' other (SStore (arrElem 2 idxI) (Lit 9) emptyStore))
+    , testCase "path-bounded-array-offset" $ do
+        let i = Var "i"
+            key = Add (Lit 1) (Add (Mul (Lit 2) i) (Keccak (ConcreteBuf (arrId 2))))
+            write st = SStore key (Lit 9) st
+            base = ConcreteStore (Map.singleton 3 7)
+            below n = [PLT i (Lit n)]
+            readWith window props = Expr.readStorageWithin' (Expr.slotLimits window props) (Lit 3) (write base)
+            decomposeWith window props = isJust $
+              Expr.decomposeStoragePropsWithin window (PEq (SLoad key (write emptyStore)) (Var "x") : props)
+        forM_ [(256, below 128, True), (256, below 129, False), (512, below 129, True), (256, [], False)] $
+          \(window, props, bounded) -> do
+            assertEqual (show (window, props)) (if bounded then Lit 7 else SLoad (Lit 3) (write base)) (readWith window props)
+            assertEqual (show (window, props)) bounded (decomposeWith window props)
     -- decomposition: keys of the read array become offsets, writes to other stores are dropped
     , testCase "decompose-array-read-rebases-keys" $ assertEqual errorMsg
         (Just $ SLoad idxI (SStore (Lit 0) (Lit 1) emptyStore))
@@ -2597,6 +2610,12 @@ simplifierFuzzTests cfg = testGroup "SimplifierPropertyTests"
         let simplified = Expr.readStorage' slot store
             full = SLoad slot store
         proveEquivExprWith cfg full simplified
+    , testProperty "readStorage-path-bounded-equivalence" $ \(GenPathBoundedLoad (distance, props, slot, store)) -> ioProperty $ do
+        let simplified = Expr.readStorageWithin' (Expr.slotLimits distance props) slot store
+            assumed = foldr PAnd (PBool True) props
+        res <- checkSatWith cfg {keccakDistance = fromIntegral distance} (PAnd assumed (SLoad slot store ./= simplified))
+        pure $ cover 5 (simplified /= Expr.readStorage' slot store) "needs the bounds" $
+          counterexample (show simplified <> "\n" <> show res) $ not (isUnknown res) ==> isQed res
     , testProperty "readStorage-pruned-equivalence" $ \(GenAliasingLoad (slot, store)) -> ioProperty $ do
         let simplified = Expr.readStorage' slot store
             writes :: Expr Storage -> Int
