@@ -46,6 +46,9 @@ def sex (b x : Word) : Word :=
     let low := BitVec.allOnes 256 >>> (256 - (b.toNat * 8 + 7))
     if x.getLsbD (b.toNat * 8 + 7) then x ||| ~~~low else x &&& low
 
+def umin (a b : Word) : Word := if a ≤ b then a else b
+def umax (a b : Word) : Word := if a ≤ b then b else a
+
 /-- `ITE` takes the first branch for any nonzero condition. -/
 def ite (c t f : Word) : Word := if c = 0 then f else t
 

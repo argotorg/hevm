@@ -20,6 +20,7 @@ import Test.Tasty.HUnit
 
 import EVM.SMT.AbstractLemmas
 import EVM.Rules
+import EVM.Rules.TH (operator)
 import EVM.Traversals (foldExpr)
 import EVM.Types hiding ((.<=), (.<), word)
 
@@ -105,24 +106,7 @@ word :: Expr EWord -> String
 word = \case
   Lit w -> show (toInteger w)
   Var v | T.all isAlphaNum v -> T.unpack v
-  Add a b -> app "add" [a, b]
-  Sub a b -> app "sub" [a, b]
-  Mul a b -> app "mul" [a, b]
-  Div a b -> app "div" [a, b]
-  Mod a b -> app "mod" [a, b]
-  MulMod a b c -> app "mulmod" [a, b, c]
-  LT a b -> app "lt" [a, b]
-  GT a b -> app "gt" [a, b]
-  LEq a b -> app "leq" [a, b]
-  GEq a b -> app "geq" [a, b]
-  SLT a b -> app "slt" [a, b]
-  SGT a b -> app "sgt" [a, b]
-  Eq a b -> app "eq" [a, b]
-  IsZero a -> app "iszero" [a]
-  And a b -> app "and" [a, b]
-  Or a b -> app "or" [a, b]
-  Xor a b -> app "xor" [a, b]
-  Not a -> app "not" [a]
-  ITE a b c -> app "ite" [a, b, c]
-  e -> internalError $ "no Lean form for " <> show e
-  where app fn args = "(" <> unwords (fn : fmap word args) <> ")"
+  e | Just (_, fn, args) <- operator e -> "(" <> unwords (leanName fn : fmap word args) <> ")"
+    | otherwise -> internalError $ "no Lean form for " <> show e
+  where
+    leanName = \case "min" -> "umin"; "max" -> "umax"; fn -> fn

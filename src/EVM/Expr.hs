@@ -190,7 +190,7 @@ import Data.Containers.ListUtils (nubOrd)
 
 import EVM.HashCons qualified as HC
 import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
-import EVM.Rules (iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules)
+import EVM.Rules hiding (Table)
 import EVM.Rules.TH (compileTable)
 import EVM.Traversals
 import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
@@ -1631,6 +1631,8 @@ accessedLogicalStores window props = concatMap (foldPropOnce accessed []) props
 
 -- | The rules of the tables in "EVM.Rules", which are proven in Lean
 rewriteIsZero, rewriteITE, rewriteEqLit, rewriteEq, rewriteOverflow, rewriteLtSelf, rewriteCompare
+  , rewriteSEx, rewriteMod, rewriteModSelf, rewriteCollect, rewriteSum, rewriteAddSub, rewriteShiftOut
+  , rewriteShift, rewriteXorNot, rewriteAndOr, rewriteMulDiv, rewriteExp
   :: Expr EWord -> Maybe (Expr EWord)
 rewriteIsZero = $(compileTable iszeroRules)
 rewriteITE = $(compileTable iteRules)
@@ -1639,6 +1641,18 @@ rewriteEq = $(compileTable eqRules)
 rewriteOverflow = $(compileTable overflowRules)
 rewriteLtSelf = $(compileTable ltSelfRules)
 rewriteCompare = $(compileTable compareRules)
+rewriteSEx = $(compileTable sexRules)
+rewriteMod = $(compileTable modRules)
+rewriteModSelf = $(compileTable modSelfRules)
+rewriteCollect = $(compileTable collectRules)
+rewriteSum = $(compileTable sumRules)
+rewriteAddSub = $(compileTable addSubRules)
+rewriteShiftOut = $(compileTable shiftOutRules)
+rewriteShift = $(compileTable shiftRules)
+rewriteXorNot = $(compileTable xorNotRules)
+rewriteAndOr = $(compileTable andOrRules)
+rewriteMulDiv = $(compileTable mulDivRules)
+rewriteExp = $(compileTable expRules)
 
 -- | Simple recursive match based AST simplification
 -- Note: may not terminate!
@@ -1738,8 +1752,7 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go (IndexWord a b) = indexWord a b
 
 
-    go (SEx a (SEx a2 b)) | a == a2  = sex a b
-    go (SEx _ (Lit 0)) = Lit 0
+    go o@(SEx {}) | Just r <- rewriteSEx o = r
     go (SEx a b) = sex a b
 
     -- IsZero
@@ -1828,22 +1841,16 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go (WAddr (LitAddr a)) = Lit $ into a
 
     -- Mod
-    go (Mod _ (Lit 0)) = Lit 0
-    go (Mod _ (Lit 1)) = Lit 0
-    go (SMod _ (Lit 0)) = Lit 0
-    go (SMod _ (Lit 1)) = Lit 0
+    go o@(Mod {}) | Just r <- rewriteMod o = r
+    go o@(SMod {}) | Just r <- rewriteMod o = r
     -- by a power of two, as bit operations, which solvers handle much better
     go (Mod a (Lit b)) | b > 1, popCount b == 1 = EVM.Expr.and (Lit (b - 1)) a
     go (Div a (Lit b)) | b > 1, popCount b == 1 = shr (Lit (fromIntegral (countTrailingZeros b))) a
-    go (Mod a b) | a == b = Lit 0
-    go (SMod a b) | a == b = Lit 0
-    go (Mod (Lit 0) _) = Lit 0
-    go (SMod (Lit 0) _) = Lit 0
+    go o@(Mod {}) | Just r <- rewriteModSelf o = r
+    go o@(SMod {}) | Just r <- rewriteModSelf o = r
 
     -- MulMod
-    go (MulMod (Lit 0) _ _) = Lit 0
-    go (MulMod _ (Lit 0) _) = Lit 0
-    go (MulMod _ _ (Lit 0)) = Lit 0
+    go o@(MulMod {}) | Just r <- rewriteModSelf o = r
     go (MulMod a b c) = mulmod a b c
 
     -- AddMod
@@ -1860,9 +1867,6 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go (Or (Lit m) b)
       | possibleOnes b .&. m == possibleOnes b = Lit m
 
-    -- Triple And (must be before 3-way sort below)
-    go (And (Lit a) (And (Lit b) c)) = And (EVM.Expr.and (Lit a) (Lit b)) c
-
     -- double add/sub.
     -- Notice that everything is done mod 2**256. So for example:
     -- (a-b)+c observes the same arithmetic equalities as we are used to
@@ -1875,48 +1879,21 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     -- Notice: all Add is normalized, hence the 1st argument is
     --    expected to be Lit, if any. Hence `orig` needs to be the
     --    2nd argument for Add. However, Sub is not normalized
-    -- add + sub NOTE: every combination of Sub is needed (2)
-    go (Add (Lit x) (Sub (Lit y) orig)) = sub (Lit (x+y)) orig
-    go (Add (Lit x) (Sub orig (Lit y))) = add (Lit (x-y)) orig
-    -- sub + sub NOTE: every combination of Sub is needed (2x2)
-    go (Sub (Lit x) (Sub (Lit y) orig)) = add (Lit (x-y)) orig
-    go (Sub (Lit x) (Sub orig (Lit y))) = sub (Lit (x+y)) orig
-    go (Sub (Sub (Lit x) orig) (Lit y)) = sub (Lit (x-y)) orig
-    go (Sub (Sub orig (Lit x)) (Lit y)) = sub orig (Lit (x+y))
-    -- sub + add NOTE: every combination of Sub is needed (2)
-    go (Sub (Lit x) (Add (Lit y) orig)) = sub (Lit (x-y)) orig
-    go (Sub (Add (Lit x) orig) (Lit y) ) = add (Lit (x-y)) orig
+    go o@(And {}) | Just r <- rewriteCollect o = r
+    go o@(Add {}) | Just r <- rewriteCollect o = r
+    go o@(Sub {}) | Just r <- rewriteCollect o = r
+    go o@(Xor {}) | Just r <- rewriteCollect o = r
+    go o@(Or {}) | Just r <- rewriteCollect o = r
+    go o@(Mul {}) | Just r <- rewriteCollect o = r
 
-    -- an operand and its inverse cancel
-    go (Add a (Sub b c)) | a == c = b
-    go (Add (Sub b c) a) | a == c = b
-    go (Sub a (Add b c))
-      | a == b = sub (Lit 0) c
-      | a == c = sub (Lit 0) b
-    go (Sub a (Sub b c)) | a == b = c
-    go (Xor a (Xor b c))
-      | a == b = c
-      | a == c = b
-    go (Xor (Xor a b) c)
-      | a == c = b
-      | b == c = a
-    go (Or a (Or b c))
-      | a == b || a == c = EVM.Expr.or b c
-    go (And a (And b c))
-      | a == b || a == c = EVM.Expr.and b c
-    go (Or a b) | b == EVM.Expr.not a || a == EVM.Expr.not b = Lit maxLit
-    go (Xor a b) | b == EVM.Expr.not a || a == EVM.Expr.not b = Lit maxLit
-    go (Add a b) | b == EVM.Expr.not a || a == EVM.Expr.not b = Lit maxLit
-    -- collect literals out of a product
-    go (Mul (Lit c) (Add (Lit d) x)) = add (Lit (c * d)) (mul (Lit c) x)
+    -- before the sort below, which takes every nested operation
+    go o@(Add {}) | Just r <- rewriteAddSub o = r
+    go o@(Mul {}) | Just r <- rewriteMulDiv o = r
+    go o@(Xor {}) | Just r <- rewriteXorNot o = r
+    go o@(And {}) | Just r <- rewriteAndOr o = r
+    go o@(Or {}) | Just r <- rewriteAndOr o = r
 
-    -- Add+Add / Mul+Mul / Xor+Xor simplifications, taking
-    --     advantage of associativity and commutativity
-    -- Since Lit is smallest in the ordering, it will always be the first argument
-    --     hence these will collect Lits. See `simp-assoc..` tests
-    go (Add (Lit a) (Add (Lit b) x)) = add (Lit (a+b)) x
-    go (Mul (Lit a) (Mul (Lit b) x)) = mul (Lit (a*b)) x
-    go (Xor (Lit a) (Xor (Lit b) x)) = EVM.Expr.xor (Lit (Data.Bits.xor a b)) x
+    -- associative and commutative operations nest to the right, with sorted operands
     go (Add (Add a b) c) = add (l !! 0) (add (l !! 1) (l !! 2))
       where l = sort [a, b, c]
     go (Add a (Add b c)) = add (l !! 0) (add (l !! 1) (l !! 2))
@@ -1955,42 +1932,19 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
         sumOf zs = foldr1 add zs
 
     -- redundant add / sub
-    go (Sub (Add a b) c)
-      | a == c = b
-      | b == c = a
-      | otherwise = sub (add a b) c
+    go o@(Sub {}) | Just r <- rewriteSum o = r
+    go (Sub (Add a b) c) = sub (add a b) c
 
-    -- Order sub/add around
-    go (Sub (Sub a b) c) = sub a (add b c)
-    go (Sub a (Sub b c)) = add (sub a b) c
-
-    -- Negation: ~x + 1 = 0 - x (two's complement)
-    go (Add (Lit 1) (Not b)) = Sub (Lit 0) b
-    go (Add (Lit c) (Not b)) = sub (Lit (c - 1)) b
-    go (Sub (Lit c) (Not b)) = add (Lit (c + 1)) b
-
-    -- add / sub identities
-    go (Add a b)
-      | b == (Lit 0) = a
-      | a == (Lit 0) = b
-      | otherwise = add a b
+    go o@(Sub {}) | Just r <- rewriteAddSub o = r
+    go (Add a b) = add a b
     go (Sub a b)
       | a == b = Lit 0
       | b == (Lit 0) = a
       | otherwise = sub a b
 
-    -- XOR normalization
-    go (Xor a b) | a == b = Lit 0
-    go (Xor (Lit 0) a) = a
-    go (Xor (Lit a) b) | a == maxLit = EVM.Expr.not b
+    go o@(Not {}) | Just r <- rewriteXorNot o = r
     go (Xor a  b) = EVM.Expr.xor a b
 
-    -- Not simplification
-    go (EVM.Types.Not (EVM.Types.Not a)) = a
-    -- not x is -x - 1
-    go (Not (Add (Lit c) x)) = sub (Lit (complement c)) x
-    go (Not (Sub (Lit c) x)) = add (Lit (complement c)) x
-    go (Not (Xor (Lit c) x)) = EVM.Expr.xor (Lit (complement c)) x
     go (Not a) = EVM.Expr.not a
 
     -- EqByte
@@ -1999,106 +1953,32 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     -- SHL / SHR / SAR
     go (SHL (Lit a) x) | a < 256, possibleOnes x `shiftL` fromIntegral a == 0 = Lit 0
     go (SHR (Lit a) x) | a < 256, possibleOnes x `shiftR` fromIntegral a == 0 = Lit 0
-    go (SHL (Lit a) _) | a >= 256 = Lit 0
-    go (SHR (Lit a) _) | a >= 256 = Lit 0
-    -- compose shifts by literals; past 256 the possibleOnes rules above already gave 0
-    go (SHR (Lit n) (SHR (Lit m) x)) | n < 256, m < 256, n + m < 256 = shr (Lit (n + m)) x
+    go o@(SHL {}) | Just r <- rewriteShiftOut o = r
+    go o@(SHR {}) | Just r <- rewriteShiftOut o = r
     -- e.g. the selector out of a word 'readWordFromRuns' made of it and an argument
     go (SHR (Lit n) (Or a b)) | n < 256, isJust (maybeLitWordSimp a) || isJust (maybeLitWordSimp b) = EVM.Expr.or (shr (Lit n) a) (shr (Lit n) b)
-    go (SHL (Lit n) (SHL (Lit m) x)) | n < 256, m < 256, n + m < 256 = shl (Lit (n + m)) x
-    go (SAR (Lit n) (SAR (Lit m) x)) | n < 256, m < 256 = sar (Lit (Prelude.min 255 (n + m))) x
-    go (SHL (Lit n) (SHR (Lit m) x)) | n < 256, m < 256, n /= m =
-      EVM.Expr.and (Lit (shiftL maxLit (fromIntegral n)))
-        (if n > m then shl (Lit (n - m)) x else shr (Lit (m - n)) x)
-    go (SHR (Lit n) (SHL (Lit m) x)) | n < 256, m < 256, n /= m =
-      EVM.Expr.and (Lit (shiftR maxLit (fromIntegral n)))
-        (if n > m then shr (Lit (n - m)) x else shl (Lit (m - n)) x)
-    go (SHL (Lit n) (SHR (Lit m) x)) -- zero out LSB
-      | n == m && n < 256 = EVM.Expr.and (Lit (shiftL maxLit (fromIntegral n))) x
-    go (SHR (Lit n) (SHL (Lit m) x)) -- zero out MSB
-      | n == m && n < 256 = EVM.Expr.and (Lit (shiftR maxLit (fromIntegral n))) x
-    go (SHL a v)
-      | a == (Lit 0) = v
-      | v == (Lit 0) = v
-      | otherwise = shl a v
-    go (SHR a v)
-      | a == (Lit 0) = v
-      | v == (Lit 0) = v
-      | otherwise = shr a v
-    go (SAR _ (Lit v)) | v == maxBound = Lit v
-    go (SAR a v)
-       | a == (Lit 0) = v
-       | v == (Lit 0) = v
-       | otherwise = sar a v
+    go o@(SHL {}) | Just r <- rewriteShift o = r
+    go o@(SHR {}) | Just r <- rewriteShift o = r
+    go o@(SAR {}) | Just r <- rewriteShift o = r
+    go (SHL a v) = shl a v
+    go (SHR a v) = shr a v
+    go (SAR a v) = sar a v
     go (CLZ v) = clz v
 
-    -- Bitwise AND & OR. These MUST preserve bitwise equivalence
-    go (And a (Or b _)) | a == b = a
-    go (And a (Or _ b)) | a == b = a
+    go (And a b) = EVM.Expr.and a b
+    go (Or a b) = EVM.Expr.or a b
 
-    go (And a b)
-      | a == b = a
-      | b == (Not a) || a == (Not b) = Lit 0
-      | a == (Lit 0) || b == (Lit 0) = Lit 0
-      | a == (Lit maxLit) = b
-      | b == (Lit maxLit) = a
-      | otherwise = EVM.Expr.and a b
-    go (Or a (And b _)) | a == b = a
-    go (Or a (And _ b)) | a == b = a
-    go (Or a b)
-      | a == b = a
-      | a == (Lit 0) = b
-      | b == (Lit 0) = a
-      | a == (Lit maxLit) || b == (Lit maxLit) = Lit maxLit
-      | otherwise = EVM.Expr.or a b
-
-
-    go (Max a b) | a == b = a
-    go (Min a b) | a == b = a
-    -- Some trivial min / max eliminations
+    go o@(Max {}) | Just r <- rewriteMulDiv o = r
+    go o@(Min {}) | Just r <- rewriteMulDiv o = r
+    go o@(Div {}) | Just r <- rewriteMulDiv o = r
+    go o@(SDiv {}) | Just r <- rewriteMulDiv o = r
     go (Max a b) = EVM.Expr.max a b
-    go (Min a b) = case (a, b) of
-                     (Lit 0, _) -> Lit 0
-                     _ -> EVM.Expr.min a b
+    go (Min a b) = EVM.Expr.min a b
+    go (Mul a b) = mul a b
 
-
-    -- Some trivial mul eliminations
-    go (Mul a b) = case (a, b) of
-                     (Lit 0, _) -> Lit 0
-                     (Lit 1, _) -> b
-                     (Lit v, _) | v == maxLit -> Sub (Lit 0) b
-                     _ -> mul a b
-
-    -- Some trivial (s)div eliminations
-    go (Div (Lit 0) _) = Lit 0 -- divide 0 by anything (including 0) is zero in EVM
-    go (Div _ (Lit 0)) = Lit 0 -- divide anything by 0 is zero in EVM
-    go (Div a (Lit 1)) = a
-    go (SDiv (Lit 0) _) = Lit 0 -- divide 0 by anything (including 0) is zero in EVM
-    go (SDiv _ (Lit 0)) = Lit 0 -- divide anything by 0 is zero in EVM
-    go (SDiv a (Lit 1)) = a
-    -- NOTE: Div x x is NOT 1, because Div 0 0 is 0, not 1.
-
-    --- Some trivial exp eliminations
-    go (Exp _ (Lit 0)) = Lit 1 -- everything, including 0, to the power of 0 is 1
-    go (Exp a (Lit 1)) = a -- everything, including 0, to the power of 1 is itself
-    go (Exp (Lit 1) _) = Lit 1 -- 1 to any value (including 0) is 1
-    -- NOTE: we can't simplify (Lit 0)^k. If k is 0 it's 1, otherwise it's 0.
-    --       this is encoded in SMT.hs instead, via an SMT "ite"
-    --
-    -- A special pattern sometimes generated from Solidity that uses exponentiation to simulate bit shift.
-    -- We can rewrite the exponentiation into a bit-shift under certain conditions.
-    go (Exp (Lit 0x100) offset@(Mul (Lit a) (Mod _ (Lit b))))
-      | a * b <= 32 && (maxWord256 `Prelude.div` a) > b = shl (mul (Lit 8) offset) (Lit 1)
-    go (Exp (Lit 0x100) offset@(Mod _ (Lit 32))) = (shl (mul (Lit 8) offset)) (Lit 1)
-    -- the same, for the masks that a modulo by a power of two becomes
-    go (Exp (Lit 0x100) offset@(Mul (Lit a) (And (Lit m) _)))
-      | a < 32 && m < 32 && a * m < 32 = shl (mul (Lit 8) offset) (Lit 1)
-    go (Exp (Lit 0x100) offset@(And (Lit m) _)) | m < 32 = shl (mul (Lit 8) offset) (Lit 1)
-    go (Exp (Lit 2) k) = shl k (Lit 1)
+    go o@(Exp {}) | Just r <- rewriteExp o = r
     go (Exp a b) = EVM.Expr.exp a b
 
-    go (Div (Div x (Lit a)) (Lit b))
-      | a /= 0, b /= 0 = if toInteger a * toInteger b > toInteger maxLit then Lit 0 else go (Div x (Lit (a * b)))
     -- scaling by literals: without overflow, a*x/b is (a/g)*x/(b/g)
     go (Div (Mul (Lit a) x) (Lit b))
       | a /= 0, g <- gcd a b, g > 1, upperWithBounds mempty x <= maxLit `Prelude.div` a

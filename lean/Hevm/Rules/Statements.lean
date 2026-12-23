@@ -169,4 +169,388 @@ def compare_sltMin : Prop := ∀ a : Word,
 def compare_maxSlt : Prop := ∀ a : Word,
   (slt 57896044618658097711785492504343953926634992332820282019728792003956564819967 a) = 0
 
+def sex_twice : Prop := ∀ a b : Word,
+  (sex a (sex a b)) = (sex a b)
+
+def sex_zero : Prop := ∀ a : Word,
+  (sex a 0) = 0
+
+def mod_zero : Prop := ∀ a : Word,
+  (mod a 0) = 0
+
+def mod_one : Prop := ∀ a : Word,
+  (mod a 1) = 0
+
+def mod_szero : Prop := ∀ a : Word,
+  (smod a 0) = 0
+
+def mod_sone : Prop := ∀ a : Word,
+  (smod a 1) = 0
+
+def modSelf_mod : Prop := ∀ a : Word,
+  (mod a a) = 0
+
+def modSelf_smod : Prop := ∀ a : Word,
+  (smod a a) = 0
+
+def modSelf_zeroMod : Prop := ∀ a : Word,
+  (mod 0 a) = 0
+
+def modSelf_zeroSmod : Prop := ∀ a : Word,
+  (smod 0 a) = 0
+
+def modSelf_mulmodL : Prop := ∀ a b : Word,
+  (mulmod 0 a b) = 0
+
+def modSelf_mulmodR : Prop := ∀ a b : Word,
+  (mulmod a 0 b) = 0
+
+def modSelf_mulmodZero : Prop := ∀ a b : Word,
+  (mulmod a b 0) = 0
+
+def collect_andAnd : Prop := ∀ k l a : Word,
+  (and k (and l a)) = (and (and k l) a)
+
+def collect_addSubLit : Prop := ∀ k l a : Word,
+  (add k (sub l a)) = (sub (add k l) a)
+
+def collect_addSub : Prop := ∀ k a l : Word,
+  (add k (sub a l)) = (add (sub k l) a)
+
+def collect_subSubLit : Prop := ∀ k l a : Word,
+  (sub k (sub l a)) = (add (sub k l) a)
+
+def collect_subSub : Prop := ∀ k a l : Word,
+  (sub k (sub a l)) = (sub (add k l) a)
+
+def collect_litSubSub : Prop := ∀ k a l : Word,
+  (sub (sub k a) l) = (sub (sub k l) a)
+
+def collect_subLits : Prop := ∀ a k l : Word,
+  (sub (sub a k) l) = (sub a (add k l))
+
+def collect_subAdd : Prop := ∀ k l a : Word,
+  (sub k (add l a)) = (sub (sub k l) a)
+
+def collect_addSubR : Prop := ∀ k a l : Word,
+  (sub (add k a) l) = (add (sub k l) a)
+
+def collect_addCancelR : Prop := ∀ a b : Word,
+  (add a (sub b a)) = b
+
+def collect_addCancelL : Prop := ∀ b a : Word,
+  (add (sub b a) a) = b
+
+def collect_subAddL : Prop := ∀ a b : Word,
+  (sub a (add a b)) = (sub 0 b)
+
+def collect_subAddR : Prop := ∀ a b : Word,
+  (sub a (add b a)) = (sub 0 b)
+
+def collect_subSubSelf : Prop := ∀ a b : Word,
+  (sub a (sub a b)) = b
+
+def collect_xorCancel1 : Prop := ∀ a b : Word,
+  (xor a (xor a b)) = b
+
+def collect_xorCancel2 : Prop := ∀ a b : Word,
+  (xor a (xor b a)) = b
+
+def collect_xorCancel3 : Prop := ∀ a b : Word,
+  (xor (xor a b) a) = b
+
+def collect_xorCancel4 : Prop := ∀ b a : Word,
+  (xor (xor b a) a) = b
+
+def collect_orDup1 : Prop := ∀ a b : Word,
+  (or a (or a b)) = (or a b)
+
+def collect_orDup2 : Prop := ∀ a b : Word,
+  (or a (or b a)) = (or b a)
+
+def collect_andDup1 : Prop := ∀ a b : Word,
+  (and a (and a b)) = (and a b)
+
+def collect_andDup2 : Prop := ∀ a b : Word,
+  (and a (and b a)) = (and b a)
+
+def collect_orNot : Prop := ∀ a : Word,
+  (or a (not a)) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def collect_notOr : Prop := ∀ a : Word,
+  (or (not a) a) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def collect_xorNot : Prop := ∀ a : Word,
+  (xor a (not a)) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def collect_notXor : Prop := ∀ a : Word,
+  (xor (not a) a) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def collect_addNot : Prop := ∀ a : Word,
+  (add a (not a)) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def collect_notAdd : Prop := ∀ a : Word,
+  (add (not a) a) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def collect_mulAdd : Prop := ∀ k l a : Word,
+  (mul k (add l a)) = (add (mul k l) (mul k a))
+
+def collect_addAdd : Prop := ∀ k l a : Word,
+  (add k (add l a)) = (add (add k l) a)
+
+def collect_mulMul : Prop := ∀ k l a : Word,
+  (mul k (mul l a)) = (mul (mul k l) a)
+
+def collect_xorXor : Prop := ∀ k l a : Word,
+  (xor k (xor l a)) = (xor (xor k l) a)
+
+def sum_cancelL : Prop := ∀ a b : Word,
+  (sub (add a b) a) = b
+
+def sum_cancelR : Prop := ∀ b a : Word,
+  (sub (add b a) a) = b
+
+def addSub_subSubL : Prop := ∀ a b c : Word,
+  (sub (sub a b) c) = (sub a (add b c))
+
+def addSub_subSubR : Prop := ∀ a b c : Word,
+  (sub a (sub b c)) = (add (sub a b) c)
+
+def addSub_addNot : Prop := ∀ k a : Word,
+  (add k (not a)) = (sub (sub k 1) a)
+
+def addSub_subNot : Prop := ∀ k a : Word,
+  (sub k (not a)) = (add (add k 1) a)
+
+def addSub_addZero : Prop := ∀ a : Word,
+  (add a 0) = a
+
+def addSub_zeroAdd : Prop := ∀ a : Word,
+  (add 0 a) = a
+
+def shiftOut_shl : Prop := ∀ k a : Word,
+  256 ≤ k →
+  (shl k a) = 0
+
+def shiftOut_shr : Prop := ∀ k a : Word,
+  256 ≤ k →
+  (shr k a) = 0
+
+def shiftOut_shrShr : Prop := ∀ k l a : Word,
+  k < 256 →
+  l < 256 →
+  (add k l) < 256 →
+  (shr k (shr l a)) = (shr (add k l) a)
+
+def shift_shlShl : Prop := ∀ k l a : Word,
+  k < 256 →
+  l < 256 →
+  (add k l) < 256 →
+  (shl k (shl l a)) = (shl (add k l) a)
+
+def shift_sarSar : Prop := ∀ k l a : Word,
+  k < 256 →
+  l < 256 →
+  (sar k (sar l a)) = (sar (umin 255 (add k l)) a)
+
+def shift_shlShrMore : Prop := ∀ k l a : Word,
+  k < 256 →
+  l < 256 →
+  l < k →
+  (shl k (shr l a)) = (and (shl k 115792089237316195423570985008687907853269984665640564039457584007913129639935) (shl (sub k l) a))
+
+def shift_shlShrLess : Prop := ∀ k l a : Word,
+  k < 256 →
+  l < 256 →
+  k < l →
+  (shl k (shr l a)) = (and (shl k 115792089237316195423570985008687907853269984665640564039457584007913129639935) (shr (sub l k) a))
+
+def shift_shrShlMore : Prop := ∀ k l a : Word,
+  k < 256 →
+  l < 256 →
+  l < k →
+  (shr k (shl l a)) = (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) (shr (sub k l) a))
+
+def shift_shrShlLess : Prop := ∀ k l a : Word,
+  k < 256 →
+  l < 256 →
+  k < l →
+  (shr k (shl l a)) = (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) (shl (sub l k) a))
+
+def shift_shlShr : Prop := ∀ k a : Word,
+  k < 256 →
+  (shl k (shr k a)) = (and (shl k 115792089237316195423570985008687907853269984665640564039457584007913129639935) a)
+
+def shift_shrShl : Prop := ∀ k a : Word,
+  k < 256 →
+  (shr k (shl k a)) = (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) a)
+
+def shift_shlBy0 : Prop := ∀ a : Word,
+  (shl 0 a) = a
+
+def shift_shl0 : Prop := ∀ a : Word,
+  (shl a 0) = 0
+
+def shift_shrBy0 : Prop := ∀ a : Word,
+  (shr 0 a) = a
+
+def shift_shr0 : Prop := ∀ a : Word,
+  (shr a 0) = 0
+
+def shift_sarMax : Prop := ∀ a : Word,
+  (sar a 115792089237316195423570985008687907853269984665640564039457584007913129639935) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def shift_sarBy0 : Prop := ∀ a : Word,
+  (sar 0 a) = a
+
+def shift_sar0 : Prop := ∀ a : Word,
+  (sar a 0) = 0
+
+def xorNot_same : Prop := ∀ a : Word,
+  (xor a a) = 0
+
+def xorNot_zeroXor : Prop := ∀ a : Word,
+  (xor 0 a) = a
+
+def xorNot_maxXor : Prop := ∀ a : Word,
+  (xor 115792089237316195423570985008687907853269984665640564039457584007913129639935 a) = (not a)
+
+def xorNot_notNot : Prop := ∀ a : Word,
+  (not (not a)) = a
+
+def xorNot_notAdd : Prop := ∀ k a : Word,
+  (not (add k a)) = (sub (not k) a)
+
+def xorNot_notSub : Prop := ∀ k a : Word,
+  (not (sub k a)) = (add (not k) a)
+
+def xorNot_notXor : Prop := ∀ k a : Word,
+  (not (xor k a)) = (xor (not k) a)
+
+def andOr_andOr1 : Prop := ∀ a b : Word,
+  (and a (or a b)) = a
+
+def andOr_andOr2 : Prop := ∀ a b : Word,
+  (and a (or b a)) = a
+
+def andOr_andSame : Prop := ∀ a : Word,
+  (and a a) = a
+
+def andOr_andNot : Prop := ∀ a : Word,
+  (and a (not a)) = 0
+
+def andOr_notAnd : Prop := ∀ a : Word,
+  (and (not a) a) = 0
+
+def andOr_zeroAnd : Prop := ∀ a : Word,
+  (and 0 a) = 0
+
+def andOr_andZero : Prop := ∀ a : Word,
+  (and a 0) = 0
+
+def andOr_maxAnd : Prop := ∀ a : Word,
+  (and 115792089237316195423570985008687907853269984665640564039457584007913129639935 a) = a
+
+def andOr_andMax : Prop := ∀ a : Word,
+  (and a 115792089237316195423570985008687907853269984665640564039457584007913129639935) = a
+
+def andOr_orAnd1 : Prop := ∀ a b : Word,
+  (or a (and a b)) = a
+
+def andOr_orAnd2 : Prop := ∀ a b : Word,
+  (or a (and b a)) = a
+
+def andOr_orSame : Prop := ∀ a : Word,
+  (or a a) = a
+
+def andOr_zeroOr : Prop := ∀ a : Word,
+  (or 0 a) = a
+
+def andOr_orZero : Prop := ∀ a : Word,
+  (or a 0) = a
+
+def andOr_maxOr : Prop := ∀ a : Word,
+  (or 115792089237316195423570985008687907853269984665640564039457584007913129639935 a) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def andOr_orMax : Prop := ∀ a : Word,
+  (or a 115792089237316195423570985008687907853269984665640564039457584007913129639935) = 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def mulDiv_maxSame : Prop := ∀ a : Word,
+  (umax a a) = a
+
+def mulDiv_minSame : Prop := ∀ a : Word,
+  (umin a a) = a
+
+def mulDiv_zeroMin : Prop := ∀ a : Word,
+  (umin 0 a) = 0
+
+def mulDiv_zeroMul : Prop := ∀ a : Word,
+  (mul 0 a) = 0
+
+def mulDiv_oneMul : Prop := ∀ a : Word,
+  (mul 1 a) = a
+
+def mulDiv_maxMul : Prop := ∀ a : Word,
+  (mul 115792089237316195423570985008687907853269984665640564039457584007913129639935 a) = (sub 0 a)
+
+def mulDiv_zeroDiv : Prop := ∀ a : Word,
+  (div 0 a) = 0
+
+def mulDiv_divZero : Prop := ∀ a : Word,
+  (div a 0) = 0
+
+def mulDiv_divOne : Prop := ∀ a : Word,
+  (div a 1) = a
+
+def mulDiv_zeroSdiv : Prop := ∀ a : Word,
+  (sdiv 0 a) = 0
+
+def mulDiv_sdivZero : Prop := ∀ a : Word,
+  (sdiv a 0) = 0
+
+def mulDiv_sdivOne : Prop := ∀ a : Word,
+  (sdiv a 1) = a
+
+def mulDiv_divDivBig : Prop := ∀ a k l : Word,
+  l ≠ 0 →
+  (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 l) < k →
+  (div (div a k) l) = 0
+
+def mulDiv_divDiv : Prop := ∀ a k l : Word,
+  k ≠ 0 →
+  l ≠ 0 →
+  k ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 l) →
+  (div (div a k) l) = (div a (mul k l))
+
+def exp_zero : Prop := ∀ a : Word,
+  (exp a 0) = 1
+
+def exp_one : Prop := ∀ a : Word,
+  (exp a 1) = a
+
+def exp_oneExp : Prop := ∀ a : Word,
+  (exp 1 a) = 1
+
+def exp_mulMod : Prop := ∀ k a l : Word,
+  k ≠ 0 →
+  (mul k l) ≤ 32 →
+  l < (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 k) →
+  (exp 256 (mul k (mod a l))) = (shl (mul 8 (mul k (mod a l))) 1)
+
+def exp_mod : Prop := ∀ a : Word,
+  (exp 256 (mod a 32)) = (shl (mul 8 (mod a 32)) 1)
+
+def exp_mulAnd : Prop := ∀ k l a : Word,
+  k < 32 →
+  l < 32 →
+  (mul k l) < 32 →
+  (exp 256 (mul k (and l a))) = (shl (mul 8 (mul k (and l a))) 1)
+
+def exp_and : Prop := ∀ l a : Word,
+  l < 32 →
+  (exp 256 (and l a)) = (shl (mul 8 (and l a)) 1)
+
+def exp_two : Prop := ∀ a : Word,
+  (exp 2 a) = (shl a 1)
+
 end Hevm.Rules.Statements

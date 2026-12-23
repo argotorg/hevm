@@ -7,7 +7,7 @@
    The generated code refers to the smart constructors of "EVM.Expr", so it can
    only be spliced there.
 -}
-module EVM.Rules.TH (compileTable) where
+module EVM.Rules.TH (compileTable, operator) where
 
 import Prelude hiding (LT, GT)
 
@@ -60,7 +60,7 @@ pat = \case
       Just first -> modify' (\s -> s { equal = (first, n) : s.equal })
     pure $ if isLitVar v then ConP 'Lit [] [VarP n] else VarP n
   Lit w -> pure $ ConP 'Lit [] [LitP (IntegerL (toInteger w))]
-  e | Just (con, _, args) <- op e -> ConP con [] <$> mapM pat args
+  e | Just (con, _, args) <- operator e -> ConP con [] <$> mapM pat args
     | otherwise -> fail $ "no pattern for " <> show e
 
 -- | A term built with the smart constructors, or a literal if it only has literals
@@ -70,7 +70,7 @@ build vars e
   | otherwise = case e of
       Var v -> varE (vars Map.! v)
       ITE x y z -> [| ITE $(build vars x) $(build vars y) $(build vars z) |]
-      _ | Just (_, smart, args) <- op e -> foldl appE (varE (mkName ("EVM.Expr." <> smart))) (build vars <$> args)
+      _ | Just (_, smart, args) <- operator e -> foldl appE (varE (mkName ("EVM.Expr." <> smart))) (build vars <$> args)
         | otherwise -> fail $ "cannot build " <> show e
 
 -- | The value of a term with only literals
@@ -78,7 +78,9 @@ value :: Map Text Name -> Expr EWord -> Q Exp
 value vars = \case
   Var v -> varE (vars Map.! v)
   Lit w -> [| $(litE (integerL (toInteger w))) :: W256 |]
-  e | Just (_, smart, args) <- op e -> foldl appE (varE (mkName ("EVM.Expr." <> smart))) (value vars <$> args)
+  Min x y -> [| Prelude.min $(value vars x) $(value vars y) |]
+  Max x y -> [| Prelude.max $(value vars x) $(value vars y) |]
+  e | Just (_, smart, args) <- operator e -> foldl appE (varE (mkName ("EVM.Expr." <> smart))) (value vars <$> args)
     | otherwise -> fail $ "cannot evaluate " <> show e
 
 sideCond :: Map Text Name -> Rel -> Q Exp
@@ -88,11 +90,11 @@ sideCond vars (Rel o x y) = [| $rel $(value vars x) $(value vars y) |]
 varsOf :: Expr EWord -> [Text]
 varsOf = \case
   Var v -> [v]
-  e -> maybe [] (\(_, _, args) -> concatMap varsOf args) (op e)
+  e -> maybe [] (\(_, _, args) -> concatMap varsOf args) (operator e)
 
 -- | An operation's constructor, its function in "EVM.Expr", and its operands
-op :: Expr EWord -> Maybe (Name, String, [Expr EWord])
-op = \case
+operator :: Expr EWord -> Maybe (Name, String, [Expr EWord])
+operator = \case
   Add a b -> Just ('Add, "add", [a, b])
   Sub a b -> Just ('Sub, "sub", [a, b])
   Mul a b -> Just ('Mul, "mul", [a, b])
@@ -110,5 +112,15 @@ op = \case
   Or a b -> Just ('Or, "or", [a, b])
   Xor a b -> Just ('Xor, "xor", [a, b])
   Not a -> Just ('Not, "not", [a])
+  SEx a b -> Just ('SEx, "sex", [a, b])
+  SDiv a b -> Just ('SDiv, "sdiv", [a, b])
+  SMod a b -> Just ('SMod, "smod", [a, b])
+  MulMod a b c -> Just ('MulMod, "mulmod", [a, b, c])
+  Exp a b -> Just ('Exp, "exp", [a, b])
+  SHL a b -> Just ('SHL, "shl", [a, b])
+  SHR a b -> Just ('SHR, "shr", [a, b])
+  SAR a b -> Just ('SAR, "sar", [a, b])
+  Min a b -> Just ('Min, "min", [a, b])
+  Max a b -> Just ('Max, "max", [a, b])
   ITE a b c -> Just ('ITE, "ite", [a, b, c])
   _ -> Nothing

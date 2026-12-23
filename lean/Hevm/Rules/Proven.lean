@@ -56,7 +56,123 @@ theorem all_proven :
     Statements.compare_maxLt ∧
     Statements.compare_ltOne ∧
     Statements.compare_sltMin ∧
-    Statements.compare_maxSlt :=
+    Statements.compare_maxSlt ∧
+    Statements.sex_twice ∧
+    Statements.sex_zero ∧
+    Statements.mod_zero ∧
+    Statements.mod_one ∧
+    Statements.mod_szero ∧
+    Statements.mod_sone ∧
+    Statements.modSelf_mod ∧
+    Statements.modSelf_smod ∧
+    Statements.modSelf_zeroMod ∧
+    Statements.modSelf_zeroSmod ∧
+    Statements.modSelf_mulmodL ∧
+    Statements.modSelf_mulmodR ∧
+    Statements.modSelf_mulmodZero ∧
+    Statements.collect_andAnd ∧
+    Statements.collect_addSubLit ∧
+    Statements.collect_addSub ∧
+    Statements.collect_subSubLit ∧
+    Statements.collect_subSub ∧
+    Statements.collect_litSubSub ∧
+    Statements.collect_subLits ∧
+    Statements.collect_subAdd ∧
+    Statements.collect_addSubR ∧
+    Statements.collect_addCancelR ∧
+    Statements.collect_addCancelL ∧
+    Statements.collect_subAddL ∧
+    Statements.collect_subAddR ∧
+    Statements.collect_subSubSelf ∧
+    Statements.collect_xorCancel1 ∧
+    Statements.collect_xorCancel2 ∧
+    Statements.collect_xorCancel3 ∧
+    Statements.collect_xorCancel4 ∧
+    Statements.collect_orDup1 ∧
+    Statements.collect_orDup2 ∧
+    Statements.collect_andDup1 ∧
+    Statements.collect_andDup2 ∧
+    Statements.collect_orNot ∧
+    Statements.collect_notOr ∧
+    Statements.collect_xorNot ∧
+    Statements.collect_notXor ∧
+    Statements.collect_addNot ∧
+    Statements.collect_notAdd ∧
+    Statements.collect_mulAdd ∧
+    Statements.collect_addAdd ∧
+    Statements.collect_mulMul ∧
+    Statements.collect_xorXor ∧
+    Statements.sum_cancelL ∧
+    Statements.sum_cancelR ∧
+    Statements.addSub_subSubL ∧
+    Statements.addSub_subSubR ∧
+    Statements.addSub_addNot ∧
+    Statements.addSub_subNot ∧
+    Statements.addSub_addZero ∧
+    Statements.addSub_zeroAdd ∧
+    Statements.shiftOut_shl ∧
+    Statements.shiftOut_shr ∧
+    Statements.shiftOut_shrShr ∧
+    Statements.shift_shlShl ∧
+    Statements.shift_sarSar ∧
+    Statements.shift_shlShrMore ∧
+    Statements.shift_shlShrLess ∧
+    Statements.shift_shrShlMore ∧
+    Statements.shift_shrShlLess ∧
+    Statements.shift_shlShr ∧
+    Statements.shift_shrShl ∧
+    Statements.shift_shlBy0 ∧
+    Statements.shift_shl0 ∧
+    Statements.shift_shrBy0 ∧
+    Statements.shift_shr0 ∧
+    Statements.shift_sarMax ∧
+    Statements.shift_sarBy0 ∧
+    Statements.shift_sar0 ∧
+    Statements.xorNot_same ∧
+    Statements.xorNot_zeroXor ∧
+    Statements.xorNot_maxXor ∧
+    Statements.xorNot_notNot ∧
+    Statements.xorNot_notAdd ∧
+    Statements.xorNot_notSub ∧
+    Statements.xorNot_notXor ∧
+    Statements.andOr_andOr1 ∧
+    Statements.andOr_andOr2 ∧
+    Statements.andOr_andSame ∧
+    Statements.andOr_andNot ∧
+    Statements.andOr_notAnd ∧
+    Statements.andOr_zeroAnd ∧
+    Statements.andOr_andZero ∧
+    Statements.andOr_maxAnd ∧
+    Statements.andOr_andMax ∧
+    Statements.andOr_orAnd1 ∧
+    Statements.andOr_orAnd2 ∧
+    Statements.andOr_orSame ∧
+    Statements.andOr_zeroOr ∧
+    Statements.andOr_orZero ∧
+    Statements.andOr_maxOr ∧
+    Statements.andOr_orMax ∧
+    Statements.mulDiv_maxSame ∧
+    Statements.mulDiv_minSame ∧
+    Statements.mulDiv_zeroMin ∧
+    Statements.mulDiv_zeroMul ∧
+    Statements.mulDiv_oneMul ∧
+    Statements.mulDiv_maxMul ∧
+    Statements.mulDiv_zeroDiv ∧
+    Statements.mulDiv_divZero ∧
+    Statements.mulDiv_divOne ∧
+    Statements.mulDiv_zeroSdiv ∧
+    Statements.mulDiv_sdivZero ∧
+    Statements.mulDiv_sdivOne ∧
+    Statements.mulDiv_divDivBig ∧
+    Statements.mulDiv_divDiv ∧
+    Statements.exp_zero ∧
+    Statements.exp_one ∧
+    Statements.exp_oneExp ∧
+    Statements.exp_mulMod ∧
+    Statements.exp_mod ∧
+    Statements.exp_mulAnd ∧
+    Statements.exp_and ∧
+    Statements.exp_two :=
   ⟨iszero_not3,
    iszero_not2Lt,
    iszero_not2Eq,
@@ -109,6 +225,122 @@ theorem all_proven :
    compare_maxLt,
    compare_ltOne,
    compare_sltMin,
-   compare_maxSlt⟩
+   compare_maxSlt,
+   sex_twice,
+   sex_zero,
+   mod_zero,
+   mod_one,
+   mod_szero,
+   mod_sone,
+   modSelf_mod,
+   modSelf_smod,
+   modSelf_zeroMod,
+   modSelf_zeroSmod,
+   modSelf_mulmodL,
+   modSelf_mulmodR,
+   modSelf_mulmodZero,
+   collect_andAnd,
+   collect_addSubLit,
+   collect_addSub,
+   collect_subSubLit,
+   collect_subSub,
+   collect_litSubSub,
+   collect_subLits,
+   collect_subAdd,
+   collect_addSubR,
+   collect_addCancelR,
+   collect_addCancelL,
+   collect_subAddL,
+   collect_subAddR,
+   collect_subSubSelf,
+   collect_xorCancel1,
+   collect_xorCancel2,
+   collect_xorCancel3,
+   collect_xorCancel4,
+   collect_orDup1,
+   collect_orDup2,
+   collect_andDup1,
+   collect_andDup2,
+   collect_orNot,
+   collect_notOr,
+   collect_xorNot,
+   collect_notXor,
+   collect_addNot,
+   collect_notAdd,
+   collect_mulAdd,
+   collect_addAdd,
+   collect_mulMul,
+   collect_xorXor,
+   sum_cancelL,
+   sum_cancelR,
+   addSub_subSubL,
+   addSub_subSubR,
+   addSub_addNot,
+   addSub_subNot,
+   addSub_addZero,
+   addSub_zeroAdd,
+   shiftOut_shl,
+   shiftOut_shr,
+   shiftOut_shrShr,
+   shift_shlShl,
+   shift_sarSar,
+   shift_shlShrMore,
+   shift_shlShrLess,
+   shift_shrShlMore,
+   shift_shrShlLess,
+   shift_shlShr,
+   shift_shrShl,
+   shift_shlBy0,
+   shift_shl0,
+   shift_shrBy0,
+   shift_shr0,
+   shift_sarMax,
+   shift_sarBy0,
+   shift_sar0,
+   xorNot_same,
+   xorNot_zeroXor,
+   xorNot_maxXor,
+   xorNot_notNot,
+   xorNot_notAdd,
+   xorNot_notSub,
+   xorNot_notXor,
+   andOr_andOr1,
+   andOr_andOr2,
+   andOr_andSame,
+   andOr_andNot,
+   andOr_notAnd,
+   andOr_zeroAnd,
+   andOr_andZero,
+   andOr_maxAnd,
+   andOr_andMax,
+   andOr_orAnd1,
+   andOr_orAnd2,
+   andOr_orSame,
+   andOr_zeroOr,
+   andOr_orZero,
+   andOr_maxOr,
+   andOr_orMax,
+   mulDiv_maxSame,
+   mulDiv_minSame,
+   mulDiv_zeroMin,
+   mulDiv_zeroMul,
+   mulDiv_oneMul,
+   mulDiv_maxMul,
+   mulDiv_zeroDiv,
+   mulDiv_divZero,
+   mulDiv_divOne,
+   mulDiv_zeroSdiv,
+   mulDiv_sdivZero,
+   mulDiv_sdivOne,
+   mulDiv_divDivBig,
+   mulDiv_divDiv,
+   exp_zero,
+   exp_one,
+   exp_oneExp,
+   exp_mulMod,
+   exp_mod,
+   exp_mulAnd,
+   exp_and,
+   exp_two⟩
 
 end Hevm.Rules

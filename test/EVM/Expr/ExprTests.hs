@@ -1124,6 +1124,17 @@ basicSimplificationTests = testGroup "Basic simplification tests"
   , testCase "simp-assoc-xor2" $ do
       let simp = Expr.simplify $ Xor (Lit 2) (Xor (Var "b") (Xor (Var "a") (Lit 3)))
       assertEqual "assoc rules" simp $ Xor (Lit 1) (Xor (Var "a") (Var "b"))
+  , testCase "simp-identity-of-nested" $ do
+      let nested op = op (Var "a") (Var "b")
+          check e expected = assertEqual (show e) expected (Expr.simplify e)
+      check (Mul (Lit 0) (nested Mul)) (Lit 0)
+      check (Mul (Lit 1) (nested Mul)) (nested Mul)
+      check (Mul (Lit Expr.maxLit) (nested Mul)) (Sub (Lit 0) (nested Mul))
+      check (Add (Lit 0) (nested Add)) (nested Add)
+      check (Xor (Lit 0) (nested Xor)) (nested Xor)
+      check (Xor (Lit Expr.maxLit) (nested Xor)) (Not (nested Xor))
+      check (Or (Lit 0) (nested Or)) (nested Or)
+      check (And (Lit Expr.maxLit) (nested And)) (nested And)
   , testCase "sign-extend-conc-1" $ do
       let p = Expr.sex (Lit 0) (Lit 0xff)
       assertEqual "" p (Lit Expr.maxLit)
