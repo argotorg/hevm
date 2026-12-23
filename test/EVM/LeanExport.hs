@@ -20,7 +20,7 @@ import Test.Tasty.HUnit
 
 import EVM.SMT.AbstractLemmas
 import EVM.Rules
-import EVM.Rules.TH (Term(..), connective, termVars, operator, boundsUsed)
+import EVM.Rules.TH (Term(..), connective, termVars, operator, boundsUsed, intervalBounds)
 import EVM.Types hiding ((.<=), (.<), word)
 
 -- | The proofs are only about hevm if the statements are what it uses now.
@@ -91,6 +91,30 @@ abstractLemmas =
 rewriteRules :: [Statement]
 rewriteRules = concatMap (ruleStatements W " = ") tables <> concatMap (ruleStatements P " ↔ ") propTables <> concatMap analysisStatements analyses
   <> concatMap functionStatements functions
+  <> fmap (\r -> intervalStatement W "interval" (within (word r.lhs)) r) termIntervals
+  <> fmap (intervalStatement W "meet" between) meetRules
+  <> fmap (intervalStatement W "moved" (within "a")) movedRules
+  <> fmap (intervalStatement P "fact" (within "a")) factRules
+  <> fmap (intervalStatement P "chain" (within "a")) chainRules
+
+intervalStatement :: (t -> Term) -> String -> (Expr EWord -> Expr EWord -> String) -> IntervalRule t -> Statement
+intervalStatement toTerm group inside r =
+  Statement (group <> "_" <> r.name) (nubOrd (termVars lhs) <> [ v <> T.pack (show b) | (v, b) <- bounds ]) []
+    ([ term lhs | P _ <- [lhs] ] <> concatMap premise bounds <> fmap rel r.side)
+    [case r.interval of Empty -> "False"; Interval x y -> inside x y]
+  where
+    lhs = toTerm r.lhs
+    bounds = intervalBounds r
+    premise (v, b) = case b of
+      From -> [within (T.unpack v) (Var (v <> "From")) (Var (v <> "To"))]
+      To -> []
+      _ -> [bounded b (if v == "t" then term lhs else T.unpack v) (T.unpack v <> show b)]
+
+within :: String -> Expr EWord -> Expr EWord -> String
+within x from to = unwords ["Within", x, word from, word to]
+
+between :: Expr EWord -> Expr EWord -> String
+between from to = bounded Low "a" (word from) <> " ∧ " <> bounded High "a" (word to)
 
 ruleStatements :: (t -> Term) -> String -> Table t -> [Statement]
 ruleStatements toTerm same = tableStatements [] toTerm $ \rule ->

@@ -7,7 +7,9 @@
    The generated code refers to the smart constructors of "EVM.Expr", so it can
    only be spliced there.
 -}
-module EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, compileFunction, boundsUsed, operator, connective, Term(..), termVars) where
+module EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, compileFunction
+  , compileIntervals, compileMeet, compileMoved, compileFacts, intervalBounds
+  , boundsUsed, operator, connective, Term(..), termVars) where
 
 import Prelude hiding (LT, GT)
 
@@ -64,6 +66,90 @@ analysisFunction = varE . mkName . ("EVM.Expr." <>) . \case
   Ones -> "possibleOnes"
   Low -> "lowerBound"
   High -> "highestValue"
+  b -> internalError $ "no function for " <> show b
+
+-- | @\\own -> \\case ...@, the interval of a term, where @own@ is the same for the
+-- operands. 'Nothing' is the empty interval.
+compileIntervals :: [IntervalRule (Expr EWord)] -> Q Exp
+compileIntervals rs = do
+  own <- newName "own"
+  let ruleOf r = do
+        (p, vars) <- intervalPattern W r
+        let result names = guarded names r (intervalOf names r.interval)
+        case [ v | (v, From) <- intervalBounds r ] of
+          [] -> match (pure p) (guardedB [result vars]) []
+          v : _ -> do
+            found <- newName "found"
+            (f, t) <- (,) <$> newName "_from" <*> newName "_to"
+            let names = vars <> Map.fromList [(v <> "From", f), (v <> "To", t)]
+                empty = (,) <$> patG [bindS [p| Nothing |] (varE found)] <*> [| Nothing |]
+                some = (,) <$> patG [bindS (conP 'Just [tupP [varP f, varP t]]) (varE found), noBindS (allHold names r.side)]
+                           <*> intervalOf names r.interval
+            match (pure p) (guardedB [empty, some]) [valD (varP found) (normalB [| $(varE own) $(varE (vars Map.! v)) |]) []]
+  lamE [varP own] $ lamCaseE $ fmap ruleOf rs <> [match wildP (normalB [| Just (0, maxBound) |]) []]
+
+-- | @\\(from, to) low high -> ...@. The last rule must have no condition.
+compileMeet :: [IntervalRule (Expr EWord)] -> Q Exp
+compileMeet rs = do
+  f <- newName "from"; t <- newName "to"; l <- newName "low"; h <- newName "high"
+  let names = Map.fromList [("aFrom", f), ("aTo", t), ("aLow", l), ("aHigh", h)]
+  lamE [tupP [varP f, varP t], varP l, varP h] $ multiIfE [ guarded names r (intervalOf names r.interval) | r <- rs ]
+
+-- | @\\low high -> \\case ...@, the operand and its interval from the bounds of the term
+compileMoved :: [IntervalRule (Expr EWord)] -> Q Exp
+compileMoved rs = do
+  l <- newName "low"; h <- newName "high"
+  lamE [varP l, varP h] $ aboutOperand W (\_ _ -> Map.fromList [("tLow", varE l), ("tHigh", varE h)]) rs
+
+-- | @\\high -> \\case ...@, the operand and its interval if the proposition holds, where
+-- @high@ gives an upper bound of a term
+compileFacts :: [IntervalRule Prop] -> Q Exp
+compileFacts rs = do
+  h <- newName "_high"
+  lamE [varP h] $ aboutOperand P (\vars r -> Map.fromList
+    [ (v <> "High", [| $(varE h) $(varE (vars Map.! v)) |]) | (v, High) <- intervalBounds r ]) rs
+
+aboutOperand :: (t -> Term) -> (Map Text Name -> IntervalRule t -> Map Text (Q Exp)) -> [IntervalRule t] -> Q Exp
+aboutOperand toTerm given rs = lamCaseE (fmap ruleOf rs <> [match wildP (normalB [| Nothing |]) []])
+  where
+    ruleOf r = do
+      (p, vars) <- intervalPattern toTerm r
+      bounds <- forM (Map.toList (given vars r)) $ \(v, e) -> (v, , e) <$> newName "_bound"
+      let names = vars <> Map.fromList [ (v, n) | (v, n, _) <- bounds ]
+          result = case r.interval of
+            Empty -> fail "an empty interval of an operand"
+            Interval x y -> [| Just ($(varE (vars Map.! "a")), ($(value names x), $(value names y))) |]
+      match (pure p) (guardedB [guarded names r result]) [ valD (varP n) (normalB e) [] | (_, n, e) <- bounds ]
+
+intervalPattern :: (t -> Term) -> IntervalRule t -> Q (Pat, Map Text Name)
+intervalPattern toTerm r = do
+  (p, vars) <- runStateT (patOf (toTerm r.lhs)) (Vars mempty [])
+  let used = intervalVars r <> fmap fst (intervalBounds r) <> case toTerm r.lhs of P _ -> ["a"]; W _ -> []
+      operand = [ "a" | (_, "t") <- [ (b, v) | (v, b) <- intervalBounds r ] ]
+  pure (blank [ n | (v, n) <- Map.toList vars.bound, v `notElem` used <> operand ] p, vars.bound)
+
+guarded :: Map Text Name -> IntervalRule t -> Q Exp -> Q (Guard, Exp)
+guarded names r result = (,) <$> normalG (allHold names r.side) <*> result
+
+allHold :: Map Text Name -> [Rel] -> Q Exp
+allHold names = \case
+  [] -> [| otherwise |]
+  side -> foldr1 (\x y -> [| $x && $y |]) (sideCond names <$> side)
+
+intervalOf :: Map Text Name -> Interval -> Q Exp
+intervalOf names = \case
+  Empty -> [| Nothing |]
+  Interval x y -> [| Just ($(value names x), $(value names y)) |]
+
+intervalVars :: IntervalRule t -> [Text]
+intervalVars r = concat [ varsOf x <> varsOf y | Rel _ x y <- r.side ] <> case r.interval of
+  Empty -> []
+  Interval x y -> varsOf x <> varsOf y
+
+-- | The variables whose bounds a rule refers to. An interval has both its ends.
+intervalBounds :: IntervalRule t -> [(Text, Bound)]
+intervalBounds r = nubOrd (concat [ if b `elem` [From, To] then [(v, From), (v, To)] else [(v, b)] | (v, b) <- mapMaybe boundOf (intervalVars r) ])
+
 
 compile :: (t -> Term) -> Table t -> Q Exp
 compile toTerm t = lamCaseE (fmap (rule toTerm) t.rules <> [match wildP (normalB [| Nothing |]) []])

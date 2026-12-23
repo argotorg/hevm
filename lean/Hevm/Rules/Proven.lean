@@ -382,7 +382,33 @@ theorem all_proven :
     Statements.field_mul ∧
     Statements.field_shlZero ∧
     Statements.field_shl ∧
-    Statements.field_here :=
+    Statements.field_here ∧
+    Statements.interval_lit ∧
+    Statements.interval_mod ∧
+    Statements.interval_add ∧
+    Statements.interval_subFrom ∧
+    Statements.interval_sub ∧
+    Statements.interval_sexKeep ∧
+    Statements.interval_sex ∧
+    Statements.meet_empty ∧
+    Statements.meet_apart ∧
+    Statements.meet_both ∧
+    Statements.meet_gapAbove ∧
+    Statements.meet_lowerPart ∧
+    Statements.meet_gapBelow ∧
+    Statements.meet_upperPart ∧
+    Statements.meet_twoParts ∧
+    Statements.moved_add ∧
+    Statements.moved_sub ∧
+    Statements.moved_not ∧
+    Statements.fact_eqLit ∧
+    Statements.fact_litEq ∧
+    Statements.fact_atMost ∧
+    Statements.fact_below ∧
+    Statements.fact_atLeast ∧
+    Statements.fact_above ∧
+    Statements.chain_le ∧
+    Statements.chain_lt :=
   ⟨iszero_not3,
    iszero_not2Lt,
    iszero_not2Eq,
@@ -760,6 +786,32 @@ theorem all_proven :
    field_mul,
    field_shlZero,
    field_shl,
-   field_here⟩
+   field_here,
+   interval_lit,
+   interval_mod,
+   interval_add,
+   interval_subFrom,
+   interval_sub,
+   interval_sexKeep,
+   interval_sex,
+   meet_empty,
+   meet_apart,
+   meet_both,
+   meet_gapAbove,
+   meet_lowerPart,
+   meet_gapBelow,
+   meet_upperPart,
+   meet_twoParts,
+   moved_add,
+   moved_sub,
+   moved_not,
+   fact_eqLit,
+   fact_litEq,
+   fact_atMost,
+   fact_below,
+   fact_atLeast,
+   fact_above,
+   chain_le,
+   chain_lt⟩
 
 end Hevm.Rules

@@ -192,7 +192,8 @@ import EVM.HashCons qualified as HC
 import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
 import EVM.Rules hiding (Table, Bound(..), Need(..))
 import EVM.Rules qualified as Rules
-import EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, compileFunction)
+import EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, compileFunction
+  , compileIntervals, compileMeet, compileMoved, compileFacts)
 import EVM.Traversals
 import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import Data.Functor.Identity (Identity(..))
@@ -2589,14 +2590,8 @@ boundedCompares ps
 chainedBounds :: [Prop] -> Map.Map (Expr EWord) Bounds
 chainedBounds ps = iterate (\m -> foldl through m chains) (shiftedBounds ps) !! 3
   where
-    chains = [c | p <- ps, c <- case p of
-                                  PLEq t u -> [(t, u, 0)]
-                                  PLT t u -> [(t, u, 1)]
-                                  _ -> []]
-    through m (t, u, k)
-      | ub <- upperWithBounds m u, ub < maxLit, ub >= k, Prelude.not (isLitWord t)
-      = Map.alter (Just . (\(Bounds lb ub' ex) -> Bounds lb (Prelude.min ub' (ub - k)) ex) . fromMaybe (Bounds 0 maxLit mempty)) t m
-      | otherwise = m
+    chains = [ p | p <- ps, case p of PLEq _ _ -> True; PLT _ _ -> True; _ -> False ]
+    through m p = maybe m (narrow m) ($(compileFacts chainRules) (upperWithBounds m) p)
 
 -- | An upper bound on a word, from its structure and the bounds @bs@ put on its
 -- subterms, looking a few levels deep
@@ -2619,36 +2614,25 @@ upperWithBounds bs t0 = case wrapInterval bs t0 of
 wrapInterval :: Map.Map (Expr EWord) Bounds -> Expr EWord -> Maybe (W256, W256)
 wrapInterval bs = go (6 :: Int)
   where
-    full = (0, maxLit)
-    go 0 t = withBounds t full
-    go d t = withBounds t =<< case t of
-      Lit x -> Just (x, x)
-      Mod _ (Lit n) | n > 0 -> Just (0, n - 1)
-      Add (Lit c) x -> go (d - 1) x <&> \case
-        i | i == full -> full
-        (a, b) -> (a + c, b + c)
-      Sub (Lit c) x -> go (d - 1) x <&> \case
-        i | i == full -> full
-        (a, b) -> (c - b, c - a)
-      Sub x (Lit c) -> go (d - 1) x <&> \case
-        i | i == full -> full
-        (a, b) -> (a - c, b - c)
-      SEx (Lit k) x | k < 31 -> go (d - 1) x <&> \case
-        i@(a, b) | fitsSigned k a b -> i
-        _ -> let half = signedHalf k in (negate half, half - 1)
-      _ -> Just full
-    -- every value is in [-2^(n-1), 2^(n-1)) for n = 8 (k + 1) bits, where sign extension keeps it
-    fitsSigned k a b = let half = signedHalf k in a + half <= b + half && b + half <= 2 * half - 1
-    signedHalf k = 2 ^ (8 * (unsafeInto k + 1 :: Int) - 1) :: W256
-    withBounds t i@(a, b) = case Map.lookup t bs of
+    go 0 t = withBounds t (0, maxLit)
+    go d t = withBounds t =<< $(compileIntervals termIntervals) (go (d - 1)) t
+    withBounds t i = case Map.lookup t bs of
       Nothing -> Just i
-      Just (Bounds l h _)
-        | l > h -> Nothing
-        | a <= b -> nonEmpty (Prelude.max a l) (Prelude.min b h)
-        | h < a -> nonEmpty l (Prelude.min h b)
-        | l > b -> nonEmpty (Prelude.max l a) h
-        | otherwise -> Just (l, h)
-    nonEmpty a b = if a <= b then Just (a, b) else Nothing
+      Just (Bounds l h _) -> meet i l h
+
+-- | What is both in an interval that may wrap and in @[l, h]@
+meet :: (W256, W256) -> W256 -> W256 -> Maybe (W256, W256)
+meet = $(compileMeet meetRules)
+
+-- | Bounds that a term also being in the interval gives
+narrow :: Map.Map (Expr EWord) Bounds -> (Expr EWord, (W256, W256)) -> Map.Map (Expr EWord) Bounds
+narrow m (t, i)
+  | isLitWord t = m
+  | (l', h') == (l, h) = m
+  | otherwise = Map.insert t (Bounds l' h' ex) m
+  where
+    Bounds l h ex = Map.findWithDefault (Bounds 0 maxLit mempty) t m
+    (l', h') = fromMaybe (maxLit, 0) (meet i l h)
 
 -- | Interval and excluded values that @props@ put on word subterms.
 propBounds :: [Prop] -> Map.Map (Expr EWord) Bounds
@@ -2665,48 +2649,19 @@ shiftedBounds ps = shiftBounds (shiftBounds (directBounds ps))
 shiftBounds :: Map.Map (Expr EWord) Bounds -> Map.Map (Expr EWord) Bounds
 shiftBounds m = Map.foldlWithKey' shiftOne m m
   where
-    shiftOne :: Map.Map (Expr EWord) Bounds -> Expr EWord -> Bounds -> Map.Map (Expr EWord) Bounds
     shiftOne acc t (Bounds l h _)
       | l == 0 && h == maxLit = acc
-      | otherwise = case t of
-          Add (Lit c) x -> narrow acc x (l - c) (h - c)
-          Sub (Lit c) x -> narrow acc x (c - h) (c - l)
-          Not x -> narrow acc x (complement h) (complement l)
-          _ -> acc
-    narrow acc x a b
-      | isLitWord x = acc
-      | otherwise =
-        let Bounds xlo xhi ex = Map.findWithDefault (Bounds 0 maxLit mempty) x acc
-            narrowed
-              | a <= b = Just (Bounds (Prelude.max xlo a) (Prelude.min xhi b) ex)
-              | xhi < a = Just (Bounds xlo (Prelude.min xhi b) ex)
-              | xlo > b = Just (Bounds (Prelude.max xlo a) xhi ex)
-              | otherwise = Nothing
-        in maybe acc (\bx -> Map.insert x bx acc) narrowed
+      | otherwise = maybe acc (narrow acc) ($(compileMoved movedRules) l h t)
 
 directBounds :: [Prop] -> Map.Map (Expr EWord) Bounds
 directBounds = foldl go mempty
   where
-    upd t f = Map.alter (Just . f . fromMaybe (Bounds 0 maxLit mempty)) t
-    eqTo t c = upd t (\(Bounds lb ub ex) -> Bounds (Prelude.max lb c) (Prelude.min ub c) ex)
-    notEq t c = upd t (\(Bounds lb ub ex) -> Bounds lb ub (Set.insert c ex))
-    atMost t c = upd t (\(Bounds lb ub ex) -> Bounds lb (Prelude.min ub c) ex)
-    atLeast t c = upd t (\(Bounds lb ub ex) -> Bounds (Prelude.max lb c) ub ex)
     go m = \case
       PAnd a b -> go (go m a) b
-      PEq (Lit c) t | Prelude.not (isLitWord t) -> eqTo t c m
-      PEq t (Lit c) | Prelude.not (isLitWord t) -> eqTo t c m
-      PEq (Lit 0) (Xor (Lit c) t) -> eqTo t c m
-      PEq (Lit 0) (Xor t (Lit c)) -> eqTo t c m
       PNeg (PEq (Lit c) t) | Prelude.not (isLitWord t) -> notEq t c m
       PNeg (PEq t (Lit c)) | Prelude.not (isLitWord t) -> notEq t c m
-      PNeg (PEq (Lit 0) (Xor (Lit c) t)) -> notEq t c m
-      PNeg (PEq (Lit 0) (Xor t (Lit c))) -> notEq t c m
-      PLEq t (Lit c) -> atMost t c m
-      PLT t (Lit c) | c > 0 -> atMost t (c - 1) m
-      PLEq (Lit c) t -> atLeast t c m
-      PLT (Lit c) t | c < maxLit -> atLeast t (c + 1) m
-      _ -> m
+      p -> maybe m (narrow m) ($(compileFacts factRules) upperBound p)
+    notEq t c = Map.alter (Just . (\(Bounds lb ub ex) -> Bounds lb ub (Set.insert c ex)) . fromMaybe (Bounds 0 maxLit mempty)) t
 
 -- | e with every occurrence of the word c replaced by 0
 zeroing :: Expr EWord -> Expr a -> Expr a

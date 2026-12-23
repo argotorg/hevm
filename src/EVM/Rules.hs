@@ -19,6 +19,7 @@ module EVM.Rules
   , powerRules, bitRules, propBitRules
   , Analysis(..), analyses, onesRules, lowRules, highRules, structureRules
   , Bound(..), boundVar, boundOf
+  , Interval(..), IntervalRule(..), termIntervals, meetRules, movedRules, factRules, chainRules
   , isLitVar, isPropVar, propVar, propVarName
   ) where
 
@@ -107,7 +108,9 @@ isLitVar v = v `elem` ["k", "l", "m"] || isJust (boundOf v)
 
 -- | What an analysis finds out about a term: the bits that can be 1, and the least
 -- and greatest value.
-data Bound = Ones | Low | High
+--
+-- 'From' and 'To' are the ends of an interval, which wraps past 2^256 if @from a > to a@.
+data Bound = Ones | Low | High | From | To
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | The literal that an analysis gives for a variable
@@ -124,6 +127,10 @@ ones, low, high :: Expr EWord -> Expr EWord
 ones = boundVar Ones
 low = boundVar Low
 high = boundVar High
+
+from, to :: Expr EWord -> Expr EWord
+from = boundVar From
+to = boundVar To
 
 -- | PROVEN IN LEAN. After any change here, run @test/scripts/lean-export.sh@ and
 -- fix the proofs in @lean/Hevm/Rules/Proofs.lean@, or CI fails.
@@ -507,6 +514,69 @@ structureRules = Table "structure"
   , Rule "min"     (Min a b) [] (Min (high a) (high b))
   , Rule "max"     (Max a b) [] (Max (high a) (high b))
   , Rule "ite"     (ITE c a b) [] (Max (high a) (high b))
+  ]
+
+data Interval = Interval (Expr EWord) (Expr EWord) | Empty
+
+data IntervalRule t = IntervalRule
+  { name     :: String
+  , lhs      :: t
+  , side     :: [Rel]
+  , interval :: Interval
+  }
+
+-- | PROVEN IN LEAN, like 'tables', as are the other interval rules. The interval of a term.
+termIntervals :: [IntervalRule (Expr EWord)]
+termIntervals =
+  [ IntervalRule "lit"     k         []             (Interval k k)
+  , IntervalRule "mod"     (Mod a k) [k .!= Lit 0]  (Interval (Lit 0) (k .- Lit 1))
+  , IntervalRule "add"     (Add k a) []             (Interval (from a .+ k) (to a .+ k))
+  , IntervalRule "subFrom" (Sub k a) []             (Interval (k .- to a) (k .- from a))
+  , IntervalRule "sub"     (Sub a k) []             (Interval (from a .- k) (to a .- k))
+  -- sign extension keeps a value in [-half, half)
+  , IntervalRule "sexKeep" (SEx k a) [k .< Lit 31, from a .+ half .<= to a .+ half, to a .+ half .<= Lit 2 .* half .- Lit 1]
+      (Interval (from a) (to a))
+  , IntervalRule "sex"     (SEx k a) [k .< Lit 31]  (Interval (Lit 0 .- half) (half .- Lit 1))
+  ]
+  where half = SHL (Lit 8 .* k .+ Lit 7) (Lit 1)
+
+-- | What is in an interval and in @[low a, high a]@, as an interval that does not wrap
+meetRules :: [IntervalRule (Expr EWord)]
+meetRules =
+  [ IntervalRule "empty"     a [high a .< low a] Empty
+  , IntervalRule "apart"     a [from a .<= to a, Min (to a) (high a) .< Max (from a) (low a)] Empty
+  , IntervalRule "both"      a [from a .<= to a] (Interval (Max (from a) (low a)) (Min (to a) (high a)))
+  , IntervalRule "gapAbove"  a [high a .< from a, Min (to a) (high a) .< low a] Empty
+  , IntervalRule "lowerPart" a [high a .< from a] (Interval (low a) (Min (to a) (high a)))
+  , IntervalRule "gapBelow"  a [to a .< low a, high a .< Max (from a) (low a)] Empty
+  , IntervalRule "upperPart" a [to a .< low a] (Interval (Max (from a) (low a)) (high a))
+  , IntervalRule "twoParts"  a [] (Interval (low a) (high a))
+  ]
+
+-- | The interval of @a@ from the bounds of the left side, called @t@
+movedRules :: [IntervalRule (Expr EWord)]
+movedRules =
+  [ IntervalRule "add" (Add k a) [] (Interval (low t .- k) (high t .- k))
+  , IntervalRule "sub" (Sub k a) [] (Interval (k .- high t) (k .- low t))
+  , IntervalRule "not" (Not a)   [] (Interval (Not (high t)) (Not (low t)))
+  ]
+  where t = Var "t"
+
+-- | The interval of @a@ if a proposition holds
+factRules :: [IntervalRule Prop]
+factRules =
+  [ IntervalRule "eqLit" (PEq k a)  []              (Interval k k)
+  , IntervalRule "litEq" (PEq a k)  []              (Interval k k)
+  , IntervalRule "atMost" (PLEq a k) []             (Interval (Lit 0) k)
+  , IntervalRule "below" (PLT a k)  [k .!= Lit 0]   (Interval (Lit 0) (k .- Lit 1))
+  , IntervalRule "atLeast" (PLEq k a) []            (Interval k maxWord)
+  , IntervalRule "above" (PLT k a)  [k .!= maxWord] (Interval (k .+ Lit 1) maxWord)
+  ]
+
+chainRules :: [IntervalRule Prop]
+chainRules =
+  [ IntervalRule "le" (PLEq a b) []                 (Interval (Lit 0) (high b))
+  , IntervalRule "lt" (PLT a b)  [high b .!= Lit 0] (Interval (Lit 0) (high b .- Lit 1))
   ]
 
 -- | The rules of a function and the names of its parameters

@@ -56,5 +56,7 @@ def ite (c t f : Word) : Word := if c = 0 then f else t
 def Ones (a m : Word) : Prop := a &&& m = a
 def Low (a l : Word) : Prop := l ≤ a
 def High (a h : Word) : Prop := a ≤ h
+/-- `x` is in `[a, b]`, which wraps past `2 ^ 256` if `b < a`. -/
+def Within (x a b : Word) : Prop := if a ≤ b then a ≤ x ∧ x ≤ b else a ≤ x ∨ x ≤ b
 
 end Hevm

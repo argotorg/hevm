@@ -1205,4 +1205,142 @@ theorem masked_hiddenShl : Statements.masked_hiddenShl := by
   have := hidden_shl' _ k a c h
   rwa [max_and, max_and] at this
 
+/-! ## Intervals -/
+
+theorem interval_lit : Statements.interval_lit := by
+  intro k; unfold Within; split <;> bv_omega
+theorem interval_mod : Statements.interval_mod := by
+  intro a k h
+  have x := high_mod a k h
+  unfold High at x; unfold Within; split <;> bv_omega
+theorem interval_add : Statements.interval_add := by
+  intro k a f t h
+  unfold Within add at *; split at h <;> split <;> bv_omega
+theorem interval_subFrom : Statements.interval_subFrom := by
+  intro k a f t h
+  unfold Within sub at *; split at h <;> split <;> bv_omega
+theorem interval_sub : Statements.interval_sub := by
+  intro a k f t h
+  unfold Within sub at *; split at h <;> split <;> bv_omega
+
+theorem toNat_half {k : Word} (h : k < 31) :
+    (shl (add (mul 8 k) 7) 1).toNat = 2 ^ (k.toNat * 8 + 7) := by
+  have h : k.toNat < 31 := h
+  have e : (add (mul 8 k) 7).toNat = k.toNat * 8 + 7 := by unfold add mul; bv_omega
+  rw [shl, if_neg (by omega), e, BitVec.toNat_shiftLeft, show BitVec.toNat (1 : Word) = 1 from rfl,
+    Nat.one_shiftLeft]
+  exact Nat.mod_eq_of_lt (Nat.pow_lt_pow_right (by decide) (by omega))
+
+theorem half_le {k : Word} (h : k < 31) : 2 ^ (k.toNat * 8 + 7) ≤ 2 ^ 247 :=
+  Nat.pow_le_pow_right (by decide) (by have : k.toNat < 31 := h; omega)
+
+theorem high_bits {a : Word} {n i : Nat} (h : a.toNat < 2 ^ n) (g : n ≤ i) : a.getLsbD i = false :=
+  Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le h (Nat.pow_le_pow_right (by decide) g))
+
+/-- Sign extension keeps a value whose bits from `k * 8 + 7` on are equal. -/
+theorem sex_small {k : Word} (h : k < 31) {a : Word}
+    (s : a.toNat < 2 ^ (k.toNat * 8 + 7) ∨ 2 ^ 256 - 2 ^ (k.toNat * 8 + 7) ≤ a.toNat) : sex k a = a := by
+  have h : k.toNat < 31 := h
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [sex_bit (by omega) _ hi]
+  by_cases g : i < k.toNat * 8 + 7
+  · rw [Nat.min_eq_left (by omega)]
+  rw [Nat.min_eq_right (by omega)]
+  cases s with
+  | inl s => rw [high_bits s (by omega), high_bits s (by omega)]
+  | inr s =>
+    have s : (~~~a).toNat < 2 ^ (k.toNat * 8 + 7) := by
+      have := a.isLt
+      rw [BitVec.toNat_not]; omega
+    have x := high_bits s (Nat.le_refl _)
+    have y := high_bits s (i := i) (by omega)
+    rw [BitVec.getLsbD_not] at x y
+    have : k.toNat * 8 + 7 < 256 := by omega
+    simp_all
+
+theorem sex_range {k : Word} (h : k < 31) (a : Word) :
+    (sex k a).toNat < 2 ^ (k.toNat * 8 + 7) ∨ 2 ^ 256 - 2 ^ (k.toNat * 8 + 7) ≤ (sex k a).toNat := by
+  have kl : k.toNat < 31 := h
+  have le := half_le h
+  have e : sex k a = (a.setWidth (k.toNat * 8 + 8)).signExtend 256 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    rw [sex_bit (by omega) _ hi, BitVec.getLsbD_signExtend, BitVec.msb_eq_getLsbD_last,
+      BitVec.getLsbD_setWidth, BitVec.getLsbD_setWidth]
+    grind
+  have e := congrArg BitVec.toInt e
+  rw [BitVec.toInt_signExtend_of_le (by omega), BitVec.toInt_eq_toNat_cond] at e
+  have u := BitVec.two_mul_toInt_lt (x := a.setWidth (k.toNat * 8 + 8))
+  have l := BitVec.le_two_mul_toInt (x := a.setWidth (k.toNat * 8 + 8))
+  have p : (2 : Int) ^ (k.toNat * 8 + 8) = 2 * ((2 ^ (k.toNat * 8 + 7) : Nat) : Int) := by
+    rw [Int.pow_succ, Int.mul_comm]; simp
+  rw [p] at u l
+  have := (sex k a).isLt
+  split at e <;> omega
+
+theorem interval_sex : Statements.interval_sex := by
+  intro k a h
+  have hh := toNat_half h
+  have le := half_le h
+  have pos : 0 < 2 ^ (k.toNat * 8 + 7) := Nat.pow_pos (by decide)
+  have r := sex_range h a
+  rw [← hh] at le r pos
+  generalize shl (add (mul 8 k) 7) 1 = half at *
+  generalize sex k a = x at *
+  unfold Within sub; split <;> bv_omega
+theorem interval_sexKeep : Statements.interval_sexKeep := by
+  intro k a f t w h h1 h2
+  have hh := toNat_half h
+  have le := half_le h
+  have pos : 0 < 2 ^ (k.toNat * 8 + 7) := Nat.pow_pos (by decide)
+  rw [sex_small h (a := a)]
+  · exact w
+  rw [← hh] at le pos ⊢
+  generalize shl (add (mul 8 k) 7) 1 = half at *
+  unfold Within add sub mul at *; split at w <;> bv_omega
+
+theorem meet_empty : Statements.meet_empty := by
+  intro a h l ha la x; unfold High Low at *; bv_omega
+theorem meet_apart : Statements.meet_apart := by
+  intro a f t h l w ha la o x; unfold High Low Within umin umax at *; grind
+theorem meet_both : Statements.meet_both := by
+  intro a f t l h w la ha o; unfold High Low Within umin umax at *; grind
+theorem meet_gapAbove : Statements.meet_gapAbove := by
+  intro a h f t l ha w la o x; unfold High Low Within umin at *; grind
+theorem meet_lowerPart : Statements.meet_lowerPart := by
+  intro a h f t l ha w la o; unfold High Low Within umin at *; grind
+theorem meet_gapBelow : Statements.meet_gapBelow := by
+  intro a f t l h w la ha o x; unfold High Low Within umax at *; grind
+theorem meet_upperPart : Statements.meet_upperPart := by
+  intro a f t l h w la ha o; unfold High Low Within umax at *; grind
+theorem meet_twoParts : Statements.meet_twoParts := fun _ _ _ l h => ⟨l, h⟩
+
+theorem moved_add : Statements.moved_add := by
+  intro k a l h hl hh
+  unfold High Low Within add sub at *; split <;> bv_omega
+theorem moved_sub : Statements.moved_sub := by
+  intro k a h l hh hl
+  unfold High Low Within sub at *; split <;> bv_omega
+theorem moved_not : Statements.moved_not := by
+  intro a h l hh hl
+  unfold High Low Within not at *; split <;> bv_omega
+
+theorem fact_eqLit : Statements.fact_eqLit := by
+  intro k a h; subst h; exact interval_lit k
+theorem fact_litEq : Statements.fact_litEq := by
+  intro a k h; subst h; exact interval_lit a
+theorem fact_atMost : Statements.fact_atMost := by
+  intro a k h; unfold Within; split <;> bv_omega
+theorem fact_below : Statements.fact_below := by
+  intro a k h hk; unfold Within sub; split <;> bv_omega
+theorem fact_atLeast : Statements.fact_atLeast := by
+  intro k a h; unfold Within; split <;> bv_omega
+theorem fact_above : Statements.fact_above := by
+  intro k a h hk; unfold Within add; split <;> bv_omega
+theorem chain_le : Statements.chain_le := by
+  intro a b h ab hb; unfold High at hb; unfold Within; split <;> bv_omega
+theorem chain_lt : Statements.chain_lt := by
+  intro a b h ab hb hk; unfold High at hb; unfold Within sub; split <;> bv_omega
+
 end Hevm.Rules

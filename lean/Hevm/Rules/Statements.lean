@@ -1382,4 +1382,142 @@ def field_here : Prop := ∀ (m k a : Word),
   k = 0 →
   (and m (shr k a)) = (and m a)
 
+def interval_lit : Prop := ∀ (k : Word),
+  Within k k k
+
+def interval_mod : Prop := ∀ (a k : Word),
+  k ≠ 0 →
+  Within (mod a k) 0 (sub k 1)
+
+def interval_add : Prop := ∀ (k a aFrom aTo : Word),
+  Within a aFrom aTo →
+  Within (add k a) (add aFrom k) (add aTo k)
+
+def interval_subFrom : Prop := ∀ (k a aFrom aTo : Word),
+  Within a aFrom aTo →
+  Within (sub k a) (sub k aTo) (sub k aFrom)
+
+def interval_sub : Prop := ∀ (a k aFrom aTo : Word),
+  Within a aFrom aTo →
+  Within (sub a k) (sub aFrom k) (sub aTo k)
+
+def interval_sexKeep : Prop := ∀ (k a aFrom aTo : Word),
+  Within a aFrom aTo →
+  k < 31 →
+  (add aFrom (shl (add (mul 8 k) 7) 1)) ≤ (add aTo (shl (add (mul 8 k) 7) 1)) →
+  (add aTo (shl (add (mul 8 k) 7) 1)) ≤ (sub (mul 2 (shl (add (mul 8 k) 7) 1)) 1) →
+  Within (sex k a) aFrom aTo
+
+def interval_sex : Prop := ∀ (k a : Word),
+  k < 31 →
+  Within (sex k a) (sub 0 (shl (add (mul 8 k) 7) 1)) (sub (shl (add (mul 8 k) 7) 1) 1)
+
+def meet_empty : Prop := ∀ (a aHigh aLow : Word),
+  High a aHigh →
+  Low a aLow →
+  aHigh < aLow →
+  False
+
+def meet_apart : Prop := ∀ (a aFrom aTo aHigh aLow : Word),
+  Within a aFrom aTo →
+  High a aHigh →
+  Low a aLow →
+  aFrom ≤ aTo →
+  (umin aTo aHigh) < (umax aFrom aLow) →
+  False
+
+def meet_both : Prop := ∀ (a aFrom aTo aLow aHigh : Word),
+  Within a aFrom aTo →
+  Low a aLow →
+  High a aHigh →
+  aFrom ≤ aTo →
+  Low a (umax aFrom aLow) ∧ High a (umin aTo aHigh)
+
+def meet_gapAbove : Prop := ∀ (a aHigh aFrom aTo aLow : Word),
+  High a aHigh →
+  Within a aFrom aTo →
+  Low a aLow →
+  aHigh < aFrom →
+  (umin aTo aHigh) < aLow →
+  False
+
+def meet_lowerPart : Prop := ∀ (a aHigh aFrom aTo aLow : Word),
+  High a aHigh →
+  Within a aFrom aTo →
+  Low a aLow →
+  aHigh < aFrom →
+  Low a aLow ∧ High a (umin aTo aHigh)
+
+def meet_gapBelow : Prop := ∀ (a aFrom aTo aLow aHigh : Word),
+  Within a aFrom aTo →
+  Low a aLow →
+  High a aHigh →
+  aTo < aLow →
+  aHigh < (umax aFrom aLow) →
+  False
+
+def meet_upperPart : Prop := ∀ (a aFrom aTo aLow aHigh : Word),
+  Within a aFrom aTo →
+  Low a aLow →
+  High a aHigh →
+  aTo < aLow →
+  Low a (umax aFrom aLow) ∧ High a aHigh
+
+def meet_twoParts : Prop := ∀ (a aLow aHigh : Word),
+  Low a aLow →
+  High a aHigh →
+  Low a aLow ∧ High a aHigh
+
+def moved_add : Prop := ∀ (k a tLow tHigh : Word),
+  Low (add k a) tLow →
+  High (add k a) tHigh →
+  Within a (sub tLow k) (sub tHigh k)
+
+def moved_sub : Prop := ∀ (k a tHigh tLow : Word),
+  High (sub k a) tHigh →
+  Low (sub k a) tLow →
+  Within a (sub k tHigh) (sub k tLow)
+
+def moved_not : Prop := ∀ (a tHigh tLow : Word),
+  High (not a) tHigh →
+  Low (not a) tLow →
+  Within a (not tHigh) (not tLow)
+
+def fact_eqLit : Prop := ∀ (k a : Word),
+  (k = a) →
+  Within a k k
+
+def fact_litEq : Prop := ∀ (a k : Word),
+  (a = k) →
+  Within a k k
+
+def fact_atMost : Prop := ∀ (a k : Word),
+  (a ≤ k) →
+  Within a 0 k
+
+def fact_below : Prop := ∀ (a k : Word),
+  (a < k) →
+  k ≠ 0 →
+  Within a 0 (sub k 1)
+
+def fact_atLeast : Prop := ∀ (k a : Word),
+  (k ≤ a) →
+  Within a k 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def fact_above : Prop := ∀ (k a : Word),
+  (k < a) →
+  k ≠ 115792089237316195423570985008687907853269984665640564039457584007913129639935 →
+  Within a (add k 1) 115792089237316195423570985008687907853269984665640564039457584007913129639935
+
+def chain_le : Prop := ∀ (a b bHigh : Word),
+  (a ≤ b) →
+  High b bHigh →
+  Within a 0 bHigh
+
+def chain_lt : Prop := ∀ (a b bHigh : Word),
+  (a < b) →
+  High b bHigh →
+  bHigh ≠ 0 →
+  Within a 0 (sub bHigh 1)
+
 end Hevm.Rules.Statements

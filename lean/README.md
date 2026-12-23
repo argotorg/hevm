@@ -7,7 +7,7 @@ Proofs that the facts hevm relies on hold for all 256-bit words.
 | `Hevm/Word.lean` | EVM word operations over `BitVec 256` |
 | `Hevm/Spec.lean` | they agree with [evm-semantics](https://github.com/powdr-labs/evm-semantics) |
 | `Hevm/AbstractLemmas/` | the solver lemmas, from `schema` in `src/EVM/SMT/AbstractLemmas.hs` |
-| `Hevm/Rules/` | simplifier rules, from `tables`, `propTables`, `analyses` and `functions` in `src/EVM/Rules.hs` |
+| `Hevm/Rules/` | simplifier rules, from `tables`, `propTables`, `analyses`, `functions` and the interval rules in `src/EVM/Rules.hs` |
 | `unproven.txt` | generated, the simplifier clauses without a proof |
 | `Checks.lean` | the axioms the proofs use |
 
@@ -31,6 +31,7 @@ table rule: the list should only get shorter.
 
 The rules of an analysis assume that the bounds of the operands are correct and conclude that the bound of
 the term is. `aOnes`, `aLow` and `aHigh` in a statement are what the analyses found for `a`.
+`Within a aFrom aTo` says that `a` is in an interval, which may wrap past `2^256`.
 In the same way, `aNew` is what a function such as `dropHidden` returned for the operand `a`.
 
 What the proofs do not cover: the clauses in `unproven.txt`, the Template Haskell that
