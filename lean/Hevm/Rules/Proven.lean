@@ -203,6 +203,12 @@ theorem all_proven :
     Statements.masked_hiddenAnd ∧
     Statements.masked_hiddenShr ∧
     Statements.masked_hiddenShl ∧
+    Statements.odd_mul ∧
+    Statements.scale_div ∧
+    Statements.knownMask_zero ∧
+    Statements.knownMask_keep ∧
+    Statements.knownCompare_above ∧
+    Statements.knownCompare_below ∧
     Statements.order_gt ∧
     Statements.order_geq ∧
     Statements.order_ltZero ∧
@@ -283,6 +289,7 @@ theorem all_proven :
     Statements.propEq_zeroSub ∧
     Statements.propEq_zeroOr ∧
     Statements.propEq_selfAdd ∧
+    Statements.propOdd_mul ∧
     Statements.propLogic_orNotAnd ∧
     Statements.propLogic_orAndNot ∧
     Statements.propLogic_leqOrZero ∧
@@ -321,6 +328,18 @@ theorem all_proven :
     Statements.propLogic_trueImpl ∧
     Statements.propLogic_falseImpl ∧
     Statements.propLogic_implSelf ∧
+    Statements.knownMul_guard1 ∧
+    Statements.knownMul_guard2 ∧
+    Statements.knownMul_guard3 ∧
+    Statements.knownMul_guard4 ∧
+    Statements.knownMul_guardSwap1 ∧
+    Statements.knownMul_guardSwap2 ∧
+    Statements.knownMul_guardSwap3 ∧
+    Statements.knownMul_guardSwap4 ∧
+    Statements.knownMul_check1 ∧
+    Statements.knownMul_check2 ∧
+    Statements.knownMul_check3 ∧
+    Statements.knownMul_check4 ∧
     Statements.ones_lit ∧
     Statements.ones_and ∧
     Statements.ones_or ∧
@@ -607,6 +626,12 @@ theorem all_proven :
    masked_hiddenAnd,
    masked_hiddenShr,
    masked_hiddenShl,
+   odd_mul,
+   scale_div,
+   knownMask_zero,
+   knownMask_keep,
+   knownCompare_above,
+   knownCompare_below,
    order_gt,
    order_geq,
    order_ltZero,
@@ -687,6 +712,7 @@ theorem all_proven :
    propEq_zeroSub,
    propEq_zeroOr,
    propEq_selfAdd,
+   propOdd_mul,
    propLogic_orNotAnd,
    propLogic_orAndNot,
    propLogic_leqOrZero,
@@ -725,6 +751,18 @@ theorem all_proven :
    propLogic_trueImpl,
    propLogic_falseImpl,
    propLogic_implSelf,
+   knownMul_guard1,
+   knownMul_guard2,
+   knownMul_guard3,
+   knownMul_guard4,
+   knownMul_guardSwap1,
+   knownMul_guardSwap2,
+   knownMul_guardSwap3,
+   knownMul_guardSwap4,
+   knownMul_check1,
+   knownMul_check2,
+   knownMul_check3,
+   knownMul_check4,
    ones_lit,
    ones_and,
    ones_or,

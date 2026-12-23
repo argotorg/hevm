@@ -7,7 +7,7 @@
    The generated code refers to the smart constructors of "EVM.Expr", so it can
    only be spliced there.
 -}
-module EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, compileFunction
+module EVM.Rules.TH (compileTable, compilePropTable, compileTableWith, compilePropTableWith, compileAnalysis, compileFunction
   , compileIntervals, compileMeet, compileMoved, compileFacts, intervalBounds
   , boundsUsed, operator, connective, Term(..), termVars) where
 
@@ -33,6 +33,13 @@ compileTable = compile W
 
 compilePropTable :: Table Prop -> Q Exp
 compilePropTable = compile P
+
+-- | @\\high -> \\case ...@, with @high@ for the greatest value of a term
+compileTableWith :: Table (Expr EWord) -> Q Exp
+compileTableWith = compileWith W
+
+compilePropTableWith :: Table Prop -> Q Exp
+compilePropTableWith = compileWith P
 
 data Term = W (Expr EWord) | P Prop
 
@@ -152,15 +159,21 @@ intervalBounds r = nubOrd (concat [ if b `elem` [From, To] then [(v, From), (v, 
 
 
 compile :: (t -> Term) -> Table t -> Q Exp
-compile toTerm t = lamCaseE (fmap (rule toTerm) t.rules <> [match wildP (normalB [| Nothing |]) []])
+compile toTerm = tableCases analysisFunction toTerm
+
+compileWith :: (t -> Term) -> Table t -> Q Exp
+compileWith toTerm t = do
+  h <- newName "high"
+  lamE [varP h] $ tableCases (\case High -> varE h; b -> analysisFunction b) toTerm t
+
+tableCases :: (Bound -> Q Exp) -> (t -> Term) -> Table t -> Q Exp
+tableCases analysis toTerm t = lamCaseE (fmap ruleOf t.rules <> [match wildP (normalB [| Nothing |]) []])
+  where ruleOf = ruleWith mempty analysis (\vars r -> [| Just $(buildOf vars (toTerm r.rhs)) |]) toTerm
 
 data Vars = Vars
   { bound  :: Map Text Name
   , equal  :: [(Name, Name)]   -- ^ occurrences of one variable
   }
-
-rule :: (t -> Term) -> Rule t -> Q Match
-rule toTerm = ruleWith mempty analysisFunction (\vars r -> [| Just $(buildOf vars (toTerm r.rhs)) |]) toTerm
 
 ruleWith :: Map Text Name -> (Bound -> Q Exp) -> (Map Text Name -> Rule t -> Q Exp) -> (t -> Term) -> Rule t -> Q Match
 ruleWith params analysis result toTerm r = do
@@ -168,7 +181,10 @@ ruleWith params analysis result toTerm r = do
   bounds <- forM (boundsUsed toTerm r) $ \(v, b) -> do
     n <- newName "bound"
     pure (v <> T.pack (show b), n, valD (varP n) (normalB [| $(analysis b) $(varE (vars.bound Map.! v)) |]) [])
-  let withBounds = vars.bound <> Map.fromList [ (v, n) | (v, n, _) <- bounds ]
+  chosen <- forM (choiceOf r) $ \c -> do
+    n <- newName "chosen"
+    pure (n, valD (varP n) (normalB (choose vars.bound c)) [])
+  let withBounds = Map.fromList [ ("m", n) | Just (n, _) <- [chosen] ] <> vars.bound <> Map.fromList [ (v, n) | (v, n, _) <- bounds ]
   (called, names) <- maybe (pure ([], withBounds)) (callGuards withBounds) (callsOf r)
   let same = [ [| $(varE x) == $(varE y) |] | (x, y) <- reverse vars.equal ]
       conditions = same <> fmap (sideCond names) r.side
@@ -179,7 +195,12 @@ ruleWith params analysis result toTerm r = do
       used = termVars (toTerm r.rhs) <> concat [ varsOf x <> varsOf y | Rel _ x y <- r.side ]
              <> fmap fst (boundsUsed toTerm r) <> callVars
       unused = [ n | (v, n) <- Map.toList vars.bound, v `notElem` used, n `notElem` concat [[x, y] | (x, y) <- vars.equal] ]
-  match (pure (blank unused p)) body [ dec | (_, _, dec) <- bounds ]
+  match (pure (blank unused p)) body ([ dec | (_, _, dec) <- bounds ] <> [ dec | Just (_, dec) <- [chosen] ])
+
+choose :: Map Text Name -> Choice -> Q Exp
+choose vars = \case
+  Gcd x y -> [| Prelude.gcd $(value vars x) $(value vars y) |]
+  OddInverse x -> [| $(varE (mkName "EVM.Expr.oddInverse")) $(value vars x) |]
 
 -- | Guards that make the calls, and the names of their results
 callGuards :: Map Text Name -> Calls -> Q ([Q Stmt], Map Text Name)

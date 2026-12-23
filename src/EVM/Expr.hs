@@ -192,7 +192,7 @@ import EVM.HashCons qualified as HC
 import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
 import EVM.Rules hiding (Table, Bound(..), Need(..))
 import EVM.Rules qualified as Rules
-import EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, compileFunction
+import EVM.Rules.TH (compileTable, compilePropTable, compileTableWith, compilePropTableWith, compileAnalysis, compileFunction
   , compileIntervals, compileMeet, compileMoved, compileFacts)
 import EVM.Traversals
 import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
@@ -1554,7 +1554,7 @@ accessedLogicalStores window props = concatMap (foldPropOnce accessed []) props
 -- | The rules of the tables in "EVM.Rules", which are proven in Lean
 rewriteIsZero, rewriteITE, rewriteEqLit, rewriteEq, rewriteOverflow, rewriteLtSelf, rewriteCompare
   , rewriteSEx, rewriteMod, rewriteModSelf, rewriteCollect, rewriteSum, rewriteAddSub, rewriteShiftOut
-  , rewriteShift, rewriteXorNot, rewriteAndOr, rewriteMulDiv, rewriteExp, rewritePower, rewriteBit, rewriteMasked
+  , rewriteShift, rewriteXorNot, rewriteAndOr, rewriteMulDiv, rewriteExp, rewritePower, rewriteBit, rewriteMasked, rewriteOdd
   :: Expr EWord -> Maybe (Expr EWord)
 rewriteIsZero = $(compileTable iszeroRules)
 rewriteITE = $(compileTable iteRules)
@@ -1578,14 +1578,16 @@ rewriteExp = $(compileTable expRules)
 rewritePower = $(compileTable powerRules)
 rewriteBit = $(compileTable bitRules)
 rewriteMasked = $(compileTable maskedRules)
+rewriteOdd = $(compileTable oddRules)
 
-rewriteOrder, rewriteBound, rewritePropBit, rewriteIteOrder, rewritePropEq, rewritePropLogic
+rewriteOrder, rewriteBound, rewritePropBit, rewriteIteOrder, rewritePropEq, rewritePropOdd, rewritePropLogic
   :: Prop -> Maybe Prop
 rewriteOrder = $(compilePropTable orderRules)
 rewriteBound = $(compilePropTable boundRules)
 rewritePropBit = $(compilePropTable propBitRules)
 rewriteIteOrder = $(compilePropTable iteOrderRules)
 rewritePropEq = $(compilePropTable propEqRules)
+rewritePropOdd = $(compilePropTable propOddRules)
 rewritePropLogic = $(compilePropTable propLogicRules)
 
 -- | Simple recursive match based AST simplification
@@ -1703,7 +1705,7 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     -- a literal with a bit the other side can not have
     go o@(Eq {}) | Just r <- rewriteBit o = r
     go o@(Eq {}) | Just r <- rewriteEqLit o = r
-    go (Eq (Lit c) (Mul (Lit k) x)) | odd k = eq (Lit (c * oddInverse k)) x
+    go o@(Eq {}) | Just r <- rewriteOdd o = r
     go o@(Eq {}) | Just r <- rewriteEq o = r
 
     go (Eq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax = Lit 0
@@ -1878,10 +1880,7 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go o@(Exp {}) | Just r <- rewriteExp o = r
     go (Exp a b) = EVM.Expr.exp a b
 
-    -- scaling by literals: without overflow, a*x/b is (a/g)*x/(b/g)
-    go (Div (Mul (Lit a) x) (Lit b))
-      | a /= 0, g <- gcd a b, g > 1, upperWithBounds mempty x <= maxLit `Prelude.div` a
-      = go (Div (go (Mul (Lit (a `Prelude.div` g)) x)) (Lit (b `Prelude.div` g)))
+    go o@(Div {}) | Just r <- rewriteScale (upperWithBounds mempty) o = r
 
     -- simple div/mod/add/sub
     go (Div  o1 o2) = EVM.Expr.div  o1 o2
@@ -1939,7 +1938,7 @@ simplifyProp = fixp . hashConsProp
     go p@(PLEq {}) = p
 
     go o | Just r <- rewritePropEq o = r
-    go (PEq (Lit c) (Mul (Lit k) x)) | odd k = peq (Lit (c * oddInverse k)) x
+    go o | Just r <- rewritePropOdd o = r
     go (PEq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax = PBool False
     go (PEq (Keccak a) (Keccak b)) | keccakInputsDiffer a b = PBool False
     -- the same check once y == 0 is ruled out: it then also says y is nonzero
@@ -2496,95 +2495,54 @@ boundedMulChecks ps = map (\p -> if Map.null (propBounds [p]) then go p else p) 
   where
     bounds = chainedBounds ps
     -- top-down, so that a whole guard is matched before its equality
-    go = \case
-      POr (PEq a b) (PEq (Lit 0) d) | Just (_, d') <- noOverflow a b, d == d' -> PBool True
-      POr (PEq (Lit 0) d) (PEq a b) | Just (_, d') <- noOverflow a b, d == d' -> PBool True
-      -- without overflow, (x * d) / d is x, or 0 if d is 0
-      PEq a b | Just (x, d) <- noOverflow a b -> POr (PNeg (PEq (Lit 0) d)) (PEq (Lit 0) x)
-      PNeg a -> PNeg (go a)
-      PAnd a b -> PAnd (go a) (go b)
-      POr a b -> POr (go a) (go b)
-      PImpl a b -> PImpl (go a) (go b)
-      p -> p
-    noOverflow :: Expr t -> Expr t -> Maybe (Expr EWord, Expr EWord)
-    noOverflow a b = case (a, b) of
-      (x, Div (Mul p q) d) | guarded x p q d -> Just (x, d)
-      (Div (Mul p q) d, x) | guarded x p q d -> Just (x, d)
-      _ -> Nothing
-    guarded x p q d = ((p == x && q == d) || (p == d && q == x)) && fits (upper x) (upper d)
-    fits u v = v == 0 || u <= maxLit `Prelude.div` v
-    upper = upperWithBounds bounds
+    go p | Just r <- $(compilePropTableWith knownMulRules) (upperWithBounds bounds) p = r
+    go (PNeg a) = PNeg (go a)
+    go (PAnd a b) = PAnd (go a) (go b)
+    go (POr a b) = POr (go a) (go b)
+    go (PImpl a b) = PImpl (go a) (go b)
+    go p = p
 
--- | Cancels common factors of the literals in @(a * x) / b@, as 'simplify'
--- does, where the bounds that the other props put on the subterms of @x@ rule
--- out overflow. One prop at a time, so the props each rewrite relies on are
--- still there and the rewritten list is equivalent.
+rewriteScale :: (Expr EWord -> W256) -> Expr EWord -> Maybe (Expr EWord)
+rewriteScale = $(compileTableWith scaleRules)
+
+-- | Rewrites the terms that @isSite@ picks, with the upper bounds that the other props put on
+-- words. One prop at a time, so the props each rewrite relies on are still there and the
+-- rewritten list is equivalent.
+withOtherBounds :: (forall a . Expr a -> Bool) -> ((Expr EWord -> W256) -> Expr EWord -> Maybe (Expr EWord)) -> [Prop] -> [Prop]
+withOtherBounds isSite rewrite ps
+  | Prelude.not (any hasSite ps) = ps
+  | otherwise = go [] ps
+  where
+    go done [] = reverse done
+    go done (p : rest)
+      | hasSite p = go (mapProp (step (upperWithBounds (chainedBounds (done <> rest)))) p : done) rest
+      | otherwise = go (p : done) rest
+    hasSite = getAny . foldPropOnce (Any . isSite) mempty
+    step :: (Expr EWord -> W256) -> Expr a -> Expr a
+    step upper e
+      | isSite e, Just Refl <- asWordRefl e = fromMaybe e (rewrite upper e)
+      | otherwise = e
+
+-- | Cancels common factors of the literals in @(a * x) / b@, as 'simplify' does
 boundedScaling :: [Prop] -> [Prop]
-boundedScaling = go []
-  where
-    go done [] = reverse done
-    go done (p : rest)
-      | getAny (foldPropOnce (Any . isSite) mempty p) = go (mapProp (rewrite (chainedBounds (done <> rest))) p : done) rest
-      | otherwise = go (p : done) rest
-    isSite :: Expr a -> Bool
-    isSite = \case
-      Div (Mul (Lit _) _) (Lit _) -> True
-      _ -> False
-    rewrite :: Map.Map (Expr EWord) Bounds -> Expr a -> Expr a
-    rewrite bs = \case
-      Div (Mul (Lit a) x) (Lit b)
-        | a /= 0, b /= 0, g <- gcd a b, g > 1, upperWithBounds bs x <= maxLit `Prelude.div` a
-        -> Div (mul (Lit (a `Prelude.div` g)) x) (Lit (b `Prelude.div` g))
-      e -> e
+boundedScaling = withOtherBounds (\case Div (Mul (Lit _) _) (Lit _) -> True; _ -> False) rewriteScale
 
--- | Drops @m & x@ to 0 when the bounds of the other props leave @x@ none of the bits of
--- @m@, e.g. the tests of high bits of a tick bounded to a small range, and to @x@ when
--- they leave it only bits of @m@. One prop at a time, as in 'boundedScaling'.
+-- | Drops a mask that keeps all or none of the bits @x@ can have, e.g. the tests of high bits of a
+-- tick bounded to a small range
 boundedMasks :: [Prop] -> [Prop]
-boundedMasks ps
-  | Prelude.not (any (getAny . foldPropOnce (Any . isSite) mempty) ps) = ps
-  | otherwise = go [] ps
-  where
-    go done [] = reverse done
-    go done (p : rest)
-      | getAny (foldPropOnce (Any . isSite) mempty p) = go (mapProp (rewrite (chainedBounds (done <> rest))) p : done) rest
-      | otherwise = go (p : done) rest
-    isSite :: Expr a -> Bool
-    isSite = \case
-      And (Lit _) x -> Prelude.not (isLitWord x)
-      _ -> False
-    rewrite :: Map.Map (Expr EWord) Bounds -> Expr a -> Expr a
-    rewrite bs = \case
-      -- only when the mask goes away: a narrowed mask, e.g. of an address, would hide it from other rules
-      e@(And (Lit m) x)
-        | ub <- upperWithBounds bs x, ub < maxLit, ones <- lowMask ub ->
-          if m .&. ones == 0 then Lit 0 else if ones .&. complement m == 0 then x else e
-      e -> e
-    -- the bits a value at most ub can have set
-    lowMask ub = if ub == 0 then 0 else maxLit `shiftR` countLeadingZeros ub
+boundedMasks = withOtherBounds (\case And (Lit _) x -> Prelude.not (isLitWord x); _ -> False)
+  $(compileTableWith knownMaskRules)
 
--- | Decides a comparison of a word with a literal that the bounds of the other props settle, e.g.
--- hevm's own clamp of a copy's source offset, which bounded calldata offsets never reach. One prop at
--- a time, as in 'boundedScaling'.
+-- | Decides a comparison of a word with a literal, e.g. hevm's own clamp of a copy's source offset,
+-- which bounded calldata offsets never reach
 boundedCompares :: [Prop] -> [Prop]
-boundedCompares ps
-  | Prelude.not (any (getAny . foldPropOnce (Any . isSite) mempty) ps) = ps
-  | otherwise = go [] ps
+boundedCompares = withOtherBounds isSite $(compileTableWith knownCompareRules)
   where
-    go done [] = reverse done
-    go done (p : rest)
-      | getAny (foldPropOnce (Any . isSite) mempty p) = go (mapProp (rewrite (chainedBounds (done <> rest))) p : done) rest
-      | otherwise = go (p : done) rest
     isSite :: Expr a -> Bool
     isSite = \case
       LT (Lit _) x -> Prelude.not (isLitWord x)
       LT x (Lit _) -> Prelude.not (isLitWord x)
       _ -> False
-    rewrite :: Map.Map (Expr EWord) Bounds -> Expr a -> Expr a
-    rewrite bs = \case
-      LT (Lit c) x | Prelude.not (isLitWord x), upperWithBounds bs x <= c -> Lit 0
-      LT x (Lit c) | Prelude.not (isLitWord x), upperWithBounds bs x < c -> Lit 1
-      e -> e
 
 -- | 'propBounds', also through @t <= u@, a few steps deep
 chainedBounds :: [Prop] -> Map.Map (Expr EWord) Bounds

@@ -11,12 +11,14 @@ module EVM.Rules
   , (.<=), (.<), (.=), (.!=)
   , Rule(..), Table(..), tables
   , Calls(..), Need(..), Call(..), callsOf
+  , Choice(..), choiceOf
   , Function(..), FunctionTable(..), functions, hiddenRules, fieldRules, maskedRules
   , iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules
   , sexRules, modRules, modSelfRules, collectRules, sumRules, addSubRules
   , shiftOutRules, shiftRules, xorNotRules, andOrRules, mulDivRules, expRules
   , propTables, orderRules, boundRules, iteOrderRules, propEqRules, propLogicRules
-  , powerRules, bitRules, propBitRules
+  , powerRules, bitRules, propBitRules, oddRules, propOddRules
+  , scaleRules, knownMaskRules, knownCompareRules, knownMulRules
   , Analysis(..), analyses, onesRules, lowRules, highRules, structureRules
   , Bound(..), boundVar, boundOf
   , Interval(..), IntervalRule(..), termIntervals, meetRules, movedRules, factRules, chainRules
@@ -70,6 +72,22 @@ data Rule t = Rule
   , calls :: Calls
   , rhs   :: t
   }
+  | RuleChoosing
+  { name   :: String
+  , lhs    :: t
+  , choice :: Choice
+  , side   :: [Rel]
+  , rhs    :: t
+  }
+
+-- | How to compute the literal @m@ of a rule. The rule is proven for every @m@ that
+-- passes its side conditions, so this need not be right.
+data Choice = Gcd (Expr EWord) (Expr EWord) | OddInverse (Expr EWord)
+
+choiceOf :: Rule t -> Maybe Choice
+choiceOf = \case
+  r@RuleChoosing {} -> Just r.choice
+  _ -> Nothing
 
 -- | What functions made for literal parameters return for the operands of a rule
 data Calls = Calls Need [Call]
@@ -83,8 +101,8 @@ data Call = Call Function [Expr EWord] (Expr EWord)
 
 callsOf :: Rule t -> Maybe Calls
 callsOf = \case
-  Rule {} -> Nothing
   r@RuleWith {} -> Just r.calls
+  _ -> Nothing
 
 new :: Expr EWord -> Expr EWord
 new = \case
@@ -139,7 +157,7 @@ tables =
   [ iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules
   , sexRules, modRules, modSelfRules, collectRules, sumRules, addSubRules
   , shiftOutRules, shiftRules, xorNotRules, andOrRules, mulDivRules, expRules
-  , powerRules, bitRules, maskedRules
+  , powerRules, bitRules, maskedRules, oddRules, scaleRules, knownMaskRules, knownCompareRules
   ]
 
 iszeroRules :: Table (Expr EWord)
@@ -622,6 +640,31 @@ maskedRules = Table "masked"
   , RuleWith "hiddenShl" (SHL k a) [k .< Lit 256] (Calls All [Call Hidden [SHR k maxWord] a]) (SHL k (new a))
   ]
 
+oddRules :: Table (Expr EWord)
+oddRules = Table "odd"
+  [ RuleChoosing "mul" (Eq k (Mul l a)) (OddInverse l) [l .* m .= Lit 1] (Eq (Mul k m) a) ]
+
+-- | Without overflow, @k * a / l@ can be reduced by a common factor
+scaleRules :: Table (Expr EWord)
+scaleRules = Table "scale"
+  [ RuleChoosing "div" (Div (Mul k a) l) (Gcd k l)
+      [Lit 1 .< m, k .% m .= Lit 0, l .% m .= Lit 0, high a .<= maxWord ./ k]
+      (Div (Mul (Div k m) a) (Div l m)) ]
+
+-- | Only when the mask goes away: a narrowed mask, e.g. of an address, would hide it from other rules
+knownMaskRules :: Table (Expr EWord)
+knownMaskRules = Table "knownMask"
+  [ Rule "zero" (And k a) [k .& reachable .= Lit 0]     (Lit 0)
+  , Rule "keep" (And k a) [reachable .& Not k .= Lit 0] a
+  ]
+  where reachable = SHR (CLZ (high a)) maxWord
+
+knownCompareRules :: Table (Expr EWord)
+knownCompareRules = Table "knownCompare"
+  [ Rule "above" (LT k a) [high a .<= k] (Lit 0)
+  , Rule "below" (LT a k) [high a .< k]  (Lit 1)
+  ]
+
 power :: Expr EWord -> [Rel]
 power x = [x .!= Lit 0, x .& (x .- Lit 1) .= Lit 0]
 
@@ -643,7 +686,23 @@ propVarName = \case
 
 -- | PROVEN IN LEAN, like 'tables'.
 propTables :: [Table Prop]
-propTables = [orderRules, boundRules, propBitRules, iteOrderRules, propEqRules, propLogicRules]
+propTables = [orderRules, boundRules, propBitRules, iteOrderRules, propEqRules, propOddRules, propLogicRules, knownMulRules]
+
+propOddRules :: Table Prop
+propOddRules = Table "propOdd"
+  [ RuleChoosing "mul" (PEq k (Mul l a)) (OddInverse l) [l .* m .= Lit 1] (PEq (Mul k m) a) ]
+
+-- | Checked multiplication @a * b / b == a@, without overflow
+knownMulRules :: Table Prop
+knownMulRules = Table "knownMul" $
+  [ Rule ("guard" <> n) (POr check (PEq (Lit 0) b)) [fits] (PBool True) | (n, check) <- checks ] <>
+  [ Rule ("guardSwap" <> n) (POr (PEq (Lit 0) b) check) [fits] (PBool True) | (n, check) <- checks ] <>
+  [ Rule ("check" <> n) check [fits] (POr (PNeg (PEq (Lit 0) b)) (PEq (Lit 0) a)) | (n, check) <- checks ]
+  where
+    fits = high a .<= maxWord ./ Max (Lit 1) (high b)
+    checks =
+      [ ("1", PEq a (Div (Mul a b) b)), ("2", PEq a (Div (Mul b a) b))
+      , ("3", PEq (Div (Mul a b) b) a), ("4", PEq (Div (Mul b a) b) a) ]
 
 orderRules :: Table Prop
 orderRules = Table "order"

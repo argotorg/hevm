@@ -34,6 +34,9 @@ the term is. `aOnes`, `aLow` and `aHigh` in a statement are what the analyses fo
 `Within a aFrom aTo` says that `a` is in an interval, which may wrap past `2^256`.
 In the same way, `aNew` is what a function such as `dropHidden` returned for the operand `a`.
 
+A rule with a literal `m` that is not in its left side, e.g. a common divisor, holds for every `m` that passes
+its premises. How hevm picks one does not matter.
+
 What the proofs do not cover: the clauses in `unproven.txt`, the Template Haskell that
 compiles the tables, the smart constructors it calls, rendering a schema to SMT-LIB, the few premises
 `emitClause` drops as trivially true, and the solvers.

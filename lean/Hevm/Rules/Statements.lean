@@ -680,6 +680,38 @@ def masked_hiddenShl : Prop := ∀ (k a aNew : Word),
   (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) a) = (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) aNew) →
   ((shl k a) = (shl k aNew))
 
+def odd_mul : Prop := ∀ (k l a m : Word),
+  (mul l m) = 1 →
+  ((eq k (mul l a)) = (eq (mul k m) a))
+
+def scale_div : Prop := ∀ (k a l m aHigh : Word),
+  High a aHigh →
+  1 < m →
+  (mod k m) = 0 →
+  (mod l m) = 0 →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 k) →
+  ((div (mul k a) l) = (div (mul (div k m) a) (div l m)))
+
+def knownMask_zero : Prop := ∀ (k a aHigh : Word),
+  High a aHigh →
+  (and k (shr (clz aHigh) 115792089237316195423570985008687907853269984665640564039457584007913129639935)) = 0 →
+  ((and k a) = 0)
+
+def knownMask_keep : Prop := ∀ (k a aHigh : Word),
+  High a aHigh →
+  (and (shr (clz aHigh) 115792089237316195423570985008687907853269984665640564039457584007913129639935) (not k)) = 0 →
+  ((and k a) = a)
+
+def knownCompare_above : Prop := ∀ (k a aHigh : Word),
+  High a aHigh →
+  aHigh ≤ k →
+  ((lt k a) = 0)
+
+def knownCompare_below : Prop := ∀ (a k aHigh : Word),
+  High a aHigh →
+  aHigh < k →
+  ((lt a k) = 1)
+
 def order_gt : Prop := ∀ (a b : Word),
   ((a > b) ↔ (b < a))
 
@@ -991,6 +1023,10 @@ def propEq_zeroOr : Prop := ∀ (a b : Word),
 def propEq_selfAdd : Prop := ∀ (a b : Word),
   ((a = (add a b)) ↔ (0 = b))
 
+def propOdd_mul : Prop := ∀ (k l a m : Word),
+  (mul l m) = 1 →
+  ((k = (mul l a)) ↔ ((mul k m) = a))
+
 def propLogic_orNotAnd : Prop := ∀ (p q : Prop),
   ((((¬p) ∧ q) ∨ p) ↔ (q ∨ p))
 
@@ -1105,6 +1141,78 @@ def propLogic_falseImpl : Prop := ∀ (p : Prop),
 
 def propLogic_implSelf : Prop := ∀ (p : Prop),
   ((p → p) ↔ True)
+
+def knownMul_guard1 : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  (((a = (div (mul a b) b)) ∨ (0 = b)) ↔ True)
+
+def knownMul_guard2 : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  (((a = (div (mul b a) b)) ∨ (0 = b)) ↔ True)
+
+def knownMul_guard3 : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  ((((div (mul a b) b) = a) ∨ (0 = b)) ↔ True)
+
+def knownMul_guard4 : Prop := ∀ (b a aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  ((((div (mul b a) b) = a) ∨ (0 = b)) ↔ True)
+
+def knownMul_guardSwap1 : Prop := ∀ (b a aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  (((0 = b) ∨ (a = (div (mul a b) b))) ↔ True)
+
+def knownMul_guardSwap2 : Prop := ∀ (b a aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  (((0 = b) ∨ (a = (div (mul b a) b))) ↔ True)
+
+def knownMul_guardSwap3 : Prop := ∀ (b a aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  (((0 = b) ∨ ((div (mul a b) b) = a)) ↔ True)
+
+def knownMul_guardSwap4 : Prop := ∀ (b a aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  (((0 = b) ∨ ((div (mul b a) b) = a)) ↔ True)
+
+def knownMul_check1 : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  ((a = (div (mul a b) b)) ↔ ((¬(0 = b)) ∨ (0 = a)))
+
+def knownMul_check2 : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  ((a = (div (mul b a) b)) ↔ ((¬(0 = b)) ∨ (0 = a)))
+
+def knownMul_check3 : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  (((div (mul a b) b) = a) ↔ ((¬(0 = b)) ∨ (0 = a)))
+
+def knownMul_check4 : Prop := ∀ (b a aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 bHigh)) →
+  (((div (mul b a) b) = a) ↔ ((¬(0 = b)) ∨ (0 = a)))
 
 def ones_lit : Prop := ∀ (k : Word),
   Ones k k

@@ -45,7 +45,6 @@ simplifyNoLitToKeccak
   go (IsZero (Keccak _))
   go (IsZero a)
   go (ITE c t f@(Lit _)) | simplify (zeroing c t) == f
-  go (Eq (Lit c) (Mul (Lit k) x)) | odd k
   go (Eq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax
   go (Eq (Keccak a) (Keccak b)) | keccakInputsDiffer a b
   go (Eq a b)
@@ -90,8 +89,6 @@ simplifyNoLitToKeccak
   go (Min a b)
   go (Mul a b)
   go (Exp a b)
-  go (Div (Mul (Lit a) x) (Lit b))
-    | a /= 0, g <- gcd a b, g > 1, upperWithBounds mempty x <= maxLit `Prelude.div` a
   go (Div  o1 o2)
   go (SDiv o1 o2)
   go (Mod  o1 o2)
@@ -106,7 +103,6 @@ simplifyProp
   go (PEq a (Lit r)) | Just l <- concWord a
   go p@(PLT {})
   go p@(PLEq {})
-  go (PEq (Lit c) (Mul (Lit k) x)) | odd k
   go (PEq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax
   go (PEq (Keccak a) (Keccak b)) | keccakInputsDiffer a b
   go (PEq (Lit c) (Div num y)) | c > 0, timesC c num y
@@ -117,3 +113,11 @@ possibleOnes
   go 0 _
   go _ (EqByte {})
   go _ (WAddr {})
+
+Whole functions
+  flattenProps
+  constPropagate
+  withOtherBounds
+  remRedundantProps
+  bitFieldFormWith
+  knownZeroBits

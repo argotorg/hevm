@@ -1343,4 +1343,107 @@ theorem chain_le : Statements.chain_le := by
 theorem chain_lt : Statements.chain_lt := by
   intro a b h ab hb hk; unfold High at hb; unfold Within sub; split <;> bv_omega
 
+/-! ## Rewrites that use bounds -/
+
+theorem scale_div : Statements.scale_div := by
+  intro k a l m n ha hm hk hl fit
+  have fit := Nat.le_trans (Nat.mul_le_mul_left k.toNat (BitVec.le_def.1 ha)) (fits_max_div fit)
+  have m0 := ne_zero_of_one_lt hm
+  have mp := pos_of_ne_zero m0
+  have hk := congrArg BitVec.toNat hk
+  have hl := congrArg BitVec.toNat hl
+  rw [toNat_mod m0] at hk hl
+  obtain ⟨x, hx⟩ := Nat.dvd_of_mod_eq_zero hk
+  obtain ⟨y, hy⟩ := Nat.dvd_of_mod_eq_zero hl
+  have dx : (div k m).toNat = x := by rw [toNat_div, hx, Nat.mul_div_cancel_left _ mp]
+  have dy : (div l m).toNat = y := by rw [toNat_div, hy, Nat.mul_div_cancel_left _ mp]
+  have fit' : x * a.toNat < 2 ^ 256 := by
+    have : x * a.toNat ≤ k.toNat * a.toNat :=
+      Nat.mul_le_mul_right _ (by rw [hx]; exact Nat.le_mul_of_pos_left _ mp)
+    omega
+  apply BitVec.eq_of_toNat_eq
+  rw [toNat_div, toNat_div, toNat_mul (by omega), toNat_mul (by rw [dx]; exact fit'), dx, dy, hx, hy,
+    Nat.mul_assoc, Nat.mul_div_mul_left _ _ mp]
+
+theorem propOdd_mul : Statements.propOdd_mul := by
+  intro k l a m h
+  unfold mul at *
+  constructor
+  · intro e; rw [e, BitVec.mul_comm l a, BitVec.mul_assoc, h]; exact BitVec.mul_one _
+  · intro e; rw [← e, BitVec.mul_comm k m, ← BitVec.mul_assoc, h]; exact (BitVec.one_mul _).symm
+theorem odd_mul : Statements.odd_mul := by
+  intro k l a m h
+  apply bool_congr; simp only [beq_iff_eq]; exact propOdd_mul k l a m h
+
+theorem knownMask_zero : Statements.knownMask_zero := by
+  intro k a n ha h
+  have f := fill ha
+  generalize shr (clz n) _ = r at *
+  unfold Ones and at *
+  rw [← f, BitVec.and_comm a r, ← BitVec.and_assoc, h]; exact BitVec.zero_and
+theorem knownMask_keep : Statements.knownMask_keep := by
+  intro k a n ha h
+  have f := fill ha
+  generalize shr (clz n) _ = r at *
+  unfold Ones and not at *
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have x := bits f i; have y := bits h i
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, hi,
+    show BitVec.getLsbD (0 : Word) i = false from BitVec.getLsbD_zero] at *
+  grind
+
+theorem knownCompare_above : Statements.knownCompare_above :=
+  fun _ _ _ ha h => lt_eq_zero (Nat.not_lt.2 (Nat.le_trans ha h))
+theorem knownCompare_below : Statements.knownCompare_below := by
+  intro a k n ha h
+  have : a < k := Nat.lt_of_le_of_lt ha h
+  rw [lt, BitVec.ult_iff_lt.2 this]; rfl
+
+theorem mul_div_cancel {a b m n : Word} (ha : High a m) (hb : High b n)
+    (h : m ≤ div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 n))
+    (z : 0 ≠ b) : div (mul a b) b = a := by
+  have u : n.toNat ≤ (umax 1 n).toNat := by unfold umax; split <;> bv_omega
+  have f := fits_max_div h
+  have p := Nat.mul_le_mul (Nat.le_trans (BitVec.le_def.1 hb) u) (BitVec.le_def.1 ha)
+  apply BitVec.eq_of_toNat_eq
+  rw [toNat_div, toNat_mul (by rw [Nat.mul_comm]; omega), Nat.mul_div_cancel _ (pos_of_ne_zero (Ne.symm z))]
+
+theorem guard_true {a b m n : Word} (ha : High a m) (hb : High b n)
+    (h : m ≤ div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 n)) :
+    0 = b ∨ div (mul a b) b = a :=
+  (Decidable.em (0 = b)).imp id (mul_div_cancel ha hb h)
+
+theorem check_iff {a b m n : Word} (ha : High a m) (hb : High b n)
+    (h : m ≤ div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (umax 1 n)) :
+    div (mul a b) b = a ↔ ¬ 0 = b ∨ 0 = a := by
+  by_cases z : 0 = b
+  · subst z; rw [show div (mul a 0) 0 = 0 from if_pos rfl]; simp
+  · exact iff_of_true (mul_div_cancel ha hb h z) (.inl z)
+
+theorem knownMul_guard1 : Statements.knownMul_guard1 := by
+  intro a b m n ha hb h; exact iff_true_intro ((guard_true ha hb h).symm.imp (fun x => x.symm) id)
+theorem knownMul_guardSwap1 : Statements.knownMul_guardSwap1 := by
+  intro b a m n ha hb h; exact iff_true_intro ((guard_true ha hb h).imp id (fun x => x.symm))
+theorem knownMul_check1 : Statements.knownMul_check1 := by
+  intro a b m n ha hb h; exact eq_comm.trans (check_iff ha hb h)
+theorem knownMul_guard2 : Statements.knownMul_guard2 := by
+  intro a b m n ha hb h; rw [mul_comm b a]; exact iff_true_intro ((guard_true ha hb h).symm.imp (fun x => x.symm) id)
+theorem knownMul_guardSwap2 : Statements.knownMul_guardSwap2 := by
+  intro b a m n ha hb h; rw [mul_comm b a]; exact iff_true_intro ((guard_true ha hb h).imp id (fun x => x.symm))
+theorem knownMul_check2 : Statements.knownMul_check2 := by
+  intro a b m n ha hb h; rw [mul_comm b a]; exact eq_comm.trans (check_iff ha hb h)
+theorem knownMul_guard3 : Statements.knownMul_guard3 := by
+  intro a b m n ha hb h; exact iff_true_intro ((guard_true ha hb h).symm.imp (fun x => x) id)
+theorem knownMul_guardSwap3 : Statements.knownMul_guardSwap3 := by
+  intro b a m n ha hb h; exact iff_true_intro ((guard_true ha hb h).imp id (fun x => x))
+theorem knownMul_check3 : Statements.knownMul_check3 := by
+  intro a b m n ha hb h; exact check_iff ha hb h
+theorem knownMul_guard4 : Statements.knownMul_guard4 := by
+  intro b a m n ha hb h; rw [mul_comm b a]; exact iff_true_intro ((guard_true ha hb h).symm.imp (fun x => x) id)
+theorem knownMul_guardSwap4 : Statements.knownMul_guardSwap4 := by
+  intro b a m n ha hb h; rw [mul_comm b a]; exact iff_true_intro ((guard_true ha hb h).imp id (fun x => x))
+theorem knownMul_check4 : Statements.knownMul_check4 := by
+  intro b a m n ha hb h; rw [mul_comm b a]; exact check_iff ha hb h
+
 end Hevm.Rules
