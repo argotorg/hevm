@@ -23,6 +23,7 @@ extra-source-files:
   bench/contracts/*.sol
   test/scripts/convert_trace_to_json.sh
   lean/Hevm/AbstractLemmas/*.lean
+  lean/Hevm/Rules/*.lean
 extra-doc-files:
   CHANGELOG.md
 
@@ -130,6 +131,8 @@ library
     EVM.Op,
     EVM.Precompiled,
     EVM.RLP,
+    EVM.Rules,
+    EVM.Rules.TH,
     EVM.Solidity,
     EVM.Stepper,
     EVM.Tracing,

@@ -1,5 +1,6 @@
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE StaticPointers #-}
+{-# LANGUAGE TemplateHaskell #-}
 
 {-|
    Helper functions for working with Expr instances.
@@ -189,6 +190,8 @@ import Data.Containers.ListUtils (nubOrd)
 
 import EVM.HashCons qualified as HC
 import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
+import EVM.Rules (iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules)
+import EVM.Rules.TH (compileTable)
 import EVM.Traversals
 import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import Data.Functor.Identity (Identity(..))
@@ -1626,6 +1629,17 @@ accessedLogicalStores window props = concatMap (foldPropOnce accessed []) props
       SStore k _ _ -> fst <$> maybe [] pure (inferLogicalStore limits k)
       _ -> []
 
+-- | The rules of the tables in "EVM.Rules", which are proven in Lean
+rewriteIsZero, rewriteITE, rewriteEqLit, rewriteEq, rewriteOverflow, rewriteLtSelf, rewriteCompare
+  :: Expr EWord -> Maybe (Expr EWord)
+rewriteIsZero = $(compileTable iszeroRules)
+rewriteITE = $(compileTable iteRules)
+rewriteEqLit = $(compileTable eqLitRules)
+rewriteEq = $(compileTable eqRules)
+rewriteOverflow = $(compileTable overflowRules)
+rewriteLtSelf = $(compileTable ltSelfRules)
+rewriteCompare = $(compileTable compareRules)
+
 -- | Simple recursive match based AST simplification
 -- Note: may not terminate!
 simplify :: Expr a -> Expr a
@@ -1730,32 +1744,11 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
 
     -- IsZero
     go (IsZero (Keccak _)) = Lit 0
-    go (IsZero (IsZero (IsZero a))) = iszero a
-    go (IsZero (IsZero (LT x y))) = lt x y
-    go (IsZero (IsZero (Eq x y))) = eq x y
-    go (IsZero (IsZero a)) = lt (Lit 0) a
-    go (IsZero (Xor x y)) = eq x y
-    go (IsZero (Sub a b)) = eq a b
-    go (IsZero (Or a b)) = EVM.Expr.and (iszero a) (iszero b)
-    go (IsZero (Add (Lit c) x)) = eq (Lit (0 - c)) x
-    go (IsZero (Not x)) = eq (Lit maxLit) x
-    go (IsZero (Mul (Lit k) x)) | odd k = iszero x
+    go o@(IsZero {}) | Just r <- rewriteIsZero o = r
     go (IsZero a) = iszero a
 
     -- ITE (if-then-else) simplification for path merging
-    go (ITE (Lit 0) _ f) = f
-    go (ITE (Lit _) t _) = t
-    go (ITE _ t f) | t == f = t
-    go (ITE (IsZero c) t f) = ITE c f t
-    go (ITE c (Lit 0) (Lit 1)) = iszero c
-    go (ITE c (Lit 1) (Lit 0)) = iszero (iszero c)
-    go (ITE c (ITE c' a _) d) | c == c' = ITE c a d -- nested same condition in then
-    go (ITE c a (ITE c' _ d)) | c == c' = ITE c a d -- nested same condition in else
-    -- the condition is nonzero in the then branch and zero in the else branch,
-    -- as in the short-circuit of Solidity's && and ||
-    go (ITE c (IsZero c') f) | c == c' = ITE c (Lit 0) f
-    go (ITE c t (IsZero c')) | c == c' = ITE c t (Lit 1)
-    go (ITE c t c') | c == c' = ITE c t (Lit 0)
+    go o@(ITE {}) | Just r <- rewriteITE o = r
     -- the else branch is where c is 0, e.g. ITE y (x * y) 0 is x * y
     go (ITE c t f@(Lit _)) | simplify (zeroing c t) == f = t
 
@@ -1763,27 +1756,9 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     -- a literal with a bit the other side can not have
     go (Eq (Lit c) b)
       | c .&. complement (possibleOnes b) /= 0 = Lit 0
-    -- cancel injective operations
-    go (Eq (Lit c) (Add (Lit d) x)) = eq (Lit (c - d)) x
-    go (Eq (Lit c) (Sub (Lit d) x)) = eq (Lit (d - c)) x
-    go (Eq (Lit c) (Xor (Lit d) x)) = eq (Lit (Data.Bits.xor c d)) x
-    go (Eq (Lit c) (Not x)) = eq (Lit (complement c)) x
+    go o@(Eq {}) | Just r <- rewriteEqLit o = r
     go (Eq (Lit c) (Mul (Lit k) x)) | odd k = eq (Lit (c * oddInverse k)) x
-    go (Eq (Add (Lit c) x) (Add (Lit d) y)) = eq (add (Lit (c - d)) x) y
-    go (Eq (Not a) (Not b)) = eq a b
-    go (Eq a (Add b c))
-      | a == b = iszero c
-      | a == c = iszero b
-    go (Eq a (Sub b c)) | a == b = iszero c
-    go (Eq (Lit a) (Lit b))
-      | a == b = Lit 1
-      | otherwise = Lit 0
-    go (Eq (Lit 0) (Sub a b)) = eq a b
-    go (Eq (Lit 0) (Xor a b)) = eq a b
-    go (Eq (Add a b) c)
-      | a == c = iszero b
-      | b == c = iszero a
-    go (Eq (Sub a b) c) | a == c = iszero b
+    go o@(Eq {}) | Just r <- rewriteEq o = r
 
     go (Eq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax = Lit 0
     go (Eq (Keccak a) (Keccak b)) | keccakInputsDiffer a b = Lit 0
@@ -1817,34 +1792,22 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
       | possibleOnes b <= c = Lit 0
       | lowerBound b > c = Lit 1
 
-    -- overflow checks: x + c and x - c wrap exactly past these bounds
-    go (EVM.Types.LT a (Add (Lit c) b)) | a == b, c /= 0 = lt a (Lit (0 - c))
-    go (EVM.Types.LT (Add (Lit c) a) b) | a == b, c /= 0 = lt (Lit (maxLit - c)) a
-    go (EVM.Types.LT a (Sub b (Lit c))) | a == b, c /= 0 = lt a (Lit c)
-    go (EVM.Types.LT (Sub a (Lit c)) b) | a == b, c /= 0 = iszero (lt a (Lit c))
-    -- rounding down to a multiple never goes above: x - x % c <= x (x % 0 is 0). Solidity's uintN
-    -- version masks both sides: x = t & m, and (t - x % c) & m = x - x % c for m = 2^n - 1
-    go (EVM.Types.LT a (Sub b (Mod a' _))) | a == b, a == a' = Lit 0
+    go o@(LT {}) | Just r <- rewriteOverflow o = r
+    -- Solidity's uintN version of rounding down masks both sides: x = t & m, and
+    -- (t - x % c) & m = x - x % c for m = 2^n - 1
     go (EVM.Types.LT a@(And (Lit m) t) (And (Lit m') (Sub t' (Mod a' _))))
       | m == m', m .&. (m + 1) == 0, a == a', t == t' || a == t' = Lit 0
-    go (EVM.Types.LT a b) | a == b = Lit 0
-    go (SLT a b) | a == b = Lit 0
+    go o@(LT {}) | Just r <- rewriteLtSelf o = r
+    go o@(SLT {}) | Just r <- rewriteLtSelf o = r
+    go o@(GT {}) | Just r <- rewriteLtSelf o = r
+    go o@(GEq {}) | Just r <- rewriteLtSelf o = r
+    go o@(LEq {}) | Just r <- rewriteLtSelf o = r
+    go o@(SGT {}) | Just r <- rewriteLtSelf o = r
 
-    -- normalize all comparisons in terms of (S)LT
-    go (EVM.Types.GT a b) = lt b a
-    go (EVM.Types.GEq a b) = iszero (lt a b)
-    go (EVM.Types.LEq a b) = iszero (lt b a)
-    go (SGT a b) = slt b a
-
-    -- LT
-    go (EVM.Types.LT _ (Lit 0)) = Lit 0
-    go (EVM.Types.LT (Lit a) _) | a == maxLit = Lit 0
-    go (EVM.Types.LT a (Lit 1)) = iszero a
+    go o@(LT {}) | Just r <- rewriteCompare o = r
     go (EVM.Types.LT a b) = lt a b
 
-    -- SLT
-    go (SLT _ (Lit a)) | a == minLitSigned = Lit 0
-    go (SLT (Lit a) _) | a == maxLitSigned = Lit 0
+    go o@(SLT {}) | Just r <- rewriteCompare o = r
     go (SLT a b) = slt a b
 
     -- Read a field from a packed word.

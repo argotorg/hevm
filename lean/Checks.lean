@@ -5,6 +5,9 @@ import Hevm
 /-- info: 'Hevm.AbstractLemmas.all_proven' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Hevm.AbstractLemmas.all_proven
 
+/-- info: 'Hevm.Rules.all_proven' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Hevm.Rules.all_proven
+
 namespace Hevm
 theorem spec_agrees : True := by
   have := @spec_add

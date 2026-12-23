@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Added
 - The abstract arithmetic lemmas given to the solver are proven sound in Lean, in
   `lean/`. The statements are generated from the lemma definitions hevm uses.
+- 53 simplifier rules on `ITE`, `IsZero`, `Eq` and comparisons are proven the same
+  way. They are now tables in `EVM.Rules`.
 - The invariant driver exposes all counterexamples already found in the first
   failing state through `CheckResult.counterexamples`.
 - `hevm test` supports same-frame `vm.expectRevert` with Foundry's

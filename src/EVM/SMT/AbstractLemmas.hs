@@ -17,8 +17,6 @@ module EVM.SMT.AbstractLemmas
   ( Family(..)
   , Schema(..)
   , Clause(..)
-  , Rel(..)
-  , RelOp(..)
   , schema
   , LemmaInst(..)
   , collectLemmas
@@ -34,6 +32,7 @@ import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text.Lazy.Builder (Builder)
 
+import EVM.Rules (Rel(..), RelOp(..), (.*), (./), (.%), (.+), (.-), (.<=), (.<), (.=), (.!=))
 import EVM.SMT.AbstractBase
 import EVM.SMT.SMTLIB (sp, wordAsBV)
 import EVM.SMT.Types (SMTEntry(..))
@@ -87,28 +86,6 @@ data Clause = Clause
   , premises    :: [Rel]
   , conclusions :: [Rel]
   }
-
-data Rel = Rel RelOp (Expr EWord) (Expr EWord)
-
-data RelOp = Le | Lt | Eq | Ne
-
--- tighter than (<>) and (:), so that premises need no parentheses
-infixl 9 .*, ./, .%
-infixl 8 .+, .-
-infix 7 .<=, .<, .=, .!=
-
-(.*), (./), (.%), (.+), (.-) :: Expr EWord -> Expr EWord -> Expr EWord
-(.*) = T.Mul
-(./) = T.Div
-(.%) = T.Mod
-(.+) = T.Add
-(.-) = T.Sub
-
-(.<=), (.<), (.=), (.!=) :: Expr EWord -> Expr EWord -> Rel
-(.<=) = Rel Le
-(.<) = Rel Lt
-(.=) = Rel Eq
-(.!=) = Rel Ne
 
 maxWord :: Expr EWord
 maxWord = Lit maxBound
@@ -416,14 +393,14 @@ emitClause fam env clause
     rel (op, a, b) = "(" <> relSMT op `sp` termSMT a `sp` termSMT b <> ")"
 
     known (op, Known a, Known b) = Just (holds op a b)
-    known (Eq, a, b) | sameTerm (termExpr a) (termExpr b) = Just True
+    known (Eql, a, b) | sameTerm (termExpr a) (termExpr b) = Just True
     known (Le, a, b) | termExpr a == termExpr b = Just True
     known _ = Nothing
 
     holds :: RelOp -> W256 -> W256 -> Bool
-    holds = \case Le -> (<=); Lt -> (<); Eq -> (==); Ne -> (/=)
-    relSMT = \case Le -> "bvule"; Lt -> "bvult"; Eq -> "="; Ne -> "distinct"
-    relProp = \case Le -> PLEq; Lt -> PLT; Eq -> PEq; Ne -> \a b -> PNeg (PEq a b)
+    holds = \case Le -> (<=); Lt -> (<); Eql -> (==); Ne -> (/=)
+    relSMT = \case Le -> "bvule"; Lt -> "bvult"; Eql -> "="; Ne -> "distinct"
+    relProp = \case Le -> PLEq; Lt -> PLT; Eql -> PEq; Ne -> \a b -> PNeg (PEq a b)
 
 -- | An instantiated schema term: a value computed from the schema's literals,
 -- or an expression with its encoding.
