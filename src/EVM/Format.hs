@@ -392,7 +392,7 @@ showTraceDoc trace =
       <> "::"
       <> case findSrcFromAddr target of
         Nothing ->
-          case Map.lookup (unsafeInto (fromMaybe 0x00 abi)) dapp.abiMap of
+          case abi >>= (\selector -> Map.lookup (unsafeInto selector) dapp.abiMap) of
             Just m  ->
               annotate TraceEmph (pretty m.name)
               <> showCallDoc (catMaybes (getAbiTypes m.methodSignature)) calldata
