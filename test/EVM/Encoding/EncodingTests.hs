@@ -7,9 +7,11 @@ import Data.ByteString.Lazy qualified as BSLazy
 import Data.Binary.Put (runPut)
 import Data.Binary.Get (runGetOrFail)
 import Data.Vector qualified as V
+import Data.Word (Word64)
 import Test.Tasty
 import Test.Tasty.QuickCheck hiding (Failure, Success)
 import Text.ParserCombinators.ReadP (readP_to_S)
+import Witch (into, tryFrom, unsafeInto)
 
 import EVM.ABI
 import EVM.RLP
@@ -108,7 +110,21 @@ tests =
         assertEqualM "address" (Just AbiAddressType) (parseTypeName mempty "address")
     ]
   , testGroup "Byte/word encoding"
-    [ testProperty "padLeft-length" $ \n (Bytes bs) ->
+    [ test "addresses keep the low 160 bits of a word" $ do
+        let input = 0xabcdef0123456789abcdef01fedcba98765432100123456789abcdeffedcba98 :: W256
+            expected = 0xfedcba98765432100123456789abcdeffedcba98 :: Addr
+        assertEqualM "truncate word" expected (truncateToAddr input)
+        assertEqualM "convert word to address" expected (unsafeInto input)
+        assertEqualM "zero-extend address"
+          (0xfedcba98765432100123456789abcdeffedcba98 :: W256) (into expected)
+    , test "machine integers widen without sign extension" $ do
+        let widen :: Int -> Maybe W256
+            widen n = either (const Nothing) Just (tryFrom n)
+        assertEqualM "negative" Nothing (widen (-1))
+        assertEqualM "zero" (Just 0) (widen 0)
+        assertEqualM "largest Int" (Just (into @Integer (maxBound :: Int))) (into @Integer <$> widen maxBound)
+        assertEqualM "all low bits" (0xffffffffffffffff :: W256) (into (maxBound :: Word64))
+    , testProperty "padLeft-length" $ \n (Bytes bs) ->
         BS.length (padLeft n bs) == max n (BS.length bs)
     , testProperty "padLeft-identity" $ \(Bytes bs) ->
         padLeft (BS.length bs) bs == bs

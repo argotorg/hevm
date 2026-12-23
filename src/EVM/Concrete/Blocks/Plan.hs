@@ -4,17 +4,19 @@
 -- The input stack stays persistent across hevm frames. Only the slots that a
 -- block reads and its arithmetic intermediates need indexed scratch storage.
 module EVM.Concrete.Blocks.Plan
-  ( Entry(..), StackBlock(..), Program(..), ProgramCache, newProgramCache, prepareProgram
+  ( Entry(..), StackBlock(..), Program(..), entryAt, ProgramCache, newProgramCache, prepareProgram
   , FrameField(..), Source(..), Action(..), scratchInputs, maxBlockLength
   ) where
 
+import Control.Monad.ST (runST)
 import Data.ByteString qualified as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Data.List as List
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
-import Data.Word (Word64)
+import Data.Vector.Unboxed.Mutable qualified as UM
+import Data.Word (Word8, Word64)
 import Witch (into)
 
 import EVM.Expr qualified as Expr
@@ -28,7 +30,7 @@ data Action
   = ApplyOne (W256 -> W256) !Source
   | ApplyTwo (W256 -> W256 -> W256) !Source !Source
 
-data Fee = Base | VeryLow | Destination deriving Eq
+data Fee = Base | VeryLow | Low | Destination deriving Eq
 data Instruction
   = Push !W256 | Duplicate !Int | Exchange !Int | Pop | DestinationMarker
   | Unary (W256 -> W256) | Binary (W256 -> W256 -> W256)
@@ -36,20 +38,45 @@ data Instruction
 data StackBlock = StackBlock
   { endPC        :: !Int
   , required     :: !Int
+  , tailDrop     :: !Int -- entry cells preceding the shared output tail
   , peakGrowth   :: !Int
   , heightChange :: !Int
   , pcs          :: !(U.Vector Int)
   , baseCount    :: !Word64
   , veryLowCount :: !Word64
+  , lowCount     :: !Word64
   , destCount    :: !Word64
   , actions      :: ![Action]
   , outputs      :: ![Source] -- deepest first, for rebuilding a shared list tail
   }
 
 data FrameField = Caller | CallValue | CallDataSize | ReturnDataSize | RemainingGas
-data Entry = Standard | StackRun !StackBlock | Jump | JumpIf | LoadWord | StoreWord
+data Entry = Standard | StackRun !StackBlock | Jump | JumpIf | HashMemory | LoadWord | StoreWord | LoadStorage
            | LoadCallData | ReadField !FrameField
-data Program = Program !BS.ByteString !(V.Vector Entry)
+data Program = Program !BS.ByteString !(V.Vector Entry) !(U.Vector Word8)
+
+-- Only stack blocks need a boxed descriptor. Their tag is ADD (0x01),
+-- which the planner always collects. Other instruction starts retain their
+-- opcode. Interior bytes have the default tag, STOP (0x00).
+-- The caller bounds-checks the PC before indexing either vector.
+entryAt :: Program -> Int -> Entry
+entryAt (Program _ descriptors tags) pc = case U.unsafeIndex tags pc of
+  1 -> V.unsafeIndex descriptors pc
+  0x20 -> HashMemory
+  0x33 -> ReadField Caller
+  0x34 -> ReadField CallValue
+  0x35 -> LoadCallData
+  0x36 -> ReadField CallDataSize
+  0x3d -> ReadField ReturnDataSize
+  0x51 -> LoadWord
+  0x52 -> StoreWord
+  0x54 -> LoadStorage
+  0x56 -> Jump
+  0x57 -> JumpIf
+  0x5a -> ReadField RemainingGas
+  _ -> Standard
+{-# INLINE entryAt #-}
+
 -- | A bounded, shareable cache of analysed runtime bytecode.
 newtype ProgramCache = ProgramCache (IORef [(BS.ByteString, Program)])
 
@@ -93,6 +120,7 @@ decode bytes pc = case getOp (BS.index bytes pc) of
   OpJumpdest -> Just (Destination, DestinationMarker, pc + 1)
   OpAdd -> binary Expr.add
   OpSub -> binary Expr.sub
+  OpDiv -> Just (Low, Binary Expr.div, pc + 1)
   OpLt -> binary Expr.lt
   OpGt -> binary Expr.gt
   OpSlt -> binary Expr.slt
@@ -120,13 +148,14 @@ data Analysis = Analysis
   , peak        :: !Int
   , baseFees    :: !Word64
   , veryLowFees :: !Word64
+  , lowFees     :: !Word64
   , destFees    :: !Word64
   }
 
 -- Start with symbolic slot numbers. Taking a prefix at the end reveals just
 -- the outputs that differ from the untouched tail of the entry stack.
 initial :: Analysis
-initial = Analysis (map Input [0..]) [] 0 0 0 0 0 0 0
+initial = Analysis (map Input [0..]) [] 0 0 0 0 0 0 0 0
 
 apply :: Analysis -> (Fee, Instruction) -> Analysis
 apply state (fee, ins) =
@@ -137,6 +166,7 @@ apply state (fee, ins) =
         , peak = max state.peak change
         , baseFees = if fee == Base then state.baseFees + 1 else state.baseFees
         , veryLowFees = if fee == VeryLow then state.veryLowFees + 1 else state.veryLowFees
+        , lowFees = if fee == Low then state.lowFees + 1 else state.lowFees
         , destFees = if fee == Destination then state.destFees + 1 else state.destFees
         }
   in case op of
@@ -158,33 +188,28 @@ apply state (fee, ins) =
     transform _ _ = internalError "finite stack during bytecode analysis"
 
 analyse :: BS.ByteString -> Program
-analyse bytes = Program bytes $ V.create $ do
+analyse bytes = runST $ do
   table <- MV.replicate (BS.length bytes) Standard
+  tags <- UM.replicate (BS.length bytes) 0
   let scan !pc
         | pc >= BS.length bytes = pure ()
         | otherwise = case collect pc 0 [] [] of
             (end, [], _) -> do
-              let entry = case getOp (BS.index bytes pc) of
-                    OpJump -> Jump
-                    OpJumpi -> JumpIf
-                    OpCalldataload -> LoadCallData
-                    OpCaller -> ReadField Caller
-                    OpCallvalue -> ReadField CallValue
-                    OpCalldatasize -> ReadField CallDataSize
-                    OpReturndatasize -> ReadField ReturnDataSize
-                    OpGas -> ReadField RemainingGas
-                    OpMload -> LoadWord
-                    OpMstore -> StoreWord
-                    _ -> Standard
-              MV.write table pc entry
+              UM.write tags pc (BS.index bytes pc)
               scan end
             (end, operations, positions) -> do
               let a = List.foldl' apply initial (reverse operations)
                   exposed = a.need + a.change
-                  block = StackBlock end a.need a.peak a.change (U.fromList (reverse positions))
-                            a.baseFees a.veryLowFees a.destFees (reverse a.reverseOps)
-                            (reverse (take exposed a.stack))
+                  -- Outputs are deepest first. The original list already holds
+                  -- the deepest unchanged input cells in the required order.
+                  share cut (Input i:rest) | i == cut - 1 = share (cut - 1) rest
+                  share cut rest = (cut, rest)
+                  (tailDrop, outputs) = share a.need (reverse (take exposed a.stack))
+                  block = StackBlock end a.need tailDrop a.peak a.change (U.fromList (reverse positions))
+                            a.baseFees a.veryLowFees a.lowFees a.destFees (reverse a.reverseOps)
+                            outputs
               MV.write table pc (StackRun block)
+              UM.write tags pc 1
               scan end
       collect pc count ops positions
         | pc >= BS.length bytes || count == maxBlockLength = (pc, ops, positions)
@@ -194,4 +219,4 @@ analyse bytes = Program bytes $ V.create $ do
             Just (fee,op,next) -> collect next (count+1) ((fee,op):ops) (pc:positions)
             Nothing -> (if count == 0 then pc+1 else pc, ops, positions)
   scan 0
-  pure table
+  Program bytes <$> V.unsafeFreeze table <*> U.unsafeFreeze tags
