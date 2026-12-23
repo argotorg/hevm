@@ -260,6 +260,15 @@ tests = testGroup "Foundry tests"
     , test "Array-Mapping-Same-Slot-Fail" $ do
         let testFile = "test/contracts/fail/arrayMappingSameSlot.sol"
         executeSingleMethod testFile "prove_array_write_read" >>= assertRun "unwritten mapping read must falsify" (False, True)
+    , test "Array-Bounded-Index" $ do
+        let testFile = "test/contracts/pass/arrayBoundedIndex.sol"
+        executeSingleMethod testFile "prove_owner_unchanged" >>= assertRun "an in-bounds array write cannot reach slot 0" (True, True)
+    , test "Array-Unbounded-Index-Fail" $ do
+        -- #1300
+        let testFile = "test/contracts/fail/arrayUnboundedIndex.sol"
+        run@(_, output) <- executeSingleMethod testFile "prove_owner_unchanged"
+        assertRun "an unbounded array write can reach slot 0" (False, True) run
+        liftIO $ assertEqual (unpack output) 1 (count "[validated]" output)
     , test "Keccak-Literal-Slot" $ do
         let testFile = "test/contracts/pass/keccakLiteralSlot.sol"
         executeSingleMethod testFile "prove_other_mapping" >>= assertRun "folded slot literal must not alias another mapping" (True, True)
