@@ -1,0 +1,15 @@
+name = "hevm_proofs"
+version = "0.1.0"
+defaultTargets = ["Hevm", "Checks"]
+leanOptions = { autoImplicit = false, relaxedAutoImplicit = false }
+
+[[require]]
+name = "evm_semantics"
+git = "https://github.com/powdr-labs/evm-semantics"
+rev = "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
+
+[[lean_lib]]
+name = "Hevm"
+
+[[lean_lib]]
+name = "Checks"

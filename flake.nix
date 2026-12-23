@@ -245,6 +245,9 @@
             export DYLD_LIBRARY_PATH="${libraryPath}";
           '';
         };
+
+        # for the proofs in lean/, elan fetches the version in lean/lean-toolchain
+        devShells.lean = pkgs.mkShellNoCC { packages = [ pkgs.elan pkgs.git ]; };
       }
     );
 }
