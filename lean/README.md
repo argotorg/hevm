@@ -7,7 +7,8 @@ Proofs that the facts hevm relies on hold for all 256-bit words.
 | `Hevm/Word.lean` | EVM word operations over `BitVec 256` |
 | `Hevm/Spec.lean` | they agree with [evm-semantics](https://github.com/powdr-labs/evm-semantics) |
 | `Hevm/AbstractLemmas/` | the solver lemmas, from `schema` in `src/EVM/SMT/AbstractLemmas.hs` |
-| `Hevm/Rules/` | simplifier rules, from `tables` in `src/EVM/Rules.hs` |
+| `Hevm/Rules/` | simplifier rules, from `tables` and `propTables` in `src/EVM/Rules.hs` |
+| `unproven.txt` | generated, the simplifier clauses without a proof |
 | `Checks.lean` | the axioms the proofs use |
 
 In both folders, `Statements.lean` and `Proven.lean` are generated, and `Proofs.lean` has one theorem per
@@ -21,10 +22,13 @@ nix develop .#lean -c sh -c "cd lean && lake build"
 
 ## Adding or changing a lemma or rule
 
-1. Edit `tables`; or `schema`, and `collectLemmas` for when a lemma fires.
+1. Edit `tables` or `propTables`; or `schema`, and `collectLemmas` for when a lemma fires.
 2. Run `nix develop -c -- test/scripts/lean-export.sh`. The test `lean-statements-current` fails until you do.
 3. Prove the new statement in `Proofs.lean`.
 
-What the proofs do not cover: rules in `src/EVM/Expr.hs` that are not in a table, the Template Haskell that
+A new simplifier clause outside the tables has to be added to `unproven.txt`, by the same script. Prefer a
+table rule: the list should only get shorter.
+
+What the proofs do not cover: the clauses in `unproven.txt`, the Template Haskell that
 compiles the tables, the smart constructors it calls, rendering a schema to SMT-LIB, the few premises
 `emitClause` drops as trivially true, and the solvers.

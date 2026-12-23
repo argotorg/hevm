@@ -7,7 +7,7 @@
    The generated code refers to the smart constructors of "EVM.Expr", so it can
    only be spliced there.
 -}
-module EVM.Rules.TH (compileTable, operator) where
+module EVM.Rules.TH (compileTable, compilePropTable, operator, connective, Term(..), termVars) where
 
 import Prelude hiding (LT, GT)
 
@@ -16,29 +16,38 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Typeable (gcast)
 import Language.Haskell.TH
 
 import EVM.Rules
 import EVM.Types
 
 -- | @\\case lhs | side -> Just rhs; ...; _ -> Nothing@
-compileTable :: Table -> Q Exp
-compileTable t = lamCaseE (fmap rule t.rules <> [match wildP (normalB [| Nothing |]) []])
+compileTable :: Table (Expr EWord) -> Q Exp
+compileTable = compile W
+
+compilePropTable :: Table Prop -> Q Exp
+compilePropTable = compile P
+
+data Term = W (Expr EWord) | P Prop
+
+compile :: (t -> Term) -> Table t -> Q Exp
+compile toTerm t = lamCaseE (fmap (rule toTerm) t.rules <> [match wildP (normalB [| Nothing |]) []])
 
 data Vars = Vars
   { bound  :: Map Text Name
   , equal  :: [(Name, Name)]   -- ^ occurrences of one variable
   }
 
-rule :: Rule -> Q Match
-rule r = do
-  (p, vars) <- runStateT (pat r.lhs) (Vars mempty [])
+rule :: (t -> Term) -> Rule t -> Q Match
+rule toTerm r = do
+  (p, vars) <- runStateT (patOf (toTerm r.lhs)) (Vars mempty [])
   let same = [ [| $(varE x) == $(varE y) |] | (x, y) <- reverse vars.equal ]
       guards = same <> fmap (sideCond vars.bound) r.side
-      result = [| Just $(build vars.bound r.rhs) |]
+      result = [| Just $(buildOf vars.bound (toTerm r.rhs)) |]
       body = if null guards then normalB result
              else guardedB [normalGE (foldr1 (\x y -> [| $x && $y |]) guards) result]
-      used = varsOf r.rhs <> concat [ varsOf x <> varsOf y | Rel _ x y <- r.side ]
+      used = termVars (toTerm r.rhs) <> concat [ varsOf x <> varsOf y | Rel _ x y <- r.side ]
       unused = [ n | (v, n) <- Map.toList vars.bound, v `notElem` used, n `notElem` concat [[x, y] | (x, y) <- vars.equal] ]
   match (pure (blank unused p)) body []
 
@@ -51,17 +60,39 @@ blank unused = go
       ConP n ts ps -> ConP n ts (go <$> ps)
       p -> p
 
+patOf :: Term -> StateT Vars Q Pat
+patOf = \case
+  W e -> pat e
+  P e | Just v <- propVarName e -> VarP <$> occurrence v
+  P (PBool b) -> pure $ ConP 'PBool [] [ConP (if b then 'True else 'False) [] []]
+  P e | Just (con, _, args) <- connective e -> ConP con [] <$> mapM patOf args
+      | otherwise -> fail $ "no pattern for " <> show e
+
+occurrence :: Text -> StateT Vars Q Name
+occurrence v = do
+  n <- lift (newName (T.unpack v))
+  gets (Map.lookup v . (.bound)) >>= \case
+    Nothing -> modify' (\s -> s { bound = Map.insert v n s.bound })
+    Just first -> modify' (\s -> s { equal = (first, n) : s.equal })
+  pure n
+
 pat :: Expr EWord -> StateT Vars Q Pat
 pat = \case
   Var v -> do
-    n <- lift (newName (T.unpack v))
-    gets (Map.lookup v . (.bound)) >>= \case
-      Nothing -> modify' (\s -> s { bound = Map.insert v n s.bound })
-      Just first -> modify' (\s -> s { equal = (first, n) : s.equal })
+    n <- occurrence v
     pure $ if isLitVar v then ConP 'Lit [] [VarP n] else VarP n
   Lit w -> pure $ ConP 'Lit [] [LitP (IntegerL (toInteger w))]
   e | Just (con, _, args) <- operator e -> ConP con [] <$> mapM pat args
     | otherwise -> fail $ "no pattern for " <> show e
+
+buildOf :: Map Text Name -> Term -> Q Exp
+buildOf vars = \case
+  W e -> build vars e
+  P e | Just v <- propVarName e -> varE (vars Map.! v)
+  P (PBool b) -> [| PBool b |]
+  P e | Just (con, _, args) <- connective e ->
+          foldl appE (if con == 'PEq then varE (mkName "EVM.Expr.peq") else conE con) (buildOf vars <$> args)
+      | otherwise -> fail $ "cannot build " <> show e
 
 -- | A term built with the smart constructors, or a literal if it only has literals
 build :: Map Text Name -> Expr EWord -> Q Exp
@@ -92,6 +123,26 @@ varsOf = \case
   Var v -> [v]
   e -> maybe [] (\(_, _, args) -> concatMap varsOf args) (operator e)
 
+termVars :: Term -> [Text]
+termVars = \case
+  W e -> varsOf e
+  P e | Just v <- propVarName e -> [v]
+      | otherwise -> maybe [] (\(_, _, args) -> concatMap termVars args) (connective e)
+
+-- | A proposition's constructor, its Lean symbol, and its operands
+connective :: Prop -> Maybe (Name, String, [Term])
+connective = \case
+  PEq x y | Just x' <- gcast x, Just y' <- gcast y -> Just ('PEq, "=", [W x', W y'])
+  PLT x y -> Just ('PLT, "<", [W x, W y])
+  PGT x y -> Just ('PGT, ">", [W x, W y])
+  PLEq x y -> Just ('PLEq, "≤", [W x, W y])
+  PGEq x y -> Just ('PGEq, "≥", [W x, W y])
+  PNeg x -> Just ('PNeg, "¬", [P x])
+  PAnd x y -> Just ('PAnd, "∧", [P x, P y])
+  POr x y -> Just ('POr, "∨", [P x, P y])
+  PImpl x y -> Just ('PImpl, "→", [P x, P y])
+  _ -> Nothing
+
 -- | An operation's constructor, its function in "EVM.Expr", and its operands
 operator :: Expr EWord -> Maybe (Name, String, [Expr EWord])
 operator = \case
@@ -115,6 +166,7 @@ operator = \case
   SEx a b -> Just ('SEx, "sex", [a, b])
   SDiv a b -> Just ('SDiv, "sdiv", [a, b])
   SMod a b -> Just ('SMod, "smod", [a, b])
+  AddMod a b c -> Just ('AddMod, "addmod", [a, b, c])
   MulMod a b c -> Just ('MulMod, "mulmod", [a, b, c])
   Exp a b -> Just ('Exp, "exp", [a, b])
   SHL a b -> Just ('SHL, "shl", [a, b])

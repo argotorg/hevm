@@ -24,6 +24,7 @@ extra-source-files:
   test/scripts/convert_trace_to_json.sh
   lean/Hevm/AbstractLemmas/*.lean
   lean/Hevm/Rules/*.lean
+  lean/unproven.txt
 extra-doc-files:
   CHANGELOG.md
 

@@ -1135,6 +1135,10 @@ basicSimplificationTests = testGroup "Basic simplification tests"
       check (Xor (Lit Expr.maxLit) (nested Xor)) (Not (nested Xor))
       check (Or (Lit 0) (nested Or)) (nested Or)
       check (And (Lit Expr.maxLit) (nested And)) (nested And)
+  , testCase "simp-max-lt" $ do
+      let lt bound = Expr.simplify $ LT (Max (Lit 5) (Var "a")) (Lit bound)
+      assertEqual "below the literal" (Lit 0) (lt 5)
+      assertEqual "above the literal" (LT (Var "a") (Lit 9)) (lt 9)
   , testCase "sign-extend-conc-1" $ do
       let p = Expr.sex (Lit 0) (Lit 0xff)
       assertEqual "" p (Lit Expr.maxLit)

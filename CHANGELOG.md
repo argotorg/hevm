@@ -10,9 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Added
 - The abstract arithmetic lemmas given to the solver are proven sound in Lean, in
   `lean/`. The statements are generated from the lemma definitions hevm uses.
-- 169 simplifier rules on words are proven the same way. They are now tables in `EVM.Rules`.
+- 287 simplifier rules on words and propositions are proven the same way. They are now
+  tables in `EVM.Rules`. `lean/unproven.txt` lists the clauses without a proof.
 - The simplifier applies identities such as `0 * x`, `1 * x` and `0 + x` also when `x` is
-  itself a product or a sum.
+  itself a product or a sum, and drops `k` from `max(k, x) < l` when `k < l`.
 - The invariant driver exposes all counterexamples already found in the first
   failing state through `CheckResult.counterexamples`.
 - `hevm test` supports same-frame `vm.expectRevert` with Foundry's

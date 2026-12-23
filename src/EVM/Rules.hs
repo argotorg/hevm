@@ -13,7 +13,8 @@ module EVM.Rules
   , iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules
   , sexRules, modRules, modSelfRules, collectRules, sumRules, addSubRules
   , shiftOutRules, shiftRules, xorNotRules, andOrRules, mulDivRules, expRules
-  , isLitVar
+  , propTables, orderRules, boundRules, iteOrderRules, propEqRules, propLogicRules
+  , isLitVar, isPropVar, propVar, propVarName
   ) where
 
 import Prelude hiding (LT, GT)
@@ -46,17 +47,17 @@ infix 7 .<=, .<, .=, .!=
 
 -- | Rewrites @lhs@ to @rhs@ when @side@, which is about literals only, holds. A
 -- variable that occurs twice in @lhs@ has to match equal terms.
-data Rule = Rule
+data Rule t = Rule
   { name :: String
-  , lhs  :: Expr EWord
+  , lhs  :: t
   , side :: [Rel]
-  , rhs  :: Expr EWord
+  , rhs  :: t
   }
 
 -- | The first rule of a table that matches is the one that applies.
-data Table = Table
+data Table t = Table
   { name  :: String
-  , rules :: [Rule]
+  , rules :: [Rule t]
   }
 
 -- | Variables that match only literals. Any other variable matches any term.
@@ -65,14 +66,14 @@ isLitVar = (`elem` ["k", "l", "m"])
 
 -- | PROVEN IN LEAN. After any change here, run @test/scripts/lean-export.sh@ and
 -- fix the proofs in @lean/Hevm/Rules/Proofs.lean@, or CI fails.
-tables :: [Table]
+tables :: [Table (Expr EWord)]
 tables =
   [ iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules
   , sexRules, modRules, modSelfRules, collectRules, sumRules, addSubRules
   , shiftOutRules, shiftRules, xorNotRules, andOrRules, mulDivRules, expRules
   ]
 
-iszeroRules :: Table
+iszeroRules :: Table (Expr EWord)
 iszeroRules = Table "iszero"
   [ Rule "not3"   (IsZero (IsZero (IsZero a))) [] (IsZero a)
   , Rule "not2Lt" (IsZero (IsZero (LT a b)))   [] (LT a b)
@@ -87,7 +88,7 @@ iszeroRules = Table "iszero"
   ]
 
 -- | For path merging
-iteRules :: Table
+iteRules :: Table (Expr EWord)
 iteRules = Table "ite"
   [ Rule "false"    (ITE (Lit 0) a b)        []            b
   , Rule "true"     (ITE k a b)              [k .!= Lit 0] a
@@ -105,7 +106,7 @@ iteRules = Table "ite"
   ]
 
 -- | Cancel injective operations
-eqLitRules :: Table
+eqLitRules :: Table (Expr EWord)
 eqLitRules = Table "eqLit"
   [ Rule "add" (Eq k (Add l a)) [] (Eq (Sub k l) a)
   , Rule "sub" (Eq k (Sub l a)) [] (Eq (Sub l k) a)
@@ -113,7 +114,7 @@ eqLitRules = Table "eqLit"
   , Rule "not" (Eq k (Not a))   [] (Eq (Not k) a)
   ]
 
-eqRules :: Table
+eqRules :: Table (Expr EWord)
 eqRules = Table "eq"
   [ Rule "addAdd"    (Eq (Add k a) (Add l b)) []        (Eq (Add (Sub k l) a) b)
   , Rule "notNot"    (Eq (Not a) (Not b))     []        (Eq a b)
@@ -127,12 +128,16 @@ eqRules = Table "eq"
   , Rule "leftAdd"   (Eq (Add a b) a)         []        (IsZero b)
   , Rule "rightAdd"  (Eq (Add b a) a)         []        (IsZero b)
   , Rule "leftSub"   (Eq (Sub a b) a)         []        (IsZero b)
+  , Rule "same" (Eq a a) [] (Lit 1)
+  , Rule "zero" (Eq (Lit 0) a) [] (IsZero a)
   ]
 
 -- | Overflow checks: a + k and a - k wrap exactly past these bounds
-overflowRules :: Table
+overflowRules :: Table (Expr EWord)
 overflowRules = Table "overflow"
-  [ Rule "ltAdd" (LT a (Add k a)) [k .!= Lit 0] (LT a (Sub (Lit 0) k))
+  [ Rule "maxGeq" (LT (Max k a) l) [l .<= k] (Lit 0)
+  , Rule "maxLt"  (LT (Max k a) l) [k .< l]  (LT a l)
+  , Rule "ltAdd" (LT a (Add k a)) [k .!= Lit 0] (LT a (Sub (Lit 0) k))
   , Rule "addLt" (LT (Add k a) a) [k .!= Lit 0] (LT (Sub maxWord k) a)
   , Rule "ltSub" (LT a (Sub a k)) [k .!= Lit 0] (LT a k)
   , Rule "subLt" (LT (Sub a k) a) [k .!= Lit 0] (IsZero (LT a k))
@@ -140,7 +145,7 @@ overflowRules = Table "overflow"
   , Rule "roundDown" (LT a (Sub a (Mod a b))) [] (Lit 0)
   ]
 
-ltSelfRules :: Table
+ltSelfRules :: Table (Expr EWord)
 ltSelfRules = Table "ltSelf"
   [ Rule "lt"  (LT a a)  [] (Lit 0)
   , Rule "slt" (SLT a a) [] (Lit 0)
@@ -151,7 +156,7 @@ ltSelfRules = Table "ltSelf"
   , Rule "sgt" (SGT a b) [] (SLT b a)
   ]
 
-compareRules :: Table
+compareRules :: Table (Expr EWord)
 compareRules = Table "compare"
   [ Rule "ltZero" (LT a (Lit 0))  [] (Lit 0)
   , Rule "maxLt"  (LT maxWord a)  [] (Lit 0)
@@ -160,13 +165,13 @@ compareRules = Table "compare"
   , Rule "maxSlt" (SLT maxSigned a) [] (Lit 0)
   ]
 
-sexRules :: Table
+sexRules :: Table (Expr EWord)
 sexRules = Table "sex"
   [ Rule "twice" (SEx a (SEx a b)) [] (SEx a b)
   , Rule "zero" (SEx a (Lit 0)) [] (Lit 0)
   ]
 
-modRules :: Table
+modRules :: Table (Expr EWord)
 modRules = Table "mod"
   [ Rule "zero" (Mod a (Lit 0)) [] (Lit 0)
   , Rule "one" (Mod a (Lit 1)) [] (Lit 0)
@@ -174,7 +179,7 @@ modRules = Table "mod"
   , Rule "sone" (SMod a (Lit 1)) [] (Lit 0)
   ]
 
-modSelfRules :: Table
+modSelfRules :: Table (Expr EWord)
 modSelfRules = Table "modSelf"
   [ Rule "mod" (Mod a a) [] (Lit 0)
   , Rule "smod" (SMod a a) [] (Lit 0)
@@ -183,10 +188,13 @@ modSelfRules = Table "modSelf"
   , Rule "mulmodL" (MulMod (Lit 0) a b) [] (Lit 0)
   , Rule "mulmodR" (MulMod a (Lit 0) b) [] (Lit 0)
   , Rule "mulmodZero" (MulMod a b (Lit 0)) [] (Lit 0)
+  , Rule "addmodL"    (AddMod (Lit 0) a b) [] (Mod a b)
+  , Rule "addmodR"    (AddMod a (Lit 0) b) [] (Mod a b)
+  , Rule "addmodZero" (AddMod a b (Lit 0)) [] (Lit 0)
   ]
 
 -- | Collect literals, which come first in a commutative operation, and cancel inverses
-collectRules :: Table
+collectRules :: Table (Expr EWord)
 collectRules = Table "collect"
   [ Rule "andAnd" (And k (And l a)) [] (And (And k l) a)
   , Rule "addSubLit" (Add k (Sub l a)) [] (Sub (Add k l) a)
@@ -222,13 +230,13 @@ collectRules = Table "collect"
   , Rule "xorXor" (Xor k (Xor l a)) [] (Xor (Xor k l) a)
   ]
 
-sumRules :: Table
+sumRules :: Table (Expr EWord)
 sumRules = Table "sum"
   [ Rule "cancelL" (Sub (Add a b) a) [] b
   , Rule "cancelR" (Sub (Add b a) a) [] b
   ]
 
-addSubRules :: Table
+addSubRules :: Table (Expr EWord)
 addSubRules = Table "addSub"
   [ Rule "subSubL" (Sub (Sub a b) c) [] (Sub a (Add b c))
   , Rule "subSubR" (Sub a (Sub b c)) [] (Add (Sub a b) c)
@@ -237,16 +245,18 @@ addSubRules = Table "addSub"
   , Rule "subNot" (Sub k (Not a)) [] (Add (Add k (Lit 1)) a)
   , Rule "addZero" (Add a (Lit 0)) [] a
   , Rule "zeroAdd" (Add (Lit 0) a) [] a
+  , Rule "subSame" (Sub a a) [] (Lit 0)
+  , Rule "subZero" (Sub a (Lit 0)) [] a
   ]
 
-shiftOutRules :: Table
+shiftOutRules :: Table (Expr EWord)
 shiftOutRules = Table "shiftOut"
   [ Rule "shl" (SHL k a) [Lit 256 .<= k] (Lit 0)
   , Rule "shr" (SHR k a) [Lit 256 .<= k] (Lit 0)
   , Rule "shrShr" (SHR k (SHR l a)) [k .< Lit 256, l .< Lit 256, k .+ l .< Lit 256] (SHR (Add k l) a)
   ]
 
-shiftRules :: Table
+shiftRules :: Table (Expr EWord)
 shiftRules = Table "shift"
   [ Rule "shlShl" (SHL k (SHL l a)) [k .< Lit 256, l .< Lit 256, k .+ l .< Lit 256] (SHL (Add k l) a)
   , Rule "sarSar" (SAR k (SAR l a)) [k .< Lit 256, l .< Lit 256] (SAR (Min (Lit 255) (Add k l)) a)
@@ -266,7 +276,7 @@ shiftRules = Table "shift"
   ]
 
 -- | Xor and Not. "EVM.Expr" tries it after 'collectRules'.
-xorNotRules :: Table
+xorNotRules :: Table (Expr EWord)
 xorNotRules = Table "xorNot"
   [ Rule "same"    (Xor a a)         [] (Lit 0)
   , Rule "zeroXor" (Xor (Lit 0) a)   [] a
@@ -278,7 +288,7 @@ xorNotRules = Table "xorNot"
   , Rule "notXor"  (Not (Xor k a))   [] (Xor (Not k) a)
   ]
 
-andOrRules :: Table
+andOrRules :: Table (Expr EWord)
 andOrRules = Table "andOr"
   [ Rule "andOr1"  (And a (Or a b))  [] a
   , Rule "andOr2"  (And a (Or b a))  [] a
@@ -298,7 +308,7 @@ andOrRules = Table "andOr"
   , Rule "orMax"   (Or a maxWord)    [] maxWord
   ]
 
-mulDivRules :: Table
+mulDivRules :: Table (Expr EWord)
 mulDivRules = Table "mulDiv"
   [ Rule "maxSame"  (Max a a)          [] a
   , Rule "minSame"  (Min a a)          [] a
@@ -317,7 +327,7 @@ mulDivRules = Table "mulDiv"
   , Rule "divDiv"   (Div (Div a k) l)  [k .!= Lit 0, l .!= Lit 0, k .<= maxWord ./ l] (Div a (Mul k l))
   ]
 
-expRules :: Table
+expRules :: Table (Expr EWord)
 expRules = Table "exp"
   [ Rule "zero"    (Exp a (Lit 0))     [] (Lit 1)
   , Rule "one"     (Exp a (Lit 1))     [] a
@@ -337,11 +347,152 @@ expRules = Table "exp"
     byteShift = Exp (Lit 256)
     shift offset = SHL (Mul (Lit 8) offset) (Lit 1)
 
+-- | Variables of a proposition table that match any proposition
+isPropVar :: Text -> Bool
+isPropVar = (`elem` ["p", "q"])
+
+propVar :: Text -> Prop
+propVar v = PEq (Var v) (Var v)
+
+propVarName :: Prop -> Maybe Text
+propVarName = \case
+  PEq (Var v) (Var w) | v == w -> Just v
+  _ -> Nothing
+
+-- | PROVEN IN LEAN, like 'tables'.
+propTables :: [Table Prop]
+propTables = [orderRules, boundRules, iteOrderRules, propEqRules, propLogicRules]
+
+orderRules :: Table Prop
+orderRules = Table "order"
+  [ Rule "gt"      (PGT a b)          [] (PLT b a)
+  , Rule "geq"     (PGEq a b)         [] (PLEq b a)
+  , Rule "ltZero"  (PLT a (Lit 0))    [] (PBool False)
+  , Rule "zeroLeq" (PLEq (Lit 0) a)   [] (PBool True)
+  , Rule "leqMax"  (PLEq a maxWord)   [] (PBool True)
+  , Rule "maxLt"   (PLT maxWord a)    [] (PBool False)
+  , Rule "ltSelf"  (PLT a a)          [] (PBool False)
+  , Rule "leqSelf" (PLEq a a)         [] (PBool True)
+  , Rule "litLt"   (PLT k l)  [k .< l]   (PBool True)
+  , Rule "litGeq"  (PLT k l)  [l .<= k]  (PBool False)
+  , Rule "litLeq"  (PLEq k l) [k .<= l]  (PBool True)
+  , Rule "litGt"   (PLEq k l) [l .< k]   (PBool False)
+  ]
+
+boundRules :: Table Prop
+boundRules = Table "bound"
+  [ Rule "leqMaxL"  (PLEq a (Max a b)) [] (PBool True)
+  , Rule "leqMaxR"  (PLEq a (Max b a)) [] (PBool True)
+  , Rule "subLeq"   (PLEq (Sub a b) a) [] (PLEq b a)
+  , Rule "leqZero"  (PLEq a (Lit 0))   [] (PEq (Lit 0) a)
+  , Rule "maxLitLt" (PLT (Max k a) l)  [k .< l] (PLT a l)
+  -- overflow checks: x + c and x - c wrap exactly past these bounds
+  , Rule "ltAdd"    (PLT a (Add k a))  [k .!= Lit 0] (PLT a (Sub (Lit 0) k))
+  , Rule "leqAdd"   (PLEq a (Add k a)) [] (PLEq a (Sub maxWord k))
+  , Rule "addLt"    (PLT (Add k a) a)  [k .!= Lit 0] (PLT (Sub maxWord k) a)
+  , Rule "addLeq"   (PLEq (Add k a) a) [k .!= Lit 0] (PLT (Sub maxWord k) a)
+  , Rule "ltSub"    (PLT a (Sub a k))  [k .!= Lit 0] (PLT a k)
+  , Rule "leqSub"   (PLEq a (Sub a k)) [k .!= Lit 0] (PLT a k)
+  , Rule "subLt"    (PLT (Sub a k) a)  [k .!= Lit 0] (PLEq k a)
+  ]
+
+-- | A comparison with an ITE with literal branches is a condition on its ITE.
+-- With one literal branch, it is a case split on the condition.
+iteOrderRules :: Table Prop
+iteOrderRules = Table "iteOrder" $ concat
+  [ onITE "eqIte"  (PEq k)           (k .=)          (k .!=)
+  , onITE "ltIte"  (PLT k)           (k .<)          (.<= k)
+  , onITE "iteLt"  (\x -> PLT x k)   (.< k)          (k .<=)
+  , onITE "leqIte" (PLEq k)          (k .<=)         (.< k)
+  , onITE "iteLeq" (\x -> PLEq x k)  (.<= k)         (k .<)
+  , [ Rule "eqThen"    (PEq k (ITE c k a)) []        (POr (PNeg (PEq (Lit 0) c)) (PEq k a))
+    , Rule "eqNotThen" (PEq k (ITE c l a)) [l .!= k] (PAnd (PEq (Lit 0) c) (PEq k a))
+    , Rule "eqElse"    (PEq k (ITE c a k)) []        (POr (PEq (Lit 0) c) (PEq k a))
+    , Rule "eqNotElse" (PEq k (ITE c a l)) [l .!= k] (PAnd (PNeg (PEq (Lit 0) c)) (PEq k a))
+    ]
+  , [ Rule ("ltBool" <> n) (PLT (Lit 0) e) [] (PEq (Lit 1) e) | (n, e) <- comparisons ]
+  ]
+  where
+    onITE n compareWith holds fails =
+      [ Rule (n <> "Both") match [holds l, holds m] (PBool True)
+      , Rule (n <> "None") match [fails l, fails m] (PBool False)
+      , Rule (n <> "Then") match [holds l, fails m] (PNeg (PEq (Lit 0) c))
+      , Rule (n <> "Else") match [fails l, holds m] (PEq (Lit 0) c)
+      ]
+      where match = compareWith (ITE c l m)
+
+-- | The operations that only give 0 or 1
+comparisons :: [(String, Expr EWord)]
+comparisons = [("Lt", LT a b), ("Slt", SLT a b), ("Eq", Eq a b), ("IsZero", IsZero a)]
+
+propEqRules :: Table Prop
+propEqRules = Table "propEq" $
+  [ Rule "add"       (PEq k (Add l a))         [] (PEq (Sub k l) a)
+  , Rule "sub"       (PEq k (Sub l a))         [] (PEq (Sub l k) a)
+  , Rule "xor"       (PEq k (Xor l a))         [] (PEq (Xor k l) a)
+  , Rule "not"       (PEq k (Not a))           [] (PEq (Not k) a)
+  , Rule "addAdd"    (PEq (Add k a) (Add l b)) [] (PEq (Add (Sub k l) a) b)
+  , Rule "notNot"    (PEq (Not a) (Not b))     [] (PEq a b)
+  , Rule "oneEq"     (PEq (Lit 1) (Eq a b))    [] (PEq a b)
+  , Rule "oneLt"     (PEq (Lit 1) (LT a b))    [] (PLT a b)
+  , Rule "oneIsZero" (PEq (Lit 1) (IsZero a))  [] (PEq (Lit 0) a)
+  ] <>
+  [ Rule ("zeroIsZero" <> n) (PEq (Lit 0) (IsZero e)) [] (PEq (Lit 1) e) | (n, e) <- comparisons ] <>
+  [ Rule "zeroIsZero" (PEq (Lit 0) (IsZero a)) [] (PNeg (PEq (Lit 0) a))
+  , Rule "zeroEq"    (PEq (Lit 0) (Eq a b))    [] (PNeg (PEq a b))
+  , Rule "zeroLt"    (PEq (Lit 0) (LT a b))    [] (PLEq b a)
+  , Rule "zeroSub"   (PEq (Lit 0) (Sub a b))   [] (PEq a b)
+  , Rule "zeroOr"    (PEq (Lit 0) (Or a b))    [] (PAnd (PEq (Lit 0) a) (PEq (Lit 0) b))
+  , Rule "selfAdd"   (PEq a (Add a b))         [] (PEq (Lit 0) b)
+  ]
+
+propLogicRules :: Table Prop
+propLogicRules = Table "propLogic" $
+  -- as in y == 0 || (y * c) / y == c once its second half is rewritten
+  [ Rule "orNotAnd"  (POr (PAnd (PNeg p) q) p) [] (POr q p)
+  , Rule "orAndNot"  (POr p (PAnd (PNeg p) q)) [] (POr p q)
+  , Rule "leqOrZero" (POr (PLEq a k) (PEq (Lit 0) a)) [] (PLEq a k)
+  , Rule "zeroOrLeq" (POr (PEq (Lit 0) a) (PLEq a k)) [] (PLEq a k)
+  , Rule "leqOrGt"   (POr (PLEq a k) (PLEq l a)) [l .= k .+ Lit 1] (PBool True)
+  , Rule "notTrue"   (PNeg (PBool True))   [] (PBool False)
+  , Rule "notFalse"  (PNeg (PBool False))  [] (PBool True)
+  , Rule "notNot"    (PNeg (PNeg p))       [] p
+  , Rule "notGt"     (PNeg (PGT a b))      [] (PLEq a b)
+  , Rule "notGeq"    (PNeg (PGEq a b))     [] (PLT a b)
+  , Rule "notLt"     (PNeg (PLT a b))      [] (PLEq b a)
+  , Rule "notLeq"    (PNeg (PLEq a b))     [] (PLT b a)
+  , Rule "notAnd"    (PNeg (PAnd p q))     [] (POr (PNeg p) (PNeg q))
+  , Rule "notOr"     (PNeg (POr p q))      [] (PAnd (PNeg p) (PNeg q))
+  ] <>
+  [ Rule ("notOne" <> n)  (PNeg (PEq (Lit 1) e)) [] (PEq (Lit 0) e) | (n, e) <- comparisons ] <>
+  [ Rule ("notZero" <> n) (PNeg (PEq (Lit 0) e)) [] (PEq (Lit 1) e) | (n, e) <- comparisons ] <>
+  [ Rule "falseAnd"   (PAnd (PBool False) p)  [] (PBool False)
+  , Rule "andFalse"   (PAnd p (PBool False))  [] (PBool False)
+  , Rule "trueAnd"    (PAnd (PBool True) p)   [] p
+  , Rule "andTrue"    (PAnd p (PBool True))   [] p
+  , Rule "trueOr"     (POr (PBool True) p)    [] (PBool True)
+  , Rule "orTrue"     (POr p (PBool True))    [] (PBool True)
+  , Rule "orFalse"    (POr p (PBool False))   [] p
+  , Rule "falseOr"    (POr (PBool False) p)   [] p
+  , Rule "andOrL"     (PAnd p (POr p q))      [] p
+  , Rule "andOrR"     (PAnd p (POr q p))      [] p
+  , Rule "orAndL"     (POr p (PAnd p q))      [] p
+  , Rule "orAndR"     (POr p (PAnd q p))      [] p
+  , Rule "implTrue"   (PImpl p (PBool True))  [] (PBool True)
+  , Rule "trueImpl"   (PImpl (PBool True) p)  [] p
+  , Rule "falseImpl"  (PImpl (PBool False) p) [] (PBool True)
+  , Rule "implSelf"   (PImpl p p)             [] (PBool True)
+  ]
+
+p, q :: Prop
+p = propVar "p"
+q = propVar "q"
+
 maxWord, minSigned, maxSigned :: Expr EWord
 maxWord = Lit maxBound
 minSigned = Lit (2 ^ (255 :: Int))
 maxSigned = Lit (2 ^ (255 :: Int) - 1)
 
-a, b, c, d, k, l :: Expr EWord
+a, b, c, d, k, l, m :: Expr EWord
 a = Var "a"; b = Var "b"; c = Var "c"; d = Var "d"
-k = Var "k"; l = Var "l"
+k = Var "k"; l = Var "l"; m = Var "m"

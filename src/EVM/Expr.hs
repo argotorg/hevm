@@ -191,7 +191,7 @@ import Data.Containers.ListUtils (nubOrd)
 import EVM.HashCons qualified as HC
 import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
 import EVM.Rules hiding (Table)
-import EVM.Rules.TH (compileTable)
+import EVM.Rules.TH (compileTable, compilePropTable)
 import EVM.Traversals
 import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import Data.Functor.Identity (Identity(..))
@@ -1654,6 +1654,14 @@ rewriteAndOr = $(compileTable andOrRules)
 rewriteMulDiv = $(compileTable mulDivRules)
 rewriteExp = $(compileTable expRules)
 
+rewriteOrder, rewriteBound, rewriteIteOrder, rewritePropEq, rewritePropLogic
+  :: Prop -> Maybe Prop
+rewriteOrder = $(compilePropTable orderRules)
+rewriteBound = $(compilePropTable boundRules)
+rewriteIteOrder = $(compilePropTable iteOrderRules)
+rewritePropEq = $(compilePropTable propEqRules)
+rewritePropLogic = $(compilePropTable propLogicRules)
+
 -- | Simple recursive match based AST simplification
 -- Note: may not terminate!
 simplify :: Expr a -> Expr a
@@ -1775,10 +1783,7 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
 
     go (Eq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax = Lit 0
     go (Eq (Keccak a) (Keccak b)) | keccakInputsDiffer a b = Lit 0
-    go (Eq (Lit 0) a) = iszero a
-    go (Eq a b)
-      | a == b = Lit 1
-      | otherwise = eq a b
+    go (Eq a b) = eq a b
 
     -- COMPARISONS
     -- First special cases
@@ -1790,11 +1795,6 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     -- we write at least 32, so if x < 32, it's TRUE
     go o@(EVM.Types.LT (Lit x) (BufLength (WriteWord {})))
       | x < 32 = Lit 1
-      | otherwise = o
-
-    -- If a >= b then the value of the `Max` expression can never be < b
-    go o@(LT (Max (Lit a) _) (Lit b))
-      | a >= b = Lit 0
       | otherwise = o
 
     -- every value of one side is below the other
@@ -1854,9 +1854,7 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go (MulMod a b c) = mulmod a b c
 
     -- AddMod
-    go (AddMod (Lit 0) a b) = Mod a b
-    go (AddMod a (Lit 0) b) = Mod a b
-    go (AddMod _ _ (Lit 0)) = Lit 0
+    go o@(AddMod {}) | Just r <- rewriteModSelf o = r
     go (AddMod a b c) = addmod a b c
 
     -- masks and operands whose possible bits decide the result
@@ -1937,10 +1935,7 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
 
     go o@(Sub {}) | Just r <- rewriteAddSub o = r
     go (Add a b) = add a b
-    go (Sub a b)
-      | a == b = Lit 0
-      | b == (Lit 0) = a
-      | otherwise = sub a b
+    go (Sub a b) = sub a b
 
     go o@(Not {}) | Just r <- rewriteXorNot o = r
     go (Xor a  b) = EVM.Expr.xor a b
@@ -2015,16 +2010,6 @@ simplifyProp = fixp . hashConsProp
     fixp prop =
       let new = hashConsProp (mapProp' go (simpInnerExpr prop))
       in if new == prop then prop else fixp new
-    isBoolLike :: Expr EWord -> Bool
-    isBoolLike = \case
-      LT{} -> True
-      SLT{} -> True
-      Eq{} -> True
-      IsZero{} -> True
-      GT{} -> internalError "Should not encounter GT at this point!"
-      LEq{} -> internalError "Should not encounter LEq at this point!"
-      GEq{} -> internalError "Should not encounter GEq at this point!"
-      _ -> False
     concWord :: Expr EWord -> Maybe W256
     concWord = \case
       Lit v -> Just v
@@ -2033,41 +2018,14 @@ simplifyProp = fixp . hashConsProp
       _ -> Nothing
     go :: Prop -> Prop
 
-    -- Rewrite PGT/GEq to PLT/PLEq
-    go (PGT a b) = PLT b a
-    go (PGEq a b) = PLEq b a
-
-    -- PLT/PLEq comparisons
-    go (PLT  (Var _) (Lit 0)) = PBool False
-    go (PLEq (Lit 0) _) = PBool True
+    go o | Just r <- rewriteOrder o = r
     go (PLEq (WAddr _) (Lit 1461501637330902918203684832716283019655932542975)) = PBool True
-    go (PLEq _ (Lit x)) | x == maxLit = PBool True
-    go (PLT  (Lit val) (Var _)) | val == maxLit = PBool False
-    go (PLEq (Var _) (Lit val)) | val == maxLit = PBool True
-    go (PLT a b) | a == b = PBool False
-    go (PLT (Lit l) (Lit r)) = PBool (l < r)
-    go (PLEq a b) | a == b = PBool True
-    go (PLEq (Lit l) (Lit r)) = PBool (l <= r)
     -- litToKeccak turns some literals back into concrete keccaks, so evaluate those here
     go (PLT a b) | Just l <- concWord a, Just r <- concWord b = PBool (l < r)
     go (PLEq a b) | Just l <- concWord a, Just r <- concWord b = PBool (l <= r)
     go (PEq (Lit l) b) | Just r <- concWord b = PBool (l == r)
     go (PEq a (Lit r)) | Just l <- concWord a = PBool (l == r)
-    go (PLEq a (Max b _)) | a == b = PBool True
-    go (PLEq a (Max _ b)) | a == b = PBool True
-    go (PLEq (Sub a b) c) | a == c = PLEq b a
-    go (PLEq a (Lit 0)) = peq (Lit 0) a
-    go (PLT (Max (Lit a) b) (Lit c)) | a < c = PLT b (Lit c)
-
-    -- overflow checks: x + c and x - c wrap exactly past these bounds
-    go (PLT a (Add (Lit c) b)) | a == b, c /= 0 = PLT a (Lit (0 - c))
-    go (PLEq a (Add (Lit c) b)) | a == b = PLEq a (Lit (maxLit - c))
-    go (PLT (Add (Lit c) a) b) | a == b, c /= 0 = PLT (Lit (maxLit - c)) a
-    go (PLEq (Add (Lit c) a) b) | a == b, c /= 0 = PLT (Lit (maxLit - c)) a
-    go (PLT a (Sub b (Lit c))) | a == b, c /= 0 = PLT a (Lit c)
-    go (PLEq a (Sub b (Lit c))) | a == b, c /= 0 = PLT a (Lit c)
-    go (PLT (Sub a (Lit c)) b) | a == b, c /= 0 = PLEq (Lit c) a
-
+    go o | Just r <- rewriteBound o = r
     go (PLT a (Lit c)) | possibleOnes a < c = PBool True
     go (PLT (Lit c) b) | possibleOnes b <= c = PBool False
     go (PLEq a (Lit c)) | possibleOnes a <= c = PBool True
@@ -2077,113 +2035,27 @@ simplifyProp = fixp . hashConsProp
     go (PLEq a (Lit c)) | lowerBound a > c = PBool False
     go (PLEq (Lit c) b) | lowerBound b >= c = PBool True
 
-    -- a comparison with an ITE with literal branches is a condition on its ITE
-    go (PEq (Lit k) (ITE c (Lit a) (Lit b))) = onITE c (a == k) (b == k)
-    go (PLT (Lit k) (ITE c (Lit a) (Lit b))) = onITE c (k < a) (k < b)
-    go (PLT (ITE c (Lit a) (Lit b)) (Lit k)) = onITE c (a < k) (b < k)
-    go (PLEq (Lit k) (ITE c (Lit a) (Lit b))) = onITE c (k <= a) (k <= b)
-    go (PLEq (ITE c (Lit a) (Lit b)) (Lit k)) = onITE c (a <= k) (b <= k)
-    -- with one literal branch, a case split on the condition
-    go (PEq (Lit k) (ITE c (Lit a) f))
-      | a == k = POr (PNeg (PEq (Lit 0) c)) (PEq (Lit k) f)
-      | otherwise = PAnd (PEq (Lit 0) c) (PEq (Lit k) f)
-    go (PEq (Lit k) (ITE c t (Lit b)))
-      | b == k = POr (PEq (Lit 0) c) (PEq (Lit k) t)
-      | otherwise = PAnd (PNeg (PEq (Lit 0) c)) (PEq (Lit k) t)
-
-    go (PLT (Lit 0) e)
-      | isBoolLike e = peq (Lit 1) e
+    go o | Just r <- rewriteIteOrder o = r
 
     -- all possible simplifications for PLT and PLEq have to be covered by this point
     go p@(PLT {}) = p
     go p@(PLEq {}) = p
 
     go (PEq (Lit c) b) | c .&. complement (possibleOnes b) /= 0 = PBool False
-    go (PEq (Lit c) (Add (Lit d) x)) = peq (Lit (c - d)) x
-    go (PEq (Lit c) (Sub (Lit d) x)) = peq (Lit (d - c)) x
-    go (PEq (Lit c) (Xor (Lit d) x)) = peq (Lit (Data.Bits.xor c d)) x
-    go (PEq (Lit c) (Not x)) = peq (Lit (complement c)) x
+    go o | Just r <- rewritePropEq o = r
     go (PEq (Lit c) (Mul (Lit k) x)) | odd k = peq (Lit (c * oddInverse k)) x
-    go (PEq (Add (Lit c) x) (Add (Lit d) y)) = peq (add (Lit (c - d)) x) y
-    go (PEq (Not a) (Not b)) = peq a b
-    go (PEq (Lit 1) (Eq a b)) = peq a b
-    go (PEq (Lit 1) (LT a b)) = PLT a b
-    go (PEq (Lit 1) (IsZero e)) = PEq (Lit 0) e
-
-    go (PEq (Lit 0) (IsZero e))
-      | isBoolLike e = PEq (Lit 1) e
-    go (PEq (Lit 0) (IsZero e)) = PNeg (PEq (Lit 0) e)
-    go (PEq (Lit 0) (Eq a b)) = PNeg (peq a b)
-    go (PEq (Lit 0) (LT a b)) = PLEq b a
-
     go (PEq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax = PBool False
     go (PEq (Keccak a) (Keccak b)) | keccakInputsDiffer a b = PBool False
-    go (PEq (Lit 0) (Sub a b)) = peq a b
-    go (PEq (Lit 0) (Or a b)) = peq (Lit 0) a `PAnd` peq (Lit 0) b
-    go (PEq a1 (Add a2 y)) | a1 == a2 = peq (Lit 0) y
     -- the same check once y == 0 is ruled out: it then also says y is nonzero
     go (PEq (Lit c) (Div num y)) | c > 0, timesC c num y = PAnd (PNeg (PEq (Lit 0) y)) (PLEq y (Lit (maxLit `Prelude.div` c)))
     go (PEq l r) = peq l r
 
-    -- (not p && b) || p is b || p, as in y == 0 || (y * c) / y == c once its second half is rewritten
-    go (POr (PAnd (PNeg p) b) q) | p == q = POr b q
-    go (POr q (PAnd (PNeg p) b)) | p == q = POr q b
-    -- y <= k already holds when y == 0
-    go (POr l@(PLEq y (Lit _)) (PEq (Lit 0) y')) | y == y' = l
-    go (POr (PEq (Lit 0) y') l@(PLEq y (Lit _))) | y == y' = l
-
-    go (POr (PLEq a1 (Lit b)) (PLEq (Lit c) a2)) | a1 == a2 && c == b+1 = PBool True
-
-    -- negations
-    go (PNeg (PBool b)) = PBool (Prelude.not b)
-    go (PNeg (PNeg a)) = a
-    go (PNeg (PGT a b)) = PLEq a b
-    go (PNeg (PGEq a b)) = PLT a b
-    go (PNeg (PLT a b)) = PLEq b a
-    go (PNeg (PLEq a b)) = PLT b a
-    go (PNeg (PAnd a b)) = POr (PNeg a) (PNeg b)
-    go (PNeg (POr a b)) = PAnd (PNeg a) (PNeg b)
-    go (PNeg (PEq (Lit 1) e))
-      | isBoolLike e = PEq (Lit 0) e
-    go (PNeg (PEq (Lit 0) e))
-      | isBoolLike e = PEq (Lit 1) e
-
-    -- And/Or
-    go (PAnd (PBool l) (PBool r)) = PBool (l && r)
-    go (PAnd (PBool False) _) = PBool False
-    go (PAnd _ (PBool False)) = PBool False
-    go (PAnd (PBool True) x) = x
-    go (PAnd x (PBool True)) = x
-    go (POr (PBool True) _) = PBool True
-    go (POr _ (PBool True)) = PBool True
-    go (POr (PBool l) (PBool r)) = PBool (l || r)
-    go (POr x (PBool False)) = x
-    go (POr (PBool False) x) = x
-
-    -- Absoption rules
-    go (PAnd a (POr b _)) | a == b = a
-    go (PAnd a (POr _ b)) | a == b = a
-    go (POr a (PAnd b _)) | a == b = a
-    go (POr a (PAnd _ b)) | a == b = a
-
-    -- Imply
-    go (PImpl _ (PBool True)) = PBool True
-    go (PImpl (PBool True) b) = b
-    go (PImpl (PBool False) _) = PBool True
-    go (PImpl a b) | a == b = PBool True
-
-
+    go o | Just r <- rewritePropLogic o = r
     go p = p
 
     -- also when c * (b * x) was folded into a * x
     -- num is c * y in simplified form, which may fold or distribute it
     timesC c num y = num == simplify (Mul (Lit c) y)
-
-    onITE :: Expr EWord -> Bool -> Bool -> Prop
-    onITE c t f
-      | t == f = PBool t
-      | t = PNeg (PEq (Lit 0) c)
-      | otherwise = PEq (Lit 0) c
 
     -- Applies `simplify` to the inner part of a Prop, e.g.
     -- (PEq (Add (Lit 1) (Lit 2)) (Var "a")) becomes

@@ -540,4 +540,173 @@ theorem exp_and : Statements.exp_and := by
   have : (and l a).toNat ≤ l.toNat := by rw [and, BitVec.toNat_and]; exact Nat.and_le_left
   omega
 
+
+theorem eq_zero : Statements.eq_zero := by
+  intro a; apply bool_congr; simp only [beq_iff_eq]; exact eq_comm
+theorem eq_same : Statements.eq_same := by intro a; simp [eq, bool]
+theorem overflow_maxGeq : Statements.overflow_maxGeq := by
+  intro k a l h
+  apply lt_eq_zero
+  have h : l.toNat ≤ k.toNat := h
+  unfold umax; split
+  · rename_i g; have g : k.toNat ≤ a.toNat := g; omega
+  · omega
+theorem overflow_maxLt : Statements.overflow_maxLt := by
+  intro k a l h
+  apply bool_congr; simp only [BitVec.ult_iff_lt]
+  unfold umax; split <;> bv_omega
+theorem addSub_subSame : Statements.addSub_subSame := fun _ => BitVec.sub_self _
+theorem addSub_subZero : Statements.addSub_subZero := fun _ => BitVec.sub_zero _
+theorem modSelf_addmodL : Statements.modSelf_addmodL := by
+  intro a b; unfold addmod mod; split
+  · rfl
+  · apply BitVec.eq_of_toNat_eq; simp [Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.mod_le _ _) a.isLt)]
+theorem modSelf_addmodR : Statements.modSelf_addmodR := by
+  intro a b; unfold addmod mod; split
+  · rfl
+  · apply BitVec.eq_of_toNat_eq; simp [Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.mod_le _ _) a.isLt)]
+theorem modSelf_addmodZero : Statements.modSelf_addmodZero := fun _ _ => if_pos rfl
+
+/-! ## Propositions -/
+
+/-- Linear facts about words, with `ite` and `umax` split into cases. -/
+macro "linear" : tactic => `(tactic| (
+  intro _
+  intros
+  try simp only [add, sub, not] at *
+  try unfold ite
+  try unfold umax
+  try split
+  all_goals try simp only [iff_true, iff_false]
+  all_goals first | bv_omega | grind ))
+
+theorem order_gt : Statements.order_gt := by linear
+theorem order_geq : Statements.order_geq := by linear
+theorem order_ltZero : Statements.order_ltZero := by linear
+theorem order_zeroLeq : Statements.order_zeroLeq := by linear
+theorem order_leqMax : Statements.order_leqMax := by linear
+theorem order_maxLt : Statements.order_maxLt := by linear
+theorem order_ltSelf : Statements.order_ltSelf := by linear
+theorem order_leqSelf : Statements.order_leqSelf := by linear
+theorem order_litLt : Statements.order_litLt := by linear
+theorem order_litGeq : Statements.order_litGeq := by linear
+theorem order_litLeq : Statements.order_litLeq := by linear
+theorem order_litGt : Statements.order_litGt := by linear
+
+theorem bound_leqMaxL : Statements.bound_leqMaxL := by linear
+theorem bound_leqMaxR : Statements.bound_leqMaxR := by linear
+theorem bound_subLeq : Statements.bound_subLeq := by linear
+theorem bound_leqZero : Statements.bound_leqZero := by linear
+theorem bound_maxLitLt : Statements.bound_maxLitLt := by linear
+theorem bound_ltAdd : Statements.bound_ltAdd := by linear
+theorem bound_leqAdd : Statements.bound_leqAdd := by linear
+theorem bound_addLt : Statements.bound_addLt := by linear
+theorem bound_addLeq : Statements.bound_addLeq := by linear
+theorem bound_ltSub : Statements.bound_ltSub := by linear
+theorem bound_leqSub : Statements.bound_leqSub := by linear
+theorem bound_subLt : Statements.bound_subLt := by linear
+
+theorem iteOrder_eqIteBoth : Statements.iteOrder_eqIteBoth := by linear
+theorem iteOrder_eqIteNone : Statements.iteOrder_eqIteNone := by linear
+theorem iteOrder_eqIteThen : Statements.iteOrder_eqIteThen := by linear
+theorem iteOrder_eqIteElse : Statements.iteOrder_eqIteElse := by linear
+theorem iteOrder_ltIteBoth : Statements.iteOrder_ltIteBoth := by linear
+theorem iteOrder_ltIteNone : Statements.iteOrder_ltIteNone := by linear
+theorem iteOrder_ltIteThen : Statements.iteOrder_ltIteThen := by linear
+theorem iteOrder_ltIteElse : Statements.iteOrder_ltIteElse := by linear
+theorem iteOrder_iteLtBoth : Statements.iteOrder_iteLtBoth := by linear
+theorem iteOrder_iteLtNone : Statements.iteOrder_iteLtNone := by linear
+theorem iteOrder_iteLtThen : Statements.iteOrder_iteLtThen := by linear
+theorem iteOrder_iteLtElse : Statements.iteOrder_iteLtElse := by linear
+theorem iteOrder_leqIteBoth : Statements.iteOrder_leqIteBoth := by linear
+theorem iteOrder_leqIteNone : Statements.iteOrder_leqIteNone := by linear
+theorem iteOrder_leqIteThen : Statements.iteOrder_leqIteThen := by linear
+theorem iteOrder_leqIteElse : Statements.iteOrder_leqIteElse := by linear
+theorem iteOrder_iteLeqBoth : Statements.iteOrder_iteLeqBoth := by linear
+theorem iteOrder_iteLeqNone : Statements.iteOrder_iteLeqNone := by linear
+theorem iteOrder_iteLeqThen : Statements.iteOrder_iteLeqThen := by linear
+theorem iteOrder_iteLeqElse : Statements.iteOrder_iteLeqElse := by linear
+theorem iteOrder_eqThen : Statements.iteOrder_eqThen := by linear
+theorem iteOrder_eqNotThen : Statements.iteOrder_eqNotThen := by linear
+theorem iteOrder_eqElse : Statements.iteOrder_eqElse := by linear
+theorem iteOrder_eqNotElse : Statements.iteOrder_eqNotElse := by linear
+
+theorem zero_lt_bool (p : Bool) : 0 < bool p ↔ 1 = bool p := by cases p <;> decide
+theorem zero_iszero_bool (p : Bool) : 0 = iszero (bool p) ↔ 1 = bool p := by cases p <;> decide
+theorem not_one_bool (p : Bool) : ¬ 1 = bool p ↔ 0 = bool p := by cases p <;> decide
+theorem not_zero_bool (p : Bool) : ¬ 0 = bool p ↔ 1 = bool p := by cases p <;> decide
+theorem one_bool {p : Bool} : 1 = bool p ↔ p = true := by cases p <;> decide
+theorem zero_bool {p : Bool} : 0 = bool p ↔ ¬ p = true := by cases p <;> decide
+
+theorem iteOrder_ltBoolLt : Statements.iteOrder_ltBoolLt := fun _ _ => zero_lt_bool _
+theorem iteOrder_ltBoolSlt : Statements.iteOrder_ltBoolSlt := fun _ _ => zero_lt_bool _
+theorem iteOrder_ltBoolEq : Statements.iteOrder_ltBoolEq := fun _ _ => zero_lt_bool _
+theorem iteOrder_ltBoolIsZero : Statements.iteOrder_ltBoolIsZero := fun _ => zero_lt_bool _
+theorem propEq_zeroIsZeroLt : Statements.propEq_zeroIsZeroLt := fun _ _ => zero_iszero_bool _
+theorem propEq_zeroIsZeroSlt : Statements.propEq_zeroIsZeroSlt := fun _ _ => zero_iszero_bool _
+theorem propEq_zeroIsZeroEq : Statements.propEq_zeroIsZeroEq := fun _ _ => zero_iszero_bool _
+theorem propEq_zeroIsZeroIsZero : Statements.propEq_zeroIsZeroIsZero := fun _ => zero_iszero_bool _
+theorem propLogic_notOneLt : Statements.propLogic_notOneLt := fun _ _ => not_one_bool _
+theorem propLogic_notOneSlt : Statements.propLogic_notOneSlt := fun _ _ => not_one_bool _
+theorem propLogic_notOneEq : Statements.propLogic_notOneEq := fun _ _ => not_one_bool _
+theorem propLogic_notOneIsZero : Statements.propLogic_notOneIsZero := fun _ => not_one_bool _
+theorem propLogic_notZeroLt : Statements.propLogic_notZeroLt := fun _ _ => not_zero_bool _
+theorem propLogic_notZeroSlt : Statements.propLogic_notZeroSlt := fun _ _ => not_zero_bool _
+theorem propLogic_notZeroEq : Statements.propLogic_notZeroEq := fun _ _ => not_zero_bool _
+theorem propLogic_notZeroIsZero : Statements.propLogic_notZeroIsZero := fun _ => not_zero_bool _
+
+theorem propEq_add : Statements.propEq_add := by linear
+theorem propEq_sub : Statements.propEq_sub := by linear
+theorem propEq_not : Statements.propEq_not := by linear
+theorem propEq_addAdd : Statements.propEq_addAdd := by linear
+theorem propEq_notNot : Statements.propEq_notNot := by linear
+theorem propEq_zeroSub : Statements.propEq_zeroSub := by linear
+theorem propEq_selfAdd : Statements.propEq_selfAdd := by linear
+theorem propEq_xor : Statements.propEq_xor := by
+  intro k l a
+  have h : ∀ {x y : Word}, 1 = eq x y ↔ x = y := one_bool.trans beq_iff_eq
+  have e := eqLit_xor k l a
+  exact ⟨fun x => h.1 (e ▸ h.2 x), fun x => h.1 (e.symm ▸ h.2 x)⟩
+theorem propEq_oneEq : Statements.propEq_oneEq := fun _ _ => one_bool.trans beq_iff_eq
+theorem propEq_oneLt : Statements.propEq_oneLt := fun _ _ => one_bool.trans BitVec.ult_iff_lt
+theorem propEq_oneIsZero : Statements.propEq_oneIsZero := fun _ => (one_bool.trans beq_iff_eq).trans eq_comm
+theorem propEq_zeroIsZero : Statements.propEq_zeroIsZero := fun _ => (zero_bool.trans (not_congr beq_iff_eq)).trans (not_congr eq_comm)
+theorem propEq_zeroEq : Statements.propEq_zeroEq := fun _ _ => zero_bool.trans (not_congr beq_iff_eq)
+theorem propEq_zeroLt : Statements.propEq_zeroLt := fun _ _ => (zero_bool.trans (not_congr BitVec.ult_iff_lt)).trans BitVec.not_lt
+theorem propEq_zeroOr : Statements.propEq_zeroOr := by
+  intro a b
+  exact eq_comm.trans (BitVec.or_eq_zero_iff.trans (and_congr eq_comm eq_comm))
+
+theorem propLogic_leqOrZero : Statements.propLogic_leqOrZero := by linear
+theorem propLogic_zeroOrLeq : Statements.propLogic_zeroOrLeq := by linear
+theorem propLogic_leqOrGt : Statements.propLogic_leqOrGt := by linear
+theorem propLogic_notGt : Statements.propLogic_notGt := by linear
+theorem propLogic_notGeq : Statements.propLogic_notGeq := by linear
+theorem propLogic_notLt : Statements.propLogic_notLt := by linear
+theorem propLogic_notLeq : Statements.propLogic_notLeq := by linear
+
+theorem propLogic_orNotAnd : Statements.propLogic_orNotAnd := by intro _; grind
+theorem propLogic_orAndNot : Statements.propLogic_orAndNot := by intro _; grind
+theorem propLogic_notNot : Statements.propLogic_notNot := by intro _; grind
+theorem propLogic_notAnd : Statements.propLogic_notAnd := by intro _; grind
+theorem propLogic_notOr : Statements.propLogic_notOr := by intro _; grind
+theorem propLogic_falseAnd : Statements.propLogic_falseAnd := by intro _; grind
+theorem propLogic_andFalse : Statements.propLogic_andFalse := by intro _; grind
+theorem propLogic_trueAnd : Statements.propLogic_trueAnd := by intro _; grind
+theorem propLogic_andTrue : Statements.propLogic_andTrue := by intro _; grind
+theorem propLogic_trueOr : Statements.propLogic_trueOr := by intro _; grind
+theorem propLogic_orTrue : Statements.propLogic_orTrue := by intro _; grind
+theorem propLogic_orFalse : Statements.propLogic_orFalse := by intro _; grind
+theorem propLogic_falseOr : Statements.propLogic_falseOr := by intro _; grind
+theorem propLogic_andOrL : Statements.propLogic_andOrL := by intro _; grind
+theorem propLogic_andOrR : Statements.propLogic_andOrR := by intro _; grind
+theorem propLogic_orAndL : Statements.propLogic_orAndL := by intro _; grind
+theorem propLogic_orAndR : Statements.propLogic_orAndR := by intro _; grind
+theorem propLogic_implTrue : Statements.propLogic_implTrue := by intro _; grind
+theorem propLogic_trueImpl : Statements.propLogic_trueImpl := by intro _; grind
+theorem propLogic_falseImpl : Statements.propLogic_falseImpl := by intro _; grind
+theorem propLogic_implSelf : Statements.propLogic_implSelf := by intro _; grind
+theorem propLogic_notTrue : Statements.propLogic_notTrue := not_true
+theorem propLogic_notFalse : Statements.propLogic_notFalse := not_false_iff
+
 end Hevm.Rules

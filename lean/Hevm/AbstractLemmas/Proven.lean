@@ -3,6 +3,7 @@ import Hevm.AbstractLemmas.Proofs
 
 namespace Hevm.AbstractLemmas
 
+set_option maxRecDepth 8192 in
 theorem all_proven :
     Statements.comm ∧
     Statements.identity1 ∧

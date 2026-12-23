@@ -1,8 +1,9 @@
--- Generated from `tables` in src/EVM/Rules.hs by test/scripts/lean-export.sh. Do not edit.
+-- Generated from `tables` and `propTables` in src/EVM/Rules.hs by test/scripts/lean-export.sh. Do not edit.
 import Hevm.Rules.Proofs
 
 namespace Hevm.Rules
 
+set_option maxRecDepth 8192 in
 theorem all_proven :
     Statements.iszero_not3 ∧
     Statements.iszero_not2Lt ∧
@@ -41,6 +42,10 @@ theorem all_proven :
     Statements.eq_leftAdd ∧
     Statements.eq_rightAdd ∧
     Statements.eq_leftSub ∧
+    Statements.eq_same ∧
+    Statements.eq_zero ∧
+    Statements.overflow_maxGeq ∧
+    Statements.overflow_maxLt ∧
     Statements.overflow_ltAdd ∧
     Statements.overflow_addLt ∧
     Statements.overflow_ltSub ∧
@@ -70,6 +75,9 @@ theorem all_proven :
     Statements.modSelf_mulmodL ∧
     Statements.modSelf_mulmodR ∧
     Statements.modSelf_mulmodZero ∧
+    Statements.modSelf_addmodL ∧
+    Statements.modSelf_addmodR ∧
+    Statements.modSelf_addmodZero ∧
     Statements.collect_andAnd ∧
     Statements.collect_addSubLit ∧
     Statements.collect_addSub ∧
@@ -110,6 +118,8 @@ theorem all_proven :
     Statements.addSub_subNot ∧
     Statements.addSub_addZero ∧
     Statements.addSub_zeroAdd ∧
+    Statements.addSub_subSame ∧
+    Statements.addSub_subZero ∧
     Statements.shiftOut_shl ∧
     Statements.shiftOut_shr ∧
     Statements.shiftOut_shrShr ∧
@@ -172,7 +182,116 @@ theorem all_proven :
     Statements.exp_mod ∧
     Statements.exp_mulAnd ∧
     Statements.exp_and ∧
-    Statements.exp_two :=
+    Statements.exp_two ∧
+    Statements.order_gt ∧
+    Statements.order_geq ∧
+    Statements.order_ltZero ∧
+    Statements.order_zeroLeq ∧
+    Statements.order_leqMax ∧
+    Statements.order_maxLt ∧
+    Statements.order_ltSelf ∧
+    Statements.order_leqSelf ∧
+    Statements.order_litLt ∧
+    Statements.order_litGeq ∧
+    Statements.order_litLeq ∧
+    Statements.order_litGt ∧
+    Statements.bound_leqMaxL ∧
+    Statements.bound_leqMaxR ∧
+    Statements.bound_subLeq ∧
+    Statements.bound_leqZero ∧
+    Statements.bound_maxLitLt ∧
+    Statements.bound_ltAdd ∧
+    Statements.bound_leqAdd ∧
+    Statements.bound_addLt ∧
+    Statements.bound_addLeq ∧
+    Statements.bound_ltSub ∧
+    Statements.bound_leqSub ∧
+    Statements.bound_subLt ∧
+    Statements.iteOrder_eqIteBoth ∧
+    Statements.iteOrder_eqIteNone ∧
+    Statements.iteOrder_eqIteThen ∧
+    Statements.iteOrder_eqIteElse ∧
+    Statements.iteOrder_ltIteBoth ∧
+    Statements.iteOrder_ltIteNone ∧
+    Statements.iteOrder_ltIteThen ∧
+    Statements.iteOrder_ltIteElse ∧
+    Statements.iteOrder_iteLtBoth ∧
+    Statements.iteOrder_iteLtNone ∧
+    Statements.iteOrder_iteLtThen ∧
+    Statements.iteOrder_iteLtElse ∧
+    Statements.iteOrder_leqIteBoth ∧
+    Statements.iteOrder_leqIteNone ∧
+    Statements.iteOrder_leqIteThen ∧
+    Statements.iteOrder_leqIteElse ∧
+    Statements.iteOrder_iteLeqBoth ∧
+    Statements.iteOrder_iteLeqNone ∧
+    Statements.iteOrder_iteLeqThen ∧
+    Statements.iteOrder_iteLeqElse ∧
+    Statements.iteOrder_eqThen ∧
+    Statements.iteOrder_eqNotThen ∧
+    Statements.iteOrder_eqElse ∧
+    Statements.iteOrder_eqNotElse ∧
+    Statements.iteOrder_ltBoolLt ∧
+    Statements.iteOrder_ltBoolSlt ∧
+    Statements.iteOrder_ltBoolEq ∧
+    Statements.iteOrder_ltBoolIsZero ∧
+    Statements.propEq_add ∧
+    Statements.propEq_sub ∧
+    Statements.propEq_xor ∧
+    Statements.propEq_not ∧
+    Statements.propEq_addAdd ∧
+    Statements.propEq_notNot ∧
+    Statements.propEq_oneEq ∧
+    Statements.propEq_oneLt ∧
+    Statements.propEq_oneIsZero ∧
+    Statements.propEq_zeroIsZeroLt ∧
+    Statements.propEq_zeroIsZeroSlt ∧
+    Statements.propEq_zeroIsZeroEq ∧
+    Statements.propEq_zeroIsZeroIsZero ∧
+    Statements.propEq_zeroIsZero ∧
+    Statements.propEq_zeroEq ∧
+    Statements.propEq_zeroLt ∧
+    Statements.propEq_zeroSub ∧
+    Statements.propEq_zeroOr ∧
+    Statements.propEq_selfAdd ∧
+    Statements.propLogic_orNotAnd ∧
+    Statements.propLogic_orAndNot ∧
+    Statements.propLogic_leqOrZero ∧
+    Statements.propLogic_zeroOrLeq ∧
+    Statements.propLogic_leqOrGt ∧
+    Statements.propLogic_notTrue ∧
+    Statements.propLogic_notFalse ∧
+    Statements.propLogic_notNot ∧
+    Statements.propLogic_notGt ∧
+    Statements.propLogic_notGeq ∧
+    Statements.propLogic_notLt ∧
+    Statements.propLogic_notLeq ∧
+    Statements.propLogic_notAnd ∧
+    Statements.propLogic_notOr ∧
+    Statements.propLogic_notOneLt ∧
+    Statements.propLogic_notOneSlt ∧
+    Statements.propLogic_notOneEq ∧
+    Statements.propLogic_notOneIsZero ∧
+    Statements.propLogic_notZeroLt ∧
+    Statements.propLogic_notZeroSlt ∧
+    Statements.propLogic_notZeroEq ∧
+    Statements.propLogic_notZeroIsZero ∧
+    Statements.propLogic_falseAnd ∧
+    Statements.propLogic_andFalse ∧
+    Statements.propLogic_trueAnd ∧
+    Statements.propLogic_andTrue ∧
+    Statements.propLogic_trueOr ∧
+    Statements.propLogic_orTrue ∧
+    Statements.propLogic_orFalse ∧
+    Statements.propLogic_falseOr ∧
+    Statements.propLogic_andOrL ∧
+    Statements.propLogic_andOrR ∧
+    Statements.propLogic_orAndL ∧
+    Statements.propLogic_orAndR ∧
+    Statements.propLogic_implTrue ∧
+    Statements.propLogic_trueImpl ∧
+    Statements.propLogic_falseImpl ∧
+    Statements.propLogic_implSelf :=
   ⟨iszero_not3,
    iszero_not2Lt,
    iszero_not2Eq,
@@ -210,6 +329,10 @@ theorem all_proven :
    eq_leftAdd,
    eq_rightAdd,
    eq_leftSub,
+   eq_same,
+   eq_zero,
+   overflow_maxGeq,
+   overflow_maxLt,
    overflow_ltAdd,
    overflow_addLt,
    overflow_ltSub,
@@ -239,6 +362,9 @@ theorem all_proven :
    modSelf_mulmodL,
    modSelf_mulmodR,
    modSelf_mulmodZero,
+   modSelf_addmodL,
+   modSelf_addmodR,
+   modSelf_addmodZero,
    collect_andAnd,
    collect_addSubLit,
    collect_addSub,
@@ -279,6 +405,8 @@ theorem all_proven :
    addSub_subNot,
    addSub_addZero,
    addSub_zeroAdd,
+   addSub_subSame,
+   addSub_subZero,
    shiftOut_shl,
    shiftOut_shr,
    shiftOut_shrShr,
@@ -341,6 +469,115 @@ theorem all_proven :
    exp_mod,
    exp_mulAnd,
    exp_and,
-   exp_two⟩
+   exp_two,
+   order_gt,
+   order_geq,
+   order_ltZero,
+   order_zeroLeq,
+   order_leqMax,
+   order_maxLt,
+   order_ltSelf,
+   order_leqSelf,
+   order_litLt,
+   order_litGeq,
+   order_litLeq,
+   order_litGt,
+   bound_leqMaxL,
+   bound_leqMaxR,
+   bound_subLeq,
+   bound_leqZero,
+   bound_maxLitLt,
+   bound_ltAdd,
+   bound_leqAdd,
+   bound_addLt,
+   bound_addLeq,
+   bound_ltSub,
+   bound_leqSub,
+   bound_subLt,
+   iteOrder_eqIteBoth,
+   iteOrder_eqIteNone,
+   iteOrder_eqIteThen,
+   iteOrder_eqIteElse,
+   iteOrder_ltIteBoth,
+   iteOrder_ltIteNone,
+   iteOrder_ltIteThen,
+   iteOrder_ltIteElse,
+   iteOrder_iteLtBoth,
+   iteOrder_iteLtNone,
+   iteOrder_iteLtThen,
+   iteOrder_iteLtElse,
+   iteOrder_leqIteBoth,
+   iteOrder_leqIteNone,
+   iteOrder_leqIteThen,
+   iteOrder_leqIteElse,
+   iteOrder_iteLeqBoth,
+   iteOrder_iteLeqNone,
+   iteOrder_iteLeqThen,
+   iteOrder_iteLeqElse,
+   iteOrder_eqThen,
+   iteOrder_eqNotThen,
+   iteOrder_eqElse,
+   iteOrder_eqNotElse,
+   iteOrder_ltBoolLt,
+   iteOrder_ltBoolSlt,
+   iteOrder_ltBoolEq,
+   iteOrder_ltBoolIsZero,
+   propEq_add,
+   propEq_sub,
+   propEq_xor,
+   propEq_not,
+   propEq_addAdd,
+   propEq_notNot,
+   propEq_oneEq,
+   propEq_oneLt,
+   propEq_oneIsZero,
+   propEq_zeroIsZeroLt,
+   propEq_zeroIsZeroSlt,
+   propEq_zeroIsZeroEq,
+   propEq_zeroIsZeroIsZero,
+   propEq_zeroIsZero,
+   propEq_zeroEq,
+   propEq_zeroLt,
+   propEq_zeroSub,
+   propEq_zeroOr,
+   propEq_selfAdd,
+   propLogic_orNotAnd,
+   propLogic_orAndNot,
+   propLogic_leqOrZero,
+   propLogic_zeroOrLeq,
+   propLogic_leqOrGt,
+   propLogic_notTrue,
+   propLogic_notFalse,
+   propLogic_notNot,
+   propLogic_notGt,
+   propLogic_notGeq,
+   propLogic_notLt,
+   propLogic_notLeq,
+   propLogic_notAnd,
+   propLogic_notOr,
+   propLogic_notOneLt,
+   propLogic_notOneSlt,
+   propLogic_notOneEq,
+   propLogic_notOneIsZero,
+   propLogic_notZeroLt,
+   propLogic_notZeroSlt,
+   propLogic_notZeroEq,
+   propLogic_notZeroIsZero,
+   propLogic_falseAnd,
+   propLogic_andFalse,
+   propLogic_trueAnd,
+   propLogic_andTrue,
+   propLogic_trueOr,
+   propLogic_orTrue,
+   propLogic_orFalse,
+   propLogic_falseOr,
+   propLogic_andOrL,
+   propLogic_andOrR,
+   propLogic_orAndL,
+   propLogic_orAndR,
+   propLogic_implTrue,
+   propLogic_trueImpl,
+   propLogic_falseImpl,
+   propLogic_implSelf⟩
 
 end Hevm.Rules
