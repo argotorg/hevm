@@ -63,8 +63,10 @@ data Config = Config
   -- solver timeout. A branch the solver cannot decide is explored on both sides.
   , smtBranchTimeout :: Maybe Natural
   -- | Assume the results of every two keccaks of different inputs are at least
-  -- 'EVM.Keccak.Preimages.fieldOffsetWindow' apart, not only of those used as storage slots
+  -- 'keccakDistance' apart, not only of those used as storage slots
   , keccakDistanceAll :: Bool
+  -- | At least 'EVM.Keccak.Preimages.fieldOffsetWindow', which static simplification relies on
+  , keccakDistance   :: Natural
   }
   deriving (Show, Eq)
 
@@ -95,6 +97,7 @@ defaultConfig = Config
   , checkStaticBranches = False
   , smtBranchTimeout = Just 20
   , keccakDistanceAll = False
+  , keccakDistance = 256
   }
 
 -- Write to the console

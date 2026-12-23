@@ -145,18 +145,18 @@ congruenceProp (k1, k2) = PImpl (sameInput k1 k2) (PEq k1.hash k2.hash)
 
 
 -- | Assumptions about the given keccaks:
---   1. Output range: each is in [keccakMin, keccakMax], so that it does not collide with a
---      value type's storage slot.
+--   1. Output range: each is in [keccakMin, 2^256 - 1 - distance], so that it does not collide
+--      with a value type's storage slot, also with an offset below the distance added.
 --   2. Injectivity and congruence. Keccaks of inputs with concrete, short lengths are
 --      returned as 'byWords', for the SMT encoder to state both without pairs; the others
 --      get them for each pair (avoiding quantifiers).
---   3. Distance: the results of different inputs are at least 'fieldOffsetWindow' apart, so
+--   3. Distance: the results of different inputs are at least the given distance apart, so
 --      that the fields of different mappings and arrays do not overlap. Only for pairs whose
 --      keccaks satisfy @spaced@, e.g. those used as storage slots: it is two 256-bit
 --      subtractions per pair. A concrete keccak used as a slot is usually a literal by now, so
 --      a symbolic keccak satisfying @spaced@ is kept apart from every concrete one.
-keccakAssumptions :: (Expr EWord -> Bool) -> Map.Map Int (Expr Buf) -> [Expr EWord] -> KeccakAssumptions
-keccakAssumptions spaced env keccaks = KeccakAssumptions (injectivity <> congruence <> minValue <> minDiffOfPairs) byWords
+keccakAssumptions :: W256 -> (Expr EWord -> Bool) -> Map.Map Int (Expr Buf) -> [Expr EWord] -> KeccakAssumptions
+keccakAssumptions distance spaced env keccaks = KeccakAssumptions (injectivity <> congruence <> minValue <> minDiffOfPairs) byWords
   where
     -- Concrete hash values are asserted separately by the SMT encoder.
     (concrete, symbolic) = partition (isConcrete . fst) [(concretizeKeccakParam k, spaced k) | k <- keccaks]
@@ -185,15 +185,15 @@ keccakAssumptions spaced env keccaks = KeccakAssumptions (injectivity <> congrue
     minValue = map (minProp . fst) symbolic
       where
         minProp :: Expr EWord -> Prop
-        minProp k@(Keccak _) = PAnd (PGEq k (Lit keccakMin)) (PLEq k (Lit keccakMax))
+        minProp k@(Keccak _) = PAnd (PGEq k (Lit keccakMin)) (PLEq k (Lit (maxBound - distance)))
         minProp _ = internalError "expected keccak expression"
     minDiffOfPairs = map minDistance spacedPairs
      where
       minDistance :: (KeccakInput, KeccakInput) -> Prop
       minDistance (ka, kb) = PImpl (PNeg (sameInput ka kb)) (PAnd req1 req2)
         where
-          req1 = (PGEq (Sub ka.hash kb.hash) (Lit fieldOffsetWindow))
-          req2 = (PGEq (Sub kb.hash ka.hash) (Lit fieldOffsetWindow))
+          req1 = (PGEq (Sub ka.hash kb.hash) (Lit distance))
+          req2 = (PGEq (Sub kb.hash ka.hash) (Lit distance))
 
 concretizeKeccakParam :: Expr EWord -> Expr EWord
 concretizeKeccakParam (Keccak buf) = Keccak (concKeccakSimpExpr buf)

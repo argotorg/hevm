@@ -910,7 +910,7 @@ exec1 conf = do
                   then accessStorage self x finalizeLoad
                   else let slot = HashCons.hashConsExpr (Expr.concKeccakOnePass x)
                            preMap = Preimages.fromRecorded vm.keccakPreImgs
-                       in finalizeLoad $ HashCons.hashConsExpr (Expr.readStorage' slot (Expr.filterStoreByReadSlot preMap slot this.storage))
+                       in finalizeLoad $ HashCons.hashConsExpr (Expr.readStorageWithin' (pathSlotLimits vm.constraints) slot (Expr.filterStoreByReadSlot preMap slot this.storage))
 
                 concreteRead :: EVM t () = do
                   acc <- accessStorageForGas self (forceLit x)
@@ -1691,12 +1691,18 @@ accessConcreteStorage storage slot' =
     (ConcreteStore m) -> fromMaybe 0 $ Map.lookup slot' m
     _ -> internalError "Storage must be concrete"
 
+-- | An array's bounds check tells which writes to it cannot reach another slot
+pathSlotLimits :: (?conf :: Config) => [Prop] -> Expr.SlotLimits
+pathSlotLimits = Expr.slotLimits (fromIntegral ?conf.keccakDistance)
+
 accessStorage :: forall t . (?conf :: Config, VMOps t, Typeable t) => Expr EAddr
   -> Expr EWord
   -> (Expr EWord -> EVM t ())
   -> EVM t ()
 accessStorage addr slot continue = do
+  limits <- pathSlotLimits <$> use #constraints
   let slotConc = Expr.concKeccakSimpExpr slot
+      readSlot = Expr.readStorageWithin limits
   use (#env % #contracts % at addr) >>= \case
     Just c ->
       -- Try first without concretization. Then if we get a Just, with concretization
@@ -1704,8 +1710,8 @@ accessStorage addr slot continue = do
       -- --> This is because readStorage can do smart rewrites, but only in case
       --     the expression is of a particular format, which can be destroyed by simplification.
       --     However, without concretization, it may not find things that are actually in the storage
-      case readStorage slot c.storage of
-        Just x -> case readStorage slotConc c.storage of
+      case readSlot slot c.storage of
+        Just x -> case readSlot slotConc c.storage of
           Just v@(Lit _) -> continue v
           Just _ | not c.external -> continue x
           _ -> rpcCall c slotConc
@@ -1745,18 +1751,20 @@ accessStorage addr slot continue = do
         _ -> Expr.readStorage' slot st
 
 accessTStorage
-  :: VMOps t => Expr EAddr
+  :: (?conf :: Config, VMOps t) => Expr EAddr
   -> Expr EWord
   -> (Expr EWord -> EVM t ())
   -> EVM t ()
 accessTStorage addr slot continue = do
+  limits <- pathSlotLimits <$> use #constraints
   let slotConc = Expr.concKeccakSimpExpr slot
+      readSlot = Expr.readStorageWithin limits
   use (#env % #contracts % at addr) >>= \case
     Just c ->
       -- Try first without concretization. Then if we get a Just, with concretization
       -- See `accessStorage` for more details
-      case readStorage slot c.tStorage of
-        Just x -> case readStorage slotConc c.tStorage of
+      case readSlot slot c.tStorage of
+        Just x -> case readSlot slotConc c.tStorage of
           Just _ -> continue x
           Nothing -> continue $ Lit 0
         Nothing -> continue $ Lit 0

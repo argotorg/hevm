@@ -287,10 +287,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The simplifier cancels addends common to both sides of a subtraction.
 - Reads from buffers written at offsets from the same symbolic pointer skip
   the writes they are disjoint from and resolve the writes they hit.
+- Storage reads use the path conditions, such as an array's bounds check, to skip
+  array writes that cannot reach the slot.
+- `--keccak-distance N` sets how far apart the keccaks used as storage slots are
+  assumed to be (default 256). Raise it for arrays that take up more slots.
 - Path merging keeps stack slots that both branches leave equal as they are,
   instead of simplifying an ITE of them.
 
 ## Fixed
+- Storage simplification and decomposition keep potentially overlapping writes
+  when an array offset is too large or has no known upper bound. Dropping such
+  writes could cause a false pass (#1300).
 - When the solver finds no possible call target, hevm stops exploring that
   path. This avoids spurious symbolic call failures and unnecessary forks
   with `--only-deployed` (#1292).

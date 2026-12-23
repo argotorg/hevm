@@ -87,6 +87,10 @@ module EVM.Expr
 
     -- * Storage
   , readStorage'
+  , readStorageWithin
+  , readStorageWithin'
+  , SlotLimits(..)
+  , slotLimits
   , readStorage
   , filterStoreByReadSlot
   , writeStorage
@@ -108,6 +112,7 @@ module EVM.Expr
   , safeToDecomposeProp
   , decomposeStorage
   , decomposeStorageProps
+  , decomposeStoragePropsWithin
   , accessedLogicalStores
 
     -- * Simplification
@@ -183,7 +188,7 @@ import Witch (unsafeInto, into, tryInto)
 import Data.Containers.ListUtils (nubOrd)
 
 import EVM.HashCons qualified as HC
-import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax)
+import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
 import EVM.Traversals
 import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import Data.Functor.Identity (Identity(..))
@@ -1224,7 +1229,10 @@ simplifyReads = \case
 
 
 readStorage' :: Expr EWord -> Expr Storage -> Expr EWord
-readStorage' loc store = case readStorage loc store of
+readStorage' = readStorageWithin' (slotLimits fieldOffsetWindow [])
+
+readStorageWithin' :: SlotLimits -> Expr EWord -> Expr Storage -> Expr EWord
+readStorageWithin' limits loc store = case readStorageWithin limits loc store of
                            -- an empty ConcreteStore is total: every slot, even a symbolic one,
                            -- reads 0. Not in readStorage: accessStorage needs the Nothing/SLoad
                            -- results there to drive lazy RPC slot fetching (partial caches).
@@ -1263,7 +1271,11 @@ data Aliasing = SameSlot | DistinctSlot | MayAlias
 -- When a write blocks the read, the writes below it that cannot alias the slot, or are
 -- overwritten by a write above them, are dropped from the returned SLoad.
 readStorage :: Expr EWord -> Expr Storage -> Maybe (Expr EWord)
-readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
+readStorage = readStorageWithin (slotLimits fieldOffsetWindow [])
+
+-- | 'readStorage', whose result is only valid where the props of the limits hold
+readStorageWithin :: SlotLimits -> Expr EWord -> Expr Storage -> Maybe (Expr EWord)
+readStorageWithin limits w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
   where
     go :: Expr EWord -> Expr Storage -> Maybe (Expr EWord)
     go slot s@(GVar _) = Just $ SLoad slot s
@@ -1291,8 +1303,8 @@ readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
       (Lit _, Lit _) -> DistinctSlot
       (a, b) | Just x <- concreteSlot a, Just y <- concreteSlot b ->
         if x == y then SameSlot else DistinctSlot
-      -- DistinctSlot keccaks are at least 256 apart under keccakAssumptions.
-      (keccakBase -> Just a, keccakBase -> Just b)
+      -- Distinct hashes are separated by at least the window.
+      (boundedKeccakSlot limits -> Just (a, _), boundedKeccakSlot limits -> Just (b, _))
         | keccakInputsDiffer a b -> DistinctSlot
       (a, b) | surelyEqual a b -> SameSlot
       (a, b) | surelyNotEqual a b -> DistinctSlot
@@ -1301,28 +1313,8 @@ readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
       (MappingSlot idA _, MappingSlot idB _)       | isMap' idB, isMap' idA, idsDontMatch idA idB  -> DistinctSlot
       (MappingSlot idA keyA, MappingSlot idB keyB) | isMap' idB, isMap' idA, surelyNotEqual keyA keyB -> DistinctSlot
 
-      -- special case of array + map -> skip write
-      (ArraySlotWithOffs idA _, Keccak k)          | isMap k, isArray idA -> DistinctSlot
-      (ArraySlotWithOffs2 idA _ _, Keccak k)       | isMap k, isArray idA -> DistinctSlot
-      (ArraySlotZero idA, Keccak k)                | isMap k, isArray idA -> DistinctSlot
-
-      -- special case of map + array -> skip write
-      (Keccak k, ArraySlotWithOffs idA _)          | isMap k, isArray idA -> DistinctSlot
-      (Keccak k, ArraySlotWithOffs2 idA _ _)       | isMap k, isArray idA -> DistinctSlot
-      (ArraySlotWithOffs idA _, Keccak k)          | isMap k, isArray idA -> DistinctSlot
-      (ArraySlotWithOffs2 idA _ _, Keccak k)       | isMap k, isArray idA -> DistinctSlot
-
-      -- Fixed SMALL value will never match Keccak (well, it might, but that's VERY low chance)
-      (Lit a, Keccak _) | a < 256 -> DistinctSlot
-      (Keccak _, Lit a) | a < 256 -> DistinctSlot
-
-      -- the chance of adding a value <= 2^32 to any given keccack output
-      -- leading to an overflow is effectively zero. the chance of an overflow
-      -- occurring here is 2^32/2^256 = 2^-224, which is close enough to zero
-      -- for our purposes. This lets us completely simplify reads from write
-      -- chains involving writes to arrays at literal offsets.
-      (Lit a, Add (Lit b) (Keccak _)) | a < 256, b < maxW32 -> DistinctSlot
-      (Add (Lit a) (Keccak _) ,Lit b) | b < 256, a < maxW32 -> DistinctSlot
+      (Lit a, boundedKeccakSlot limits -> Just _) | a < 256 -> DistinctSlot
+      (boundedKeccakSlot limits -> Just _, Lit b) | b < 256 -> DistinctSlot
 
       -- Finding two Keccaks that are < 256 away from each other should be VERY hard
       -- This simplification allows us to deal with maps of structs
@@ -1330,22 +1322,7 @@ readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
       (Add (Lit a2) (Keccak _), (Keccak _)) | a2 > 0, a2 < 256 -> DistinctSlot
       ((Keccak _), Add (Lit b2) (Keccak _)) | b2 > 0, b2 < 256 -> DistinctSlot
 
-      -- zero offs vs zero offs
-      (ArraySlotZero idA, ArraySlotZero idB)                   | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-
-      -- zero offs vs non-zero offs
-      (ArraySlotZero idA, ArraySlotWithOffs idB _)             | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-      (ArraySlotZero idA, ArraySlotWithOffs idB (Lit offB))    | isArray idA, idA == idB, offB /= 0  -> DistinctSlot
-      (ArraySlotZero idA, ArraySlotWithOffs2 idB _ _)          | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-
-      -- non-zero offs vs zero offs
-      (ArraySlotWithOffs idA _, ArraySlotZero idB)             | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-      (ArraySlotWithOffs idA (Lit offA), ArraySlotZero idB)    | isArray idA, idA == idB, offA /= 0  -> DistinctSlot
-
-      -- non-zero offs vs non-zero offs, different ids
-      (ArraySlotWithOffs idA _, ArraySlotWithOffs idB _)       | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-
-      -- non-zero offs vs non-zero offs, same ids
+      -- Within the same array only the difference of the offsets matters.
       (ArraySlotWithOffs idA a, ArraySlotWithOffs idB b)                       | isArray idA, idA == idB,
         surelyNotEqual a b -> DistinctSlot
       (ArraySlotWithOffs idB offB2, ArraySlotWithOffs2 idA offA1 offA2)        | isArray idA, idA == idB,
@@ -1378,16 +1355,8 @@ readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
       writeWord i . Lit <$> concreteSlot v <*> concreteBuf b
     concreteBuf _ = Nothing
 
-    maxW32 :: W256
-    maxW32 = into (maxBound :: Word32)
-    keccakBase :: Expr EWord -> Maybe (Expr Buf)
-    keccakBase (Keccak buf) = Just buf
-    keccakBase (Add (Lit off) (Keccak buf)) | off < 256 = Just buf
-    keccakBase _ = Nothing
     isArray :: ByteString -> Bool
     isArray b = BS.length b == 32
-    isMap :: Expr Buf -> Bool
-    isMap b = bufLength b == Lit 64
     isMap' :: ByteString -> Bool
     isMap' b = BS.length b == 64
     surelyNotEqual :: Expr EWord -> Expr EWord -> Bool
@@ -1423,6 +1392,30 @@ pattern ArraySlotWithOffs2 id offs1 offs2 = Add (Lit offs1) (Add offs2 (Keccak (
 -- special pattern to match the 0th element because the `Add` term gets simplified out
 pattern ArraySlotZero :: ByteString -> Expr EWord
 pattern ArraySlotZero id = Keccak (ConcreteBuf id)
+
+-- | How far apart distinct hashes are assumed to be, and the known bounds on array offsets
+data SlotLimits = SlotLimits
+  { window :: W256
+  , bounds :: Map.Map (Expr EWord) Bounds
+  }
+
+slotLimits :: W256 -> [Prop] -> SlotLimits
+slotLimits window props = SlotLimits { window, bounds = propBounds props }
+
+-- | Split a hashed storage key only when the entire offset fits within the
+-- assumed distance between distinct hashes. Larger offsets can alias other stores.
+boundedKeccakSlot :: SlotLimits -> Expr EWord -> Maybe (Expr Buf, Expr EWord)
+boundedKeccakSlot limits = \case
+  Keccak buf -> Just (buf, Lit 0)
+  Add off (Keccak buf) -> bounded buf off
+  Add c@(Lit _) (Add off (Keccak buf)) -> bounded buf (Add c off)
+  _ -> Nothing
+  where
+    bounded buf off
+      | maybe False (< limits.window) (upperBound off) = Just (buf, off)
+      | upperWithBounds limits.bounds (simplifyNoLitToKeccak off) < limits.window = Just (buf, off)
+      | otherwise = Nothing
+
 -- checks if two mapping ids match or not
 idsDontMatch :: ByteString -> ByteString -> Bool
 idsDontMatch a b = BS.length a >= 64 && BS.length b >= 64 && diff32to64Byte a b
@@ -1521,8 +1514,8 @@ safeToDecomposeProp p = isJust $ mapPropM' findPEqStore p
 
 -- | A logical sub-store of the storage of a contract
 -- | Turns a storage slot expression into a pair (logical store, index within that store)
-inferLogicalStore :: Expr EWord -> Maybe (LogicalStore, Expr EWord)
-inferLogicalStore = \case
+inferLogicalStore :: SlotLimits -> Expr EWord -> Maybe (LogicalStore, Expr EWord)
+inferLogicalStore limits = \case
   Lit a | a >= 256 -> Nothing
   Lit a -> Just (SmallSlots, Lit a)
   -- maps
@@ -1533,23 +1526,19 @@ inferLogicalStore = \case
     Just (MapStore idx, key)
   (MappingSlot idx key) | BS.length idx == 64 -> Just (MapStore $ idxToWord idx, key)
   -- arrays
-  (ArraySlotWithOffs idx offset) | BS.length idx == 32 -> Just (ArrayStore $ idxToWord64 idx, offset)
-  (ArraySlotWithOffs2 idx offs1 offs2) | BS.length idx == 32 -> Just (ArrayStore $ idxToWord64 idx, Add (Lit offs1) offs2)
-  (ArraySlotZero idx) | BS.length idx == 32 -> Just (ArrayStore $ idxToWord64 idx, Lit 0)
+  (boundedKeccakSlot limits -> Just (ConcreteBuf idx, off)) | BS.length idx == 32 ->
+    Just (ArrayStore $ idxToWord idx, off)
   _ -> Nothing
   where
     idxToWord :: ByteString -> W256
     idxToWord = W256 . word256 . (BS.takeEnd 32)
-    -- Arrays take the whole `id` and keccak it. It's supposed to be 64B
-    idxToWord64 :: ByteString -> W256
-    idxToWord64 = W256 . word256 . (BS.takeEnd 64)
 
 -- | Splits storage into logical sub-stores: the small slots (Lit < 256), and one per mapping and
 --  per array. A read then only sees the writes to its own logical store, since slots of
 --  different logical stores are assumed never to alias.
 --
 --  Returns Nothing if the key of the read, or of a write below it, is not one of
---  Lit < 256, MappingSlot, ArraySlotWithOffs, ArraySlotWithOffs2, ArraySlotZero.
+--  Lit < 256, a mapping slot, or an array slot with an offset below the window.
 --  The rewrites done by `readStorage`, which runs before this, try to get keys into that shape.
 --
 --  We do NOT rewrite stand-alone `SStore`-s (i.e. SStores that are not read), since
@@ -1558,7 +1547,10 @@ inferLogicalStore = \case
 --
 --  Only sound when applied to all the reads of a query at once: use `decomposeStorageProps`
 decomposeStorage :: Expr a -> Maybe (Expr a)
-decomposeStorage = go
+decomposeStorage = decomposeStorageWithin (slotLimits fieldOffsetWindow [])
+
+decomposeStorageWithin :: SlotLimits -> Expr a -> Maybe (Expr a)
+decomposeStorageWithin limits = go
   where
     go :: Expr a -> Maybe (Expr a)
     go (SLoad key store) = tryRewrite key store
@@ -1574,7 +1566,7 @@ decomposeStorage = go
     -- The store id is Nothing for the small slots, which keep the name of the original store
     inferLogicalIdx :: Expr EWord -> Maybe (Maybe W256, Expr EWord)
     inferLogicalIdx k = do
-      (store, key) <- inferLogicalStore k
+      (store, key) <- inferLogicalStore limits k
       pure $ case store of
         SmallSlots -> (Nothing, key)
         ArrayStore idx -> (Just idx, key)
@@ -1611,23 +1603,27 @@ decomposeStorage = go
 
 -- | Decomposes the storage of all the props, or of none of them
 decomposeStorageProps :: [Prop] -> Maybe [Prop]
-decomposeStorageProps props
-  | all safeToDecomposeProp props && noSlotClash = mapPropsSharedM decomposeStorage (map hashConsProp props)
+decomposeStorageProps = decomposeStoragePropsWithin fieldOffsetWindow
+
+decomposeStoragePropsWithin :: W256 -> [Prop] -> Maybe [Prop]
+decomposeStoragePropsWithin window props
+  | all safeToDecomposeProp props && noSlotClash = mapPropsSharedM (decomposeStorageWithin (slotLimits window props)) (map hashConsProp props)
   | otherwise = Nothing
   where
     -- A logical store is named by its slot alone, so an array and a mapping on the same slot
     -- would be merged into one. Solidity never lays storage out like that, other bytecode can
     noSlotClash = Set.disjoint (Set.fromList [i | ArrayStore i <- stores]) (Set.fromList [i | MapStore i <- stores])
-    stores = accessedLogicalStores props
+    stores = accessedLogicalStores window props
 
 -- | The logical stores that the storage reads and writes of the props access
-accessedLogicalStores :: [Prop] -> [LogicalStore]
-accessedLogicalStores = concatMap (foldPropOnce accessed [])
+accessedLogicalStores :: W256 -> [Prop] -> [LogicalStore]
+accessedLogicalStores window props = concatMap (foldPropOnce accessed []) props
   where
+    limits = slotLimits window props
     accessed :: Expr a -> [LogicalStore]
     accessed = \case
-      SLoad k _ -> fst <$> maybe [] pure (inferLogicalStore k)
-      SStore k _ _ -> fst <$> maybe [] pure (inferLogicalStore k)
+      SLoad k _ -> fst <$> maybe [] pure (inferLogicalStore limits k)
+      SStore k _ _ -> fst <$> maybe [] pure (inferLogicalStore limits k)
       _ -> []
 
 -- | Simple recursive match based AST simplification

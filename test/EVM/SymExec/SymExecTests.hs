@@ -457,6 +457,8 @@ storageDecompositionTests = testGroup "Storage decomposition"
           uint[] a;
           function prove_array(uint x, uint v1, uint y, uint v2) public {
               require(v1 != v2);
+              x &= 255;
+              y &= 255;
               a[x] = v1;
               a[y] = v2;
               assert(a[x] == a[y]);
@@ -476,7 +478,7 @@ storageDecompositionTests = testGroup "Storage decomposition"
               require(v1 != v2);
               balances[x] = v1+1;
               balances[y] = v1+2;
-              a[x] = v1;
+              a[x & 255] = v1;
               assert(balances[x] != balances[y]);
           }
         }
@@ -516,6 +518,7 @@ storageDecompositionTests = testGroup "Storage decomposition"
         contract MyContract {
           uint[] arr;
           function prove_mixed(uint val) public {
+            val &= 127;
             arr[val] = 5;
             arr[val+1] = val+5;
             assert(arr[val] == arr[val+1]);

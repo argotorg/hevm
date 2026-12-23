@@ -81,7 +81,7 @@ genFoldedMappingLoad = do
 -- GenDecomposableLoad
 -- Loads over chains of writes that storage decomposition must handle: small slots, arrays and
 -- mappings mixed, over a concrete or abstract base. Written values can themselves be loads.
--- Array offsets are Lit or Var "i0"/"i1".
+-- The array index and any additional field offset must fit in the 256-slot window.
 newtype GenDecomposableLoad = GenDecomposableLoad (Expr EWord)
   deriving (Show, Eq)
 
@@ -116,8 +116,8 @@ genDecomposableKey :: Gen (Expr EWord)
 genDecomposableKey = oneof
   [ Lit . fromIntegral <$> chooseInt (0, 3)
   , Expr.ArraySlotZero <$> slotId 32 (1, 3)
-  , Expr.ArraySlotWithOffs <$> slotId 32 (1, 3) <*> oneof [smallLit (1, 3), Var <$> elements ["i0", "i1"]]
-  , Expr.ArraySlotWithOffs2 <$> slotId 32 (1, 3) <*> (fromIntegral <$> chooseInt (1, 3)) <*> (Var <$> elements ["i0", "i1"])
+  , Expr.ArraySlotWithOffs <$> slotId 32 (1, 3) <*> oneof [smallLit (1, 3), index]
+  , Expr.ArraySlotWithOffs2 <$> slotId 32 (1, 3) <*> elements [1, 2, 3] <*> index
   -- decomposition identifies a store by its slot alone, so an array and a mapping must not share one
   , Expr.MappingSlot <$> slotId 64 (4, 5) <*> oneof [smallLit (0, 3), Var <$> elements ["k0", "k1"]]
   -- a mapping access with a concrete key, as it looks once the preimage is folded: key || slot
@@ -125,6 +125,7 @@ genDecomposableKey = oneof
   ]
   where
     smallLit range = Lit . fromIntegral <$> chooseInt range
+    index = And (Lit 127) . Var <$> elements ["i0", "i1"]
 
 -- GenDecomposableProps
 -- Props over decomposable loads. Some contain what decomposition must back off from: a key of an
@@ -138,6 +139,7 @@ instance Arbitrary GenDecomposableProps where
       [ (5, pure (genDecomposableKey, pure []))
       , (2, pure (frequency [(10, genDecomposableKey), (1, genOddKey)], frequency [(2, pure []), (1, pure <$> genUndecomposableProp)]))
       , (3, pure (frequency [(4, genDecomposableKey), (1, genClashKey)], pure []))
+      , (3, pure (frequency [(4, genDecomposableKey), (2, genIndexedKey)], pure [PLT (Var i) (Lit 100) | i <- ["i0", "i1"]]))
       ]
     let load = genLoadOver genKey 1
     n <- chooseInt (1, 3)
@@ -145,10 +147,34 @@ instance Arbitrary GenDecomposableProps where
     oddProp <- genOddProp
     GenDecomposableProps <$> shuffle (props <> oddProp)
 
+-- an array element whose index only the props can bound
+genIndexedKey :: Gen (Expr EWord)
+genIndexedKey = do
+  i <- Var <$> elements ["i0", "i1"]
+  arr <- slotId 32 (1, 3)
+  elements [ Expr.ArraySlotWithOffs arr i, Expr.ArraySlotWithOffs arr (Mul (Lit 2) i)
+           , Expr.ArraySlotWithOffs2 arr 1 (Mul (Lit 2) i) ]
+
+-- GenPathBoundedLoad
+-- A load over array writes at indices that props bound, or not, and the keccak distance to assume
+newtype GenPathBoundedLoad = GenPathBoundedLoad (W256, [Prop], Expr EWord, Expr Storage)
+  deriving (Show, Eq)
+
+instance Arbitrary GenPathBoundedLoad where
+  arbitrary = do
+    props <- concat <$> mapM bound ["i0", "i1"]
+    distance <- elements [256, 1024]
+    genLoadOver (frequency [(1, genDecomposableKey), (1, genIndexedKey)]) 0 >>= \case
+      SLoad key store -> pure $ GenPathBoundedLoad (distance, props, key, store)
+      _ -> internalError "genLoadOver makes loads"
+    where
+      bound i = frequency [(1, pure []), (4, (\n -> [PLT (Var i) (Lit n)]) <$> elements [5, 127, 128, 129, 256, 257, 511, 512, 1024, 1025])]
+
 genOddKey :: Gen (Expr EWord)
 genOddKey = elements
   [ Var "x"
   , Lit 1000
+  , Expr.ArraySlotWithOffs (word256Bytes 1) (Var "i0")
   -- a mapping at a symbolic slot
   , Keccak (WriteWord (Lit 32) (Var "s") (WriteWord (Lit 0) (Var "k0") (ConcreteBuf (BS.replicate 64 0))))
   -- ids of the wrong length
