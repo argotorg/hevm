@@ -7,7 +7,7 @@ Proofs that the facts hevm relies on hold for all 256-bit words.
 | `Hevm/Word.lean` | EVM word operations over `BitVec 256` |
 | `Hevm/Spec.lean` | they agree with [evm-semantics](https://github.com/powdr-labs/evm-semantics) |
 | `Hevm/AbstractLemmas/` | the solver lemmas, from `schema` in `src/EVM/SMT/AbstractLemmas.hs` |
-| `Hevm/Rules/` | simplifier rules, from `tables` and `propTables` in `src/EVM/Rules.hs` |
+| `Hevm/Rules/` | simplifier rules, from `tables`, `propTables` and `analyses` in `src/EVM/Rules.hs` |
 | `unproven.txt` | generated, the simplifier clauses without a proof |
 | `Checks.lean` | the axioms the proofs use |
 
@@ -22,12 +22,15 @@ nix develop .#lean -c sh -c "cd lean && lake build"
 
 ## Adding or changing a lemma or rule
 
-1. Edit `tables` or `propTables`; or `schema`, and `collectLemmas` for when a lemma fires.
+1. Edit `tables`, `propTables` or `analyses`; or `schema`, and `collectLemmas` for when a lemma fires.
 2. Run `nix develop -c -- test/scripts/lean-export.sh`. The test `lean-statements-current` fails until you do.
 3. Prove the new statement in `Proofs.lean`.
 
 A new simplifier clause outside the tables has to be added to `unproven.txt`, by the same script. Prefer a
 table rule: the list should only get shorter.
+
+The rules of an analysis assume that the bounds of the operands are correct and conclude that the bound of
+the term is. `aOnes`, `aLow` and `aHigh` in a statement are what the analyses found for `a`.
 
 What the proofs do not cover: the clauses in `unproven.txt`, the Template Haskell that
 compiles the tables, the smart constructors it calls, rendering a schema to SMT-LIB, the few premises

@@ -7,13 +7,16 @@
    The generated code refers to the smart constructors of "EVM.Expr", so it can
    only be spliced there.
 -}
-module EVM.Rules.TH (compileTable, compilePropTable, operator, connective, Term(..), termVars) where
+module EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, boundsUsed, operator, connective, Term(..), termVars) where
 
 import Prelude hiding (LT, GT)
 
+import Control.Monad (forM)
 import Control.Monad.State.Strict (StateT(..), runStateT, modify', gets, lift)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Typeable (gcast)
@@ -31,6 +34,22 @@ compilePropTable = compile P
 
 data Term = W (Expr EWord) | P Prop
 
+-- | @\\own -> \\case ...@, the bound of a term, where @own@ is the same analysis on
+-- the operands
+compileAnalysis :: Analysis -> Q Exp
+compileAnalysis (Analysis bound t) = do
+  own <- newName "own"
+  let analysis b = if b == bound then varE own else analysisFunction b
+      unbounded = case bound of Low -> [| 0 |]; _ -> [| maxBound |]
+  lamE [varP own] $ lamCaseE $
+    fmap (ruleWith analysis id (\vars -> value vars . (.rhs)) W) t.rules <> [match wildP (normalB unbounded) []]
+
+analysisFunction :: Bound -> Q Exp
+analysisFunction = varE . mkName . ("EVM.Expr." <>) . \case
+  Ones -> "possibleOnes"
+  Low -> "lowerBound"
+  High -> "highestValue"
+
 compile :: (t -> Term) -> Table t -> Q Exp
 compile toTerm t = lamCaseE (fmap (rule toTerm) t.rules <> [match wildP (normalB [| Nothing |]) []])
 
@@ -40,16 +59,28 @@ data Vars = Vars
   }
 
 rule :: (t -> Term) -> Rule t -> Q Match
-rule toTerm r = do
+rule toTerm = ruleWith analysisFunction (\e -> [| Just $e |]) (\vars r -> buildOf vars (toTerm r.rhs)) toTerm
+
+ruleWith :: (Bound -> Q Exp) -> (Q Exp -> Q Exp) -> (Map Text Name -> Rule t -> Q Exp) -> (t -> Term) -> Rule t -> Q Match
+ruleWith analysis wrap buildRhs toTerm r = do
   (p, vars) <- runStateT (patOf (toTerm r.lhs)) (Vars mempty [])
-  let same = [ [| $(varE x) == $(varE y) |] | (x, y) <- reverse vars.equal ]
-      guards = same <> fmap (sideCond vars.bound) r.side
-      result = [| Just $(buildOf vars.bound (toTerm r.rhs)) |]
+  bounds <- forM (boundsUsed toTerm r) $ \(v, b) -> do
+    n <- newName "bound"
+    pure (v <> T.pack (show b), n, valD (varP n) (normalB [| $(analysis b) $(varE (vars.bound Map.! v)) |]) [])
+  let names = vars.bound <> Map.fromList [ (v, n) | (v, n, _) <- bounds ]
+      same = [ [| $(varE x) == $(varE y) |] | (x, y) <- reverse vars.equal ]
+      guards = same <> fmap (sideCond names) r.side
+      result = wrap (buildRhs names r)
       body = if null guards then normalB result
              else guardedB [normalGE (foldr1 (\x y -> [| $x && $y |]) guards) result]
       used = termVars (toTerm r.rhs) <> concat [ varsOf x <> varsOf y | Rel _ x y <- r.side ]
+             <> fmap fst (boundsUsed toTerm r)
       unused = [ n | (v, n) <- Map.toList vars.bound, v `notElem` used, n `notElem` concat [[x, y] | (x, y) <- vars.equal] ]
-  match (pure (blank unused p)) body []
+  match (pure (blank unused p)) body [ dec | (_, _, dec) <- bounds ]
+
+-- | The variables whose bounds a rule refers to
+boundsUsed :: (t -> Term) -> Rule t -> [(Text, Bound)]
+boundsUsed toTerm r = nubOrd (mapMaybe boundOf (concat [ varsOf x <> varsOf y | Rel _ x y <- r.side ] <> termVars (toTerm r.rhs)))
 
 -- | Variables nothing refers to, as wildcards, or GHC warns about them
 blank :: [Name] -> Pat -> Pat
@@ -163,6 +194,7 @@ operator = \case
   Or a b -> Just ('Or, "or", [a, b])
   Xor a b -> Just ('Xor, "xor", [a, b])
   Not a -> Just ('Not, "not", [a])
+  CLZ a -> Just ('CLZ, "clz", [a])
   SEx a b -> Just ('SEx, "sex", [a, b])
   SDiv a b -> Just ('SDiv, "sdiv", [a, b])
   SMod a b -> Just ('SMod, "smod", [a, b])

@@ -52,4 +52,9 @@ def umax (a b : Word) : Word := if a ≤ b then b else a
 /-- `ITE` takes the first branch for any nonzero condition. -/
 def ite (c t f : Word) : Word := if c = 0 then f else t
 
+/-- `a` has no bit outside `m`. -/
+def Ones (a m : Word) : Prop := a &&& m = a
+def Low (a l : Word) : Prop := l ≤ a
+def High (a h : Word) : Prop := a ≤ h
+
 end Hevm

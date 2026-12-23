@@ -190,8 +190,9 @@ import Data.Containers.ListUtils (nubOrd)
 
 import EVM.HashCons qualified as HC
 import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
-import EVM.Rules hiding (Table)
-import EVM.Rules.TH (compileTable, compilePropTable)
+import EVM.Rules hiding (Table, Bound(..))
+import EVM.Rules qualified as Rules
+import EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis)
 import EVM.Traversals
 import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import Data.Functor.Identity (Identity(..))
@@ -532,74 +533,25 @@ readBytes (Prelude.min 32 -> n) idx buf
 
 -- | Static upper bound on a word expression (unsigned, no wrap), or Nothing.
 upperBound :: Expr EWord -> Maybe W256
-upperBound e = case (simplifyNoLitToKeccak e) of
-  Lit n         -> Just n
-  And (Lit m) _ -> Just m
-  Mod _ (Lit b)
-    | b == 0    -> Just 0
-    | otherwise -> Just (b - 1)
-  Div a (Lit b)
-    | b == 0    -> Just 0
-    | otherwise -> upperBound a >>= \ua -> Just (ua `Prelude.div` b)
-  Mul (Lit a) b -> mulBound a b
-  Add (Lit a) b -> addBound a b
-  SHR (Lit n) b
-    | n >= 256  -> Just 0
-    | otherwise -> upperBound b >>= \ub ->
-        Just (ub `shiftR` fromIntegral n)
-  _ -> Nothing
-  where
-    mulBound a b
-      | a == 0    = Just 0
-      | otherwise = upperBound b >>= \ub ->
-          if ub == 0 then Just 0
-          else if ub <= (maxBound :: W256) `Prelude.div` a then Just (a * ub)
-          else Nothing
-    addBound a b = upperBound b >>= \ub ->
-      if a <= (maxBound :: W256) - ub then Just (a + ub) else Nothing
+upperBound e = case highestValue e of
+  u | u == maxLit -> Nothing
+    | otherwise -> Just u
+
+highestValue :: Expr EWord -> W256
+highestValue e = $(compileAnalysis (Analysis Rules.High highRules)) highestValue (simplifyNoLitToKeccak e)
 
 -- | Static lower bound on a word expression (unsigned)
 lowerBound :: Expr EWord -> W256
-lowerBound = \case
-  Lit n -> n
-  Sub (Lit c) b | Just ub <- upperBound b, ub <= c -> c - ub
-  Max a b -> Prelude.max (lowerBound a) (lowerBound b)
-  _ -> 0
+lowerBound = $(compileAnalysis (Analysis Rules.Low lowRules)) lowerBound
 
 -- | The bits of a word expression that can be 1, looking a few levels deep
 possibleOnes :: Expr EWord -> W256
 possibleOnes = go (8 :: Int)
   where
     go 0 _ = maxLit
-    go d e = let r = go (d - 1) in case e of
-      Lit x -> x
-      And a b -> r a .&. r b
-      Or a b -> r a .|. r b
-      Xor a b -> r a .|. r b
-      SHR (Lit n) x -> if n >= 256 then 0 else r x `shiftR` fromIntegral n
-      SHL (Lit n) x -> if n >= 256 then 0 else r x `shiftL` fromIntegral n
-      LT {} -> 1
-      GT {} -> 1
-      LEq {} -> 1
-      GEq {} -> 1
-      SLT {} -> 1
-      SGT {} -> 1
-      Eq {} -> 1
-      IsZero {} -> 1
-      EqByte {} -> 1
-      CLZ {} -> 0x1ff
-      WAddr {} -> 0xffffffffffffffffffffffffffffffffffffffff
-      ITE _ t f -> r t .|. r f
-      Min a b -> fill (Prelude.min (r a) (r b))
-      Max a b -> fill (Prelude.max (r a) (r b))
-      Add a b -> let x = fill (r a); y = fill (r b)
-                 in if x <= maxLit - y then fill (x + y) else maxLit
-      Mul (Lit c) x | Just k <- log2W c -> r x `shiftL` k
-      Mul a b -> let x = fill (r a); y = fill (r b)
-                 in if x == 0 || y == 0 then 0 else if x <= maxLit `Prelude.div` y then fill (x * y) else maxLit
-      _ -> maxLit
-    -- every bit up to the highest set one: bounds any value whose bits are a subset
-    fill v = if v == 0 then 0 else maxLit `shiftR` countLeadingZeros v
+    go _ (EqByte {}) = 1
+    go _ (WAddr {}) = 0xffffffffffffffffffffffffffffffffffffffff
+    go d e = $(compileAnalysis (Analysis Rules.Ones onesRules)) (go (d - 1)) e
 
 -- | Drops the OR operands that cannot set a visible bit, looking through literal masks and
 -- shifts. Nothing if there is none.
@@ -1632,7 +1584,7 @@ accessedLogicalStores window props = concatMap (foldPropOnce accessed []) props
 -- | The rules of the tables in "EVM.Rules", which are proven in Lean
 rewriteIsZero, rewriteITE, rewriteEqLit, rewriteEq, rewriteOverflow, rewriteLtSelf, rewriteCompare
   , rewriteSEx, rewriteMod, rewriteModSelf, rewriteCollect, rewriteSum, rewriteAddSub, rewriteShiftOut
-  , rewriteShift, rewriteXorNot, rewriteAndOr, rewriteMulDiv, rewriteExp
+  , rewriteShift, rewriteXorNot, rewriteAndOr, rewriteMulDiv, rewriteExp, rewritePower, rewriteBit
   :: Expr EWord -> Maybe (Expr EWord)
 rewriteIsZero = $(compileTable iszeroRules)
 rewriteITE = $(compileTable iteRules)
@@ -1653,11 +1605,14 @@ rewriteXorNot = $(compileTable xorNotRules)
 rewriteAndOr = $(compileTable andOrRules)
 rewriteMulDiv = $(compileTable mulDivRules)
 rewriteExp = $(compileTable expRules)
+rewritePower = $(compileTable powerRules)
+rewriteBit = $(compileTable bitRules)
 
-rewriteOrder, rewriteBound, rewriteIteOrder, rewritePropEq, rewritePropLogic
+rewriteOrder, rewriteBound, rewritePropBit, rewriteIteOrder, rewritePropEq, rewritePropLogic
   :: Prop -> Maybe Prop
 rewriteOrder = $(compilePropTable orderRules)
 rewriteBound = $(compilePropTable boundRules)
+rewritePropBit = $(compilePropTable propBitRules)
 rewriteIteOrder = $(compilePropTable iteOrderRules)
 rewritePropEq = $(compilePropTable propEqRules)
 rewritePropLogic = $(compilePropTable propLogicRules)
@@ -1775,8 +1730,7 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
 
     -- syntactic Eq reduction
     -- a literal with a bit the other side can not have
-    go (Eq (Lit c) b)
-      | c .&. complement (possibleOnes b) /= 0 = Lit 0
+    go o@(Eq {}) | Just r <- rewriteBit o = r
     go o@(Eq {}) | Just r <- rewriteEqLit o = r
     go (Eq (Lit c) (Mul (Lit k) x)) | odd k = eq (Lit (c * oddInverse k)) x
     go o@(Eq {}) | Just r <- rewriteEq o = r
@@ -1798,18 +1752,8 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
       | otherwise = o
 
     -- every value of one side is below the other
-    go (EVM.Types.LT a (Lit c))
-      | possibleOnes a < c = Lit 1
-      | lowerBound a >= c = Lit 0
-    go (EVM.Types.LT (Lit c) b)
-      | possibleOnes b <= c = Lit 0
-      | lowerBound b > c = Lit 1
-
+    go o@(LT {}) | Just r <- rewriteBit o = r
     go o@(LT {}) | Just r <- rewriteOverflow o = r
-    -- Solidity's uintN version of rounding down masks both sides: x = t & m, and
-    -- (t - x % c) & m = x - x % c for m = 2^n - 1
-    go (EVM.Types.LT a@(And (Lit m) t) (And (Lit m') (Sub t' (Mod a' _))))
-      | m == m', m .&. (m + 1) == 0, a == a', t == t' || a == t' = Lit 0
     go o@(LT {}) | Just r <- rewriteLtSelf o = r
     go o@(SLT {}) | Just r <- rewriteLtSelf o = r
     go o@(GT {}) | Just r <- rewriteLtSelf o = r
@@ -1844,8 +1788,8 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go o@(Mod {}) | Just r <- rewriteMod o = r
     go o@(SMod {}) | Just r <- rewriteMod o = r
     -- by a power of two, as bit operations, which solvers handle much better
-    go (Mod a (Lit b)) | b > 1, popCount b == 1 = EVM.Expr.and (Lit (b - 1)) a
-    go (Div a (Lit b)) | b > 1, popCount b == 1 = shr (Lit (fromIntegral (countTrailingZeros b))) a
+    go o@(Mod {}) | Just r <- rewritePower o = r
+    go o@(Div {}) | Just r <- rewritePower o = r
     go o@(Mod {}) | Just r <- rewriteModSelf o = r
     go o@(SMod {}) | Just r <- rewriteModSelf o = r
 
@@ -1858,12 +1802,8 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go (AddMod a b c) = addmod a b c
 
     -- masks and operands whose possible bits decide the result
-    go (And a b)
-      | possibleOnes a .&. possibleOnes b == 0 = Lit 0
-    go (And (Lit m) b)
-      | possibleOnes b .&. m == possibleOnes b = b
-    go (Or (Lit m) b)
-      | possibleOnes b .&. m == possibleOnes b = Lit m
+    go o@(And {}) | Just r <- rewriteBit o = r
+    go o@(Or {}) | Just r <- rewriteBit o = r
 
     -- double add/sub.
     -- Notice that everything is done mod 2**256. So for example:
@@ -1946,8 +1886,8 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go (EqByte a b) = eqByte a b
 
     -- SHL / SHR / SAR
-    go (SHL (Lit a) x) | a < 256, possibleOnes x `shiftL` fromIntegral a == 0 = Lit 0
-    go (SHR (Lit a) x) | a < 256, possibleOnes x `shiftR` fromIntegral a == 0 = Lit 0
+    go o@(SHL {}) | Just r <- rewriteBit o = r
+    go o@(SHR {}) | Just r <- rewriteBit o = r
     go o@(SHL {}) | Just r <- rewriteShiftOut o = r
     go o@(SHR {}) | Just r <- rewriteShiftOut o = r
     -- e.g. the selector out of a word 'readWordFromRuns' made of it and an argument
@@ -2026,14 +1966,7 @@ simplifyProp = fixp . hashConsProp
     go (PEq (Lit l) b) | Just r <- concWord b = PBool (l == r)
     go (PEq a (Lit r)) | Just l <- concWord a = PBool (l == r)
     go o | Just r <- rewriteBound o = r
-    go (PLT a (Lit c)) | possibleOnes a < c = PBool True
-    go (PLT (Lit c) b) | possibleOnes b <= c = PBool False
-    go (PLEq a (Lit c)) | possibleOnes a <= c = PBool True
-    go (PLEq (Lit c) b) | possibleOnes b < c = PBool False
-    go (PLT a (Lit c)) | lowerBound a >= c = PBool False
-    go (PLT (Lit c) b) | lowerBound b > c = PBool True
-    go (PLEq a (Lit c)) | lowerBound a > c = PBool False
-    go (PLEq (Lit c) b) | lowerBound b >= c = PBool True
+    go o | Just r <- rewritePropBit o = r
 
     go o | Just r <- rewriteIteOrder o = r
 
@@ -2041,7 +1974,6 @@ simplifyProp = fixp . hashConsProp
     go p@(PLT {}) = p
     go p@(PLEq {}) = p
 
-    go (PEq (Lit c) b) | c .&. complement (possibleOnes b) /= 0 = PBool False
     go o | Just r <- rewritePropEq o = r
     go (PEq (Lit c) (Mul (Lit k) x)) | odd k = peq (Lit (c * oddInverse k)) x
     go (PEq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax = PBool False

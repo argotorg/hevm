@@ -51,6 +51,8 @@ theorem all_proven :
     Statements.overflow_ltSub ∧
     Statements.overflow_subLt ∧
     Statements.overflow_roundDown ∧
+    Statements.overflow_roundDownMasked ∧
+    Statements.overflow_roundDownMasked2 ∧
     Statements.ltSelf_lt ∧
     Statements.ltSelf_slt ∧
     Statements.ltSelf_gt ∧
@@ -183,6 +185,18 @@ theorem all_proven :
     Statements.exp_mulAnd ∧
     Statements.exp_and ∧
     Statements.exp_two ∧
+    Statements.power_mod ∧
+    Statements.power_div ∧
+    Statements.bit_eq ∧
+    Statements.bit_ltOnes ∧
+    Statements.bit_ltLow ∧
+    Statements.bit_onesLt ∧
+    Statements.bit_lowLt ∧
+    Statements.bit_and ∧
+    Statements.bit_mask ∧
+    Statements.bit_or ∧
+    Statements.bit_shl ∧
+    Statements.bit_shr ∧
     Statements.order_gt ∧
     Statements.order_geq ∧
     Statements.order_ltZero ∧
@@ -207,6 +221,15 @@ theorem all_proven :
     Statements.bound_ltSub ∧
     Statements.bound_leqSub ∧
     Statements.bound_subLt ∧
+    Statements.propBit_ltOnes ∧
+    Statements.propBit_onesLt ∧
+    Statements.propBit_leqOnes ∧
+    Statements.propBit_onesLeq ∧
+    Statements.propBit_ltLow ∧
+    Statements.propBit_lowLt ∧
+    Statements.propBit_leqLow ∧
+    Statements.propBit_lowLeq ∧
+    Statements.propBit_eq ∧
     Statements.iteOrder_eqIteBoth ∧
     Statements.iteOrder_eqIteNone ∧
     Statements.iteOrder_eqIteThen ∧
@@ -291,7 +314,42 @@ theorem all_proven :
     Statements.propLogic_implTrue ∧
     Statements.propLogic_trueImpl ∧
     Statements.propLogic_falseImpl ∧
-    Statements.propLogic_implSelf :=
+    Statements.propLogic_implSelf ∧
+    Statements.ones_lit ∧
+    Statements.ones_and ∧
+    Statements.ones_or ∧
+    Statements.ones_xor ∧
+    Statements.ones_shr ∧
+    Statements.ones_shl ∧
+    Statements.ones_lt ∧
+    Statements.ones_gt ∧
+    Statements.ones_leq ∧
+    Statements.ones_geq ∧
+    Statements.ones_slt ∧
+    Statements.ones_sgt ∧
+    Statements.ones_eq ∧
+    Statements.ones_iszero ∧
+    Statements.ones_clz ∧
+    Statements.ones_ite ∧
+    Statements.ones_min ∧
+    Statements.ones_max ∧
+    Statements.ones_add ∧
+    Statements.ones_mulPower ∧
+    Statements.ones_zeroMul ∧
+    Statements.ones_mulZero ∧
+    Statements.ones_mul ∧
+    Statements.low_lit ∧
+    Statements.low_sub ∧
+    Statements.low_max ∧
+    Statements.high_lit ∧
+    Statements.high_and ∧
+    Statements.high_modZero ∧
+    Statements.high_mod ∧
+    Statements.high_div ∧
+    Statements.high_zeroMul ∧
+    Statements.high_mul ∧
+    Statements.high_add ∧
+    Statements.high_shr :=
   ⟨iszero_not3,
    iszero_not2Lt,
    iszero_not2Eq,
@@ -338,6 +396,8 @@ theorem all_proven :
    overflow_ltSub,
    overflow_subLt,
    overflow_roundDown,
+   overflow_roundDownMasked,
+   overflow_roundDownMasked2,
    ltSelf_lt,
    ltSelf_slt,
    ltSelf_gt,
@@ -470,6 +530,18 @@ theorem all_proven :
    exp_mulAnd,
    exp_and,
    exp_two,
+   power_mod,
+   power_div,
+   bit_eq,
+   bit_ltOnes,
+   bit_ltLow,
+   bit_onesLt,
+   bit_lowLt,
+   bit_and,
+   bit_mask,
+   bit_or,
+   bit_shl,
+   bit_shr,
    order_gt,
    order_geq,
    order_ltZero,
@@ -494,6 +566,15 @@ theorem all_proven :
    bound_ltSub,
    bound_leqSub,
    bound_subLt,
+   propBit_ltOnes,
+   propBit_onesLt,
+   propBit_leqOnes,
+   propBit_onesLeq,
+   propBit_ltLow,
+   propBit_lowLt,
+   propBit_leqLow,
+   propBit_lowLeq,
+   propBit_eq,
    iteOrder_eqIteBoth,
    iteOrder_eqIteNone,
    iteOrder_eqIteThen,
@@ -578,6 +659,41 @@ theorem all_proven :
    propLogic_implTrue,
    propLogic_trueImpl,
    propLogic_falseImpl,
-   propLogic_implSelf⟩
+   propLogic_implSelf,
+   ones_lit,
+   ones_and,
+   ones_or,
+   ones_xor,
+   ones_shr,
+   ones_shl,
+   ones_lt,
+   ones_gt,
+   ones_leq,
+   ones_geq,
+   ones_slt,
+   ones_sgt,
+   ones_eq,
+   ones_iszero,
+   ones_clz,
+   ones_ite,
+   ones_min,
+   ones_max,
+   ones_add,
+   ones_mulPower,
+   ones_zeroMul,
+   ones_mulZero,
+   ones_mul,
+   low_lit,
+   low_sub,
+   low_max,
+   high_lit,
+   high_and,
+   high_modZero,
+   high_mod,
+   high_div,
+   high_zeroMul,
+   high_mul,
+   high_add,
+   high_shr⟩
 
 end Hevm.Rules

@@ -150,6 +150,14 @@ def overflow_subLt : Prop := ∀ (a k : Word),
 def overflow_roundDown : Prop := ∀ (a b : Word),
   ((lt a (sub a (mod a b))) = 0)
 
+def overflow_roundDownMasked : Prop := ∀ (k a b : Word),
+  (and k (add k 1)) = 0 →
+  ((lt (and k a) (and k (sub a (mod (and k a) b)))) = 0)
+
+def overflow_roundDownMasked2 : Prop := ∀ (k a b : Word),
+  (and k (add k 1)) = 0 →
+  ((lt (and k a) (and k (sub (and k a) (mod (and k a) b)))) = 0)
+
 def ltSelf_lt : Prop := ∀ (a : Word),
   ((lt a a) = 0)
 
@@ -582,6 +590,67 @@ def exp_and : Prop := ∀ (l a : Word),
 def exp_two : Prop := ∀ (a : Word),
   ((exp 2 a) = (shl a 1))
 
+def power_mod : Prop := ∀ (a k : Word),
+  1 < k →
+  (and k (sub k 1)) = 0 →
+  ((mod a k) = (and (sub k 1) a))
+
+def power_div : Prop := ∀ (a k : Word),
+  1 < k →
+  (and k (sub k 1)) = 0 →
+  ((div a k) = (shr (sub 255 (clz k)) a))
+
+def bit_eq : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  (and k (not aOnes)) ≠ 0 →
+  ((eq k a) = 0)
+
+def bit_ltOnes : Prop := ∀ (a k aOnes : Word),
+  Ones a aOnes →
+  aOnes < k →
+  ((lt a k) = 1)
+
+def bit_ltLow : Prop := ∀ (a k aLow : Word),
+  Low a aLow →
+  k ≤ aLow →
+  ((lt a k) = 0)
+
+def bit_onesLt : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  aOnes ≤ k →
+  ((lt k a) = 0)
+
+def bit_lowLt : Prop := ∀ (k a aLow : Word),
+  Low a aLow →
+  k < aLow →
+  ((lt k a) = 1)
+
+def bit_and : Prop := ∀ (a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  (and aOnes bOnes) = 0 →
+  ((and a b) = 0)
+
+def bit_mask : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  (and aOnes k) = aOnes →
+  ((and k a) = a)
+
+def bit_or : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  (and aOnes k) = aOnes →
+  ((or k a) = k)
+
+def bit_shl : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  (shl k aOnes) = 0 →
+  ((shl k a) = 0)
+
+def bit_shr : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  (shr k aOnes) = 0 →
+  ((shr k a) = 0)
+
 def order_gt : Prop := ∀ (a b : Word),
   ((a > b) ↔ (b < a))
 
@@ -664,6 +733,51 @@ def bound_leqSub : Prop := ∀ (a k : Word),
 def bound_subLt : Prop := ∀ (a k : Word),
   k ≠ 0 →
   (((sub a k) < a) ↔ (k ≤ a))
+
+def propBit_ltOnes : Prop := ∀ (a k aOnes : Word),
+  Ones a aOnes →
+  aOnes < k →
+  ((a < k) ↔ True)
+
+def propBit_onesLt : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  aOnes ≤ k →
+  ((k < a) ↔ False)
+
+def propBit_leqOnes : Prop := ∀ (a k aOnes : Word),
+  Ones a aOnes →
+  aOnes ≤ k →
+  ((a ≤ k) ↔ True)
+
+def propBit_onesLeq : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  aOnes < k →
+  ((k ≤ a) ↔ False)
+
+def propBit_ltLow : Prop := ∀ (a k aLow : Word),
+  Low a aLow →
+  k ≤ aLow →
+  ((a < k) ↔ False)
+
+def propBit_lowLt : Prop := ∀ (k a aLow : Word),
+  Low a aLow →
+  k < aLow →
+  ((k < a) ↔ True)
+
+def propBit_leqLow : Prop := ∀ (a k aLow : Word),
+  Low a aLow →
+  k < aLow →
+  ((a ≤ k) ↔ False)
+
+def propBit_lowLeq : Prop := ∀ (k a aLow : Word),
+  Low a aLow →
+  k ≤ aLow →
+  ((k ≤ a) ↔ True)
+
+def propBit_eq : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  (and k (not aOnes)) ≠ 0 →
+  ((k = a) ↔ False)
 
 def iteOrder_eqIteBoth : Prop := ∀ (k c l m : Word),
   k = l →
@@ -962,5 +1076,148 @@ def propLogic_falseImpl : Prop := ∀ (p : Prop),
 
 def propLogic_implSelf : Prop := ∀ (p : Prop),
   ((p → p) ↔ True)
+
+def ones_lit : Prop := ∀ (k : Word),
+  Ones k k
+
+def ones_and : Prop := ∀ (a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  Ones (and a b) (and aOnes bOnes)
+
+def ones_or : Prop := ∀ (a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  Ones (or a b) (or aOnes bOnes)
+
+def ones_xor : Prop := ∀ (a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  Ones (xor a b) (or aOnes bOnes)
+
+def ones_shr : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  Ones (shr k a) (shr k aOnes)
+
+def ones_shl : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  Ones (shl k a) (shl k aOnes)
+
+def ones_lt : Prop := ∀ (a b : Word),
+  Ones (lt a b) 1
+
+def ones_gt : Prop := ∀ (a b : Word),
+  Ones (gt a b) 1
+
+def ones_leq : Prop := ∀ (a b : Word),
+  Ones (leq a b) 1
+
+def ones_geq : Prop := ∀ (a b : Word),
+  Ones (geq a b) 1
+
+def ones_slt : Prop := ∀ (a b : Word),
+  Ones (slt a b) 1
+
+def ones_sgt : Prop := ∀ (a b : Word),
+  Ones (sgt a b) 1
+
+def ones_eq : Prop := ∀ (a b : Word),
+  Ones (eq a b) 1
+
+def ones_iszero : Prop := ∀ (a : Word),
+  Ones (iszero a) 1
+
+def ones_clz : Prop := ∀ (a : Word),
+  Ones (clz a) 511
+
+def ones_ite : Prop := ∀ (c a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  Ones (ite c a b) (or aOnes bOnes)
+
+def ones_min : Prop := ∀ (a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  Ones (umin a b) (shr (clz (umin aOnes bOnes)) 115792089237316195423570985008687907853269984665640564039457584007913129639935)
+
+def ones_max : Prop := ∀ (a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  Ones (umax a b) (shr (clz (umax aOnes bOnes)) 115792089237316195423570985008687907853269984665640564039457584007913129639935)
+
+def ones_add : Prop := ∀ (a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  (shr (clz aOnes) 115792089237316195423570985008687907853269984665640564039457584007913129639935) ≤ (sub 115792089237316195423570985008687907853269984665640564039457584007913129639935 (shr (clz bOnes) 115792089237316195423570985008687907853269984665640564039457584007913129639935)) →
+  Ones (add a b) (shr (clz (add (shr (clz aOnes) 115792089237316195423570985008687907853269984665640564039457584007913129639935) (shr (clz bOnes) 115792089237316195423570985008687907853269984665640564039457584007913129639935))) 115792089237316195423570985008687907853269984665640564039457584007913129639935)
+
+def ones_mulPower : Prop := ∀ (k a aOnes : Word),
+  Ones a aOnes →
+  (and k (sub k 1)) = 0 →
+  Ones (mul k a) (mul k aOnes)
+
+def ones_zeroMul : Prop := ∀ (a b aOnes : Word),
+  Ones a aOnes →
+  aOnes = 0 →
+  Ones (mul a b) 0
+
+def ones_mulZero : Prop := ∀ (a b bOnes : Word),
+  Ones b bOnes →
+  bOnes = 0 →
+  Ones (mul a b) 0
+
+def ones_mul : Prop := ∀ (a b aOnes bOnes : Word),
+  Ones a aOnes →
+  Ones b bOnes →
+  (shr (clz aOnes) 115792089237316195423570985008687907853269984665640564039457584007913129639935) ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 (shr (clz bOnes) 115792089237316195423570985008687907853269984665640564039457584007913129639935)) →
+  Ones (mul a b) (shr (clz (mul (shr (clz aOnes) 115792089237316195423570985008687907853269984665640564039457584007913129639935) (shr (clz bOnes) 115792089237316195423570985008687907853269984665640564039457584007913129639935))) 115792089237316195423570985008687907853269984665640564039457584007913129639935)
+
+def low_lit : Prop := ∀ (k : Word),
+  Low k k
+
+def low_sub : Prop := ∀ (k a aHigh : Word),
+  High a aHigh →
+  aHigh ≤ k →
+  Low (sub k a) (sub k aHigh)
+
+def low_max : Prop := ∀ (a b aLow bLow : Word),
+  Low a aLow →
+  Low b bLow →
+  Low (umax a b) (umax aLow bLow)
+
+def high_lit : Prop := ∀ (k : Word),
+  High k k
+
+def high_and : Prop := ∀ (k a : Word),
+  High (and k a) k
+
+def high_modZero : Prop := ∀ (a : Word),
+  High (mod a 0) 0
+
+def high_mod : Prop := ∀ (a k : Word),
+  k ≠ 0 →
+  High (mod a k) (sub k 1)
+
+def high_div : Prop := ∀ (a k aHigh : Word),
+  High a aHigh →
+  High (div a k) (div aHigh k)
+
+def high_zeroMul : Prop := ∀ (a : Word),
+  High (mul 0 a) 0
+
+def high_mul : Prop := ∀ (k a aHigh : Word),
+  High a aHigh →
+  k ≠ 0 →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 k) →
+  High (mul k a) (mul k aHigh)
+
+def high_add : Prop := ∀ (k a aHigh : Word),
+  High a aHigh →
+  k ≤ (sub 115792089237316195423570985008687907853269984665640564039457584007913129639935 aHigh) →
+  High (add k a) (add k aHigh)
+
+def high_shr : Prop := ∀ (k a aHigh : Word),
+  High a aHigh →
+  High (shr k a) (shr k aHigh)
 
 end Hevm.Rules.Statements

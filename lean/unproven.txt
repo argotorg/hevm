@@ -45,8 +45,6 @@ simplifyNoLitToKeccak
   go (IsZero (Keccak _))
   go (IsZero a)
   go (ITE c t f@(Lit _)) | simplify (zeroing c t) == f
-  go (Eq (Lit c) b)
-    | c .&. complement (possibleOnes b) /= 0
   go (Eq (Lit c) (Mul (Lit k) x)) | odd k
   go (Eq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax
   go (Eq (Keccak a) (Keccak b)) | keccakInputsDiffer a b
@@ -57,14 +55,6 @@ simplifyNoLitToKeccak
   go o@(EVM.Types.LT (Lit x) (BufLength (WriteWord {})))
     | x < 32
     | otherwise
-  go (EVM.Types.LT a (Lit c))
-    | possibleOnes a < c
-    | lowerBound a >= c
-  go (EVM.Types.LT (Lit c) b)
-    | possibleOnes b <= c
-    | lowerBound b > c
-  go (EVM.Types.LT a@(And (Lit m) t) (And (Lit m') (Sub t' (Mod a' _))))
-    | m == m', m .&. (m + 1) == 0, a == a', t == t' || a == t'
   go (EVM.Types.LT a b)
   go (SLT a b)
   go (And (Lit m) (Div x (Lit d)))
@@ -76,16 +66,8 @@ simplifyNoLitToKeccak
   go (SHL s@(Lit k) x) | k < 256, Just x' <- dropHidden (maxLit `shiftR` unsafeInto k) x
   go (And (Lit 0xffffffffffffffffffffffffffffffffffffffff) a@(WAddr _))
   go (WAddr (LitAddr a))
-  go (Mod a (Lit b)) | b > 1, popCount b == 1
-  go (Div a (Lit b)) | b > 1, popCount b == 1
   go (MulMod a b c)
   go (AddMod a b c)
-  go (And a b)
-    | possibleOnes a .&. possibleOnes b == 0
-  go (And (Lit m) b)
-    | possibleOnes b .&. m == possibleOnes b
-  go (Or (Lit m) b)
-    | possibleOnes b .&. m == possibleOnes b
   go (Add (Add a b) c)
   go (Add a (Add b c))
   go (Mul (Mul a b) c)
@@ -104,8 +86,6 @@ simplifyNoLitToKeccak
   go (Xor a  b)
   go (Not a)
   go (EqByte a b)
-  go (SHL (Lit a) x) | a < 256, possibleOnes x `shiftL` fromIntegral a == 0
-  go (SHR (Lit a) x) | a < 256, possibleOnes x `shiftR` fromIntegral a == 0
   go (SHR (Lit n) (Or a b)) | n < 256, isJust (maybeLitWordSimp a) || isJust (maybeLitWordSimp b)
   go (SHL a v)
   go (SHR a v)
@@ -131,20 +111,16 @@ simplifyProp
   go (PLEq a b) | Just l <- concWord a, Just r <- concWord b
   go (PEq (Lit l) b) | Just r <- concWord b
   go (PEq a (Lit r)) | Just l <- concWord a
-  go (PLT a (Lit c)) | possibleOnes a < c
-  go (PLT (Lit c) b) | possibleOnes b <= c
-  go (PLEq a (Lit c)) | possibleOnes a <= c
-  go (PLEq (Lit c) b) | possibleOnes b < c
-  go (PLT a (Lit c)) | lowerBound a >= c
-  go (PLT (Lit c) b) | lowerBound b > c
-  go (PLEq a (Lit c)) | lowerBound a > c
-  go (PLEq (Lit c) b) | lowerBound b >= c
   go p@(PLT {})
   go p@(PLEq {})
-  go (PEq (Lit c) b) | c .&. complement (possibleOnes b) /= 0
   go (PEq (Lit c) (Mul (Lit k) x)) | odd k
   go (PEq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax
   go (PEq (Keccak a) (Keccak b)) | keccakInputsDiffer a b
   go (PEq (Lit c) (Div num y)) | c > 0, timesC c num y
   go (PEq l r)
   go p
+
+possibleOnes
+  go 0 _
+  go _ (EqByte {})
+  go _ (WAddr {})

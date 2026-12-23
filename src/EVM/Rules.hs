@@ -7,19 +7,24 @@
 -}
 module EVM.Rules
   ( Rel(..), RelOp(..)
-  , (.*), (./), (.%), (.+), (.-)
+  , (.*), (./), (.%), (.+), (.-), (.&)
   , (.<=), (.<), (.=), (.!=)
   , Rule(..), Table(..), tables
   , iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules
   , sexRules, modRules, modSelfRules, collectRules, sumRules, addSubRules
   , shiftOutRules, shiftRules, xorNotRules, andOrRules, mulDivRules, expRules
   , propTables, orderRules, boundRules, iteOrderRules, propEqRules, propLogicRules
+  , powerRules, bitRules, propBitRules
+  , Analysis(..), analyses, onesRules, lowRules, highRules
+  , Bound(..), boundVar, boundOf
   , isLitVar, isPropVar, propVar, propVarName
   ) where
 
 import Prelude hiding (LT, GT)
 
+import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
+import Data.Text qualified as T
 
 import EVM.Types hiding ((.<=), (.<))
 
@@ -30,14 +35,16 @@ data RelOp = Le | Lt | Eql | Ne
 -- tighter than (<>) and (:), so that premises need no parentheses
 infixl 9 .*, ./, .%
 infixl 8 .+, .-
+infixl 8 .&
 infix 7 .<=, .<, .=, .!=
 
-(.*), (./), (.%), (.+), (.-) :: Expr EWord -> Expr EWord -> Expr EWord
+(.*), (./), (.%), (.+), (.-), (.&) :: Expr EWord -> Expr EWord -> Expr EWord
 (.*) = Mul
 (./) = Div
 (.%) = Mod
 (.+) = Add
 (.-) = Sub
+(.&) = And
 
 (.<=), (.<), (.=), (.!=) :: Expr EWord -> Expr EWord -> Rel
 (.<=) = Rel Le
@@ -62,7 +69,27 @@ data Table t = Table
 
 -- | Variables that match only literals. Any other variable matches any term.
 isLitVar :: Text -> Bool
-isLitVar = (`elem` ["k", "l", "m"])
+isLitVar v = v `elem` ["k", "l", "m"] || isJust (boundOf v)
+
+-- | What an analysis finds out about a term: the bits that can be 1, and the least
+-- and greatest value.
+data Bound = Ones | Low | High
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The literal that an analysis gives for a variable
+boundVar :: Bound -> Expr EWord -> Expr EWord
+boundVar bound = \case
+  Var v -> Var (v <> T.pack (show bound))
+  e -> internalError $ "not a variable: " <> show e
+
+-- | The variable and the analysis behind a literal made by 'boundVar'
+boundOf :: Text -> Maybe (Text, Bound)
+boundOf v = listToMaybe [ (w, bound) | bound <- [minBound ..], Just w <- [T.stripSuffix (T.pack (show bound)) v] ]
+
+ones, low, high :: Expr EWord -> Expr EWord
+ones = boundVar Ones
+low = boundVar Low
+high = boundVar High
 
 -- | PROVEN IN LEAN. After any change here, run @test/scripts/lean-export.sh@ and
 -- fix the proofs in @lean/Hevm/Rules/Proofs.lean@, or CI fails.
@@ -71,6 +98,7 @@ tables =
   [ iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules
   , sexRules, modRules, modSelfRules, collectRules, sumRules, addSubRules
   , shiftOutRules, shiftRules, xorNotRules, andOrRules, mulDivRules, expRules
+  , powerRules, bitRules
   ]
 
 iszeroRules :: Table (Expr EWord)
@@ -143,6 +171,9 @@ overflowRules = Table "overflow"
   , Rule "subLt" (LT (Sub a k) a) [k .!= Lit 0] (IsZero (LT a k))
   -- rounding down to a multiple never goes above: a - a % b <= a (a % 0 is 0)
   , Rule "roundDown" (LT a (Sub a (Mod a b))) [] (Lit 0)
+  -- Solidity's uintN version masks both sides, for k = 2^n - 1
+  , Rule "roundDownMasked"  (LT (And k a) (And k (Sub a (Mod (And k a) b)))) [k .& (k .+ Lit 1) .= Lit 0] (Lit 0)
+  , Rule "roundDownMasked2" (LT (And k a) (And k (Sub (And k a) (Mod (And k a) b)))) [k .& (k .+ Lit 1) .= Lit 0] (Lit 0)
   ]
 
 ltSelfRules :: Table (Expr EWord)
@@ -347,6 +378,84 @@ expRules = Table "exp"
     byteShift = Exp (Lit 256)
     shift offset = SHL (Mul (Lit 8) offset) (Lit 1)
 
+-- | By a power of two, as bit operations, which solvers handle much better
+powerRules :: Table (Expr EWord)
+powerRules = Table "power"
+  [ Rule "mod" (Mod a k) [Lit 1 .< k, k .& (k .- Lit 1) .= Lit 0] (And (Sub k (Lit 1)) a)
+  , Rule "div" (Div a k) [Lit 1 .< k, k .& (k .- Lit 1) .= Lit 0] (SHR (Sub (Lit 255) (CLZ k)) a)
+  ]
+
+bitRules :: Table (Expr EWord)
+bitRules = Table "bit"
+  [ Rule "eq"     (Eq k a)  [k .& Not (ones a) .!= Lit 0]   (Lit 0)
+  , Rule "ltOnes" (LT a k)  [ones a .< k]                   (Lit 1)
+  , Rule "ltLow"  (LT a k)  [k .<= low a]                   (Lit 0)
+  , Rule "onesLt" (LT k a)  [ones a .<= k]                  (Lit 0)
+  , Rule "lowLt"  (LT k a)  [k .< low a]                    (Lit 1)
+  , Rule "and"    (And a b) [ones a .& ones b .= Lit 0]     (Lit 0)
+  , Rule "mask"   (And k a) [ones a .& k .= ones a]         a
+  , Rule "or"     (Or k a)  [ones a .& k .= ones a]         k
+  , Rule "shl"    (SHL k a) [SHL k (ones a) .= Lit 0]       (Lit 0)
+  , Rule "shr"    (SHR k a) [SHR k (ones a) .= Lit 0]       (Lit 0)
+  ]
+
+-- | A bound of each term from the bounds of its operands. No rule means no bound.
+data Analysis = Analysis Bound (Table (Expr EWord))
+
+-- | PROVEN IN LEAN, like 'tables'.
+analyses :: [Analysis]
+analyses = [Analysis Ones onesRules, Analysis Low lowRules, Analysis High highRules]
+
+onesRules :: Table (Expr EWord)
+onesRules = Table "ones"
+  [ Rule "lit"    k           [] k
+  , Rule "and"    (And a b)   [] (And (ones a) (ones b))
+  , Rule "or"     (Or a b)    [] (Or (ones a) (ones b))
+  , Rule "xor"    (Xor a b)   [] (Or (ones a) (ones b))
+  , Rule "shr"    (SHR k a)   [] (SHR k (ones a))
+  , Rule "shl"    (SHL k a)   [] (SHL k (ones a))
+  , Rule "lt"     (LT a b)    [] (Lit 1)
+  , Rule "gt"     (GT a b)    [] (Lit 1)
+  , Rule "leq"    (LEq a b)   [] (Lit 1)
+  , Rule "geq"    (GEq a b)   [] (Lit 1)
+  , Rule "slt"    (SLT a b)   [] (Lit 1)
+  , Rule "sgt"    (SGT a b)   [] (Lit 1)
+  , Rule "eq"     (Eq a b)    [] (Lit 1)
+  , Rule "iszero" (IsZero a)  [] (Lit 1)
+  , Rule "clz"    (CLZ a)     [] (Lit 0x1ff)
+  , Rule "ite"    (ITE c a b) [] (Or (ones a) (ones b))
+  , Rule "min"    (Min a b)   [] (fill (Min (ones a) (ones b)))
+  , Rule "max"    (Max a b)   [] (fill (Max (ones a) (ones b)))
+  , Rule "add"    (Add a b)   [fill (ones a) .<= maxWord .- fill (ones b)] (fill (fill (ones a) .+ fill (ones b)))
+  , Rule "mulPower" (Mul k a) [k .& (k .- Lit 1) .= Lit 0] (Mul k (ones a))
+  , Rule "zeroMul"  (Mul a b) [ones a .= Lit 0] (Lit 0)
+  , Rule "mulZero"  (Mul a b) [ones b .= Lit 0] (Lit 0)
+  , Rule "mul"    (Mul a b)   [fill (ones a) .<= maxWord ./ fill (ones b)] (fill (fill (ones a) .* fill (ones b)))
+  ]
+  where
+    -- every bit up to the highest set one: bounds any value whose bits are a subset
+    fill x = SHR (CLZ x) maxWord
+
+lowRules :: Table (Expr EWord)
+lowRules = Table "low"
+  [ Rule "lit" k         []             k
+  , Rule "sub" (Sub k a) [high a .<= k] (Sub k (high a))
+  , Rule "max" (Max a b) []             (Max (low a) (low b))
+  ]
+
+highRules :: Table (Expr EWord)
+highRules = Table "high"
+  [ Rule "lit"     k                 [] k
+  , Rule "and"     (And k a)         [] k
+  , Rule "modZero" (Mod a (Lit 0))   [] (Lit 0)
+  , Rule "mod"     (Mod a k)         [k .!= Lit 0] (Sub k (Lit 1))
+  , Rule "div"     (Div a k)         [] (Div (high a) k)
+  , Rule "zeroMul" (Mul (Lit 0) a)   [] (Lit 0)
+  , Rule "mul"     (Mul k a)         [k .!= Lit 0, high a .<= maxWord ./ k] (Mul k (high a))
+  , Rule "add"     (Add k a)         [k .<= maxWord .- high a] (Add k (high a))
+  , Rule "shr"     (SHR k a)         [] (SHR k (high a))
+  ]
+
 -- | Variables of a proposition table that match any proposition
 isPropVar :: Text -> Bool
 isPropVar = (`elem` ["p", "q"])
@@ -361,7 +470,7 @@ propVarName = \case
 
 -- | PROVEN IN LEAN, like 'tables'.
 propTables :: [Table Prop]
-propTables = [orderRules, boundRules, iteOrderRules, propEqRules, propLogicRules]
+propTables = [orderRules, boundRules, propBitRules, iteOrderRules, propEqRules, propLogicRules]
 
 orderRules :: Table Prop
 orderRules = Table "order"
@@ -394,6 +503,19 @@ boundRules = Table "bound"
   , Rule "ltSub"    (PLT a (Sub a k))  [k .!= Lit 0] (PLT a k)
   , Rule "leqSub"   (PLEq a (Sub a k)) [k .!= Lit 0] (PLT a k)
   , Rule "subLt"    (PLT (Sub a k) a)  [k .!= Lit 0] (PLEq k a)
+  ]
+
+propBitRules :: Table Prop
+propBitRules = Table "propBit"
+  [ Rule "ltOnes"  (PLT a k)  [ones a .< k]  (PBool True)
+  , Rule "onesLt"  (PLT k a)  [ones a .<= k] (PBool False)
+  , Rule "leqOnes" (PLEq a k) [ones a .<= k] (PBool True)
+  , Rule "onesLeq" (PLEq k a) [ones a .< k]  (PBool False)
+  , Rule "ltLow"   (PLT a k)  [k .<= low a]  (PBool False)
+  , Rule "lowLt"   (PLT k a)  [k .< low a]   (PBool True)
+  , Rule "leqLow"  (PLEq a k) [k .< low a]   (PBool False)
+  , Rule "lowLeq"  (PLEq k a) [k .<= low a]  (PBool True)
+  , Rule "eq"      (PEq k a)  [k .& Not (ones a) .!= Lit 0] (PBool False)
   ]
 
 -- | A comparison with an ITE with literal branches is a condition on its ITE.
