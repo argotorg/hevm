@@ -123,6 +123,8 @@ noOverflow :: Expr EWord -> Expr EWord -> [Rel]
 noOverflow x y = [x .<= uint128, y .<= uint128]
   where uint128 = Lit (2 ^ (128 :: Int) - 1)
 
+-- | PROVEN IN LEAN. After any change here, run @test/scripts/lean-export.sh@ and
+-- fix the proofs in @lean/Hevm/AbstractLemmas/Proofs.lean@, or CI fails.
 schema :: Family -> Schema
 schema = \case
   Comm -> Schema [] ["a", "b"] [ Clause "" [] [a .* b .= b .* a] ]
