@@ -7,7 +7,7 @@
    The generated code refers to the smart constructors of "EVM.Expr", so it can
    only be spliced there.
 -}
-module EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, boundsUsed, operator, connective, Term(..), termVars) where
+module EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, compileFunction, boundsUsed, operator, connective, Term(..), termVars) where
 
 import Prelude hiding (LT, GT)
 
@@ -16,7 +16,7 @@ import Control.Monad.State.Strict (StateT(..), runStateT, modify', gets, lift)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Typeable (gcast)
@@ -42,7 +42,22 @@ compileAnalysis (Analysis bound t) = do
   let analysis b = if b == bound then varE own else analysisFunction b
       unbounded = case bound of Low -> [| 0 |]; _ -> [| maxBound |]
   lamE [varP own] $ lamCaseE $
-    fmap (ruleWith analysis id (\vars -> value vars . (.rhs)) W) t.rules <> [match wildP (normalB unbounded) []]
+    fmap (ruleWith mempty analysis (\vars -> value vars . (.rhs)) W) t.rules <> [match wildP (normalB unbounded) []]
+
+-- | @\\m .. -> \\case ...@ over the parameters of the function
+compileFunction :: FunctionTable -> Q Exp
+compileFunction (FunctionTable _ params t) = do
+  names <- mapM (newName . T.unpack) params
+  let matches = ruleWith (Map.fromList (zip params names)) analysisFunction justBuild W <$> t.rules
+  lamE (varP <$> names) $ lamCaseE $ matches <> [match wildP (normalB [| Nothing |]) []]
+
+justBuild :: Map Text Name -> Rule (Expr EWord) -> Q Exp
+justBuild vars r = [| Just $(build vars r.rhs) |]
+
+functionName :: Function -> Q Exp
+functionName = varE . mkName . ("EVM.Expr." <>) . \case
+  Hidden -> "dropHidden"
+  Field -> "packedField"
 
 analysisFunction :: Bound -> Q Exp
 analysisFunction = varE . mkName . ("EVM.Expr." <>) . \case
@@ -59,24 +74,43 @@ data Vars = Vars
   }
 
 rule :: (t -> Term) -> Rule t -> Q Match
-rule toTerm = ruleWith analysisFunction (\e -> [| Just $e |]) (\vars r -> buildOf vars (toTerm r.rhs)) toTerm
+rule toTerm = ruleWith mempty analysisFunction (\vars r -> [| Just $(buildOf vars (toTerm r.rhs)) |]) toTerm
 
-ruleWith :: (Bound -> Q Exp) -> (Q Exp -> Q Exp) -> (Map Text Name -> Rule t -> Q Exp) -> (t -> Term) -> Rule t -> Q Match
-ruleWith analysis wrap buildRhs toTerm r = do
-  (p, vars) <- runStateT (patOf (toTerm r.lhs)) (Vars mempty [])
+ruleWith :: Map Text Name -> (Bound -> Q Exp) -> (Map Text Name -> Rule t -> Q Exp) -> (t -> Term) -> Rule t -> Q Match
+ruleWith params analysis result toTerm r = do
+  (p, vars) <- runStateT (patOf (toTerm r.lhs)) (Vars params [])
   bounds <- forM (boundsUsed toTerm r) $ \(v, b) -> do
     n <- newName "bound"
     pure (v <> T.pack (show b), n, valD (varP n) (normalB [| $(analysis b) $(varE (vars.bound Map.! v)) |]) [])
-  let names = vars.bound <> Map.fromList [ (v, n) | (v, n, _) <- bounds ]
-      same = [ [| $(varE x) == $(varE y) |] | (x, y) <- reverse vars.equal ]
-      guards = same <> fmap (sideCond names) r.side
-      result = wrap (buildRhs names r)
-      body = if null guards then normalB result
-             else guardedB [normalGE (foldr1 (\x y -> [| $x && $y |]) guards) result]
+  let withBounds = vars.bound <> Map.fromList [ (v, n) | (v, n, _) <- bounds ]
+  (called, names) <- maybe (pure ([], withBounds)) (callGuards withBounds) (callsOf r)
+  let same = [ [| $(varE x) == $(varE y) |] | (x, y) <- reverse vars.equal ]
+      conditions = same <> fmap (sideCond names) r.side
+      guards = [ noBindS (foldr1 (\x y -> [| $x && $y |]) conditions) | not (null conditions) ] <> called
+      body = if null guards then normalB (result names r)
+             else guardedB [ (,) <$> patG guards <*> result names r ]
+      callVars = concat [ v : concatMap varsOf ps | Just (Calls _ cs) <- [callsOf r], Call _ ps (Var v) <- cs ]
       used = termVars (toTerm r.rhs) <> concat [ varsOf x <> varsOf y | Rel _ x y <- r.side ]
-             <> fmap fst (boundsUsed toTerm r)
+             <> fmap fst (boundsUsed toTerm r) <> callVars
       unused = [ n | (v, n) <- Map.toList vars.bound, v `notElem` used, n `notElem` concat [[x, y] | (x, y) <- vars.equal] ]
   match (pure (blank unused p)) body [ dec | (_, _, dec) <- bounds ]
+
+-- | Guards that make the calls, and the names of their results
+callGuards :: Map Text Name -> Calls -> Q ([Q Stmt], Map Text Name)
+callGuards vars (Calls need calls) = do
+  made <- forM calls $ \(Call f ps operand) -> do
+    let v = T.concat (varsOf operand)
+    result <- newName "new"
+    returned <- newName "returned"
+    pure (v, result, returned, foldl appE (functionName f) (fmap (value vars) ps <> [varE (vars Map.! v)]))
+  let returns = [ letS [valD (varP returned) (normalB call) []] | (_, _, returned, call) <- made ]
+      orSame = [ letS [valD (varP result) (normalB [| fromMaybe $(varE (vars Map.! v)) $(varE returned) |]) []]
+               | (v, result, returned, _) <- made ]
+      stmts = case need of
+        All -> [ bindS (conP 'Just [varP result]) call | (_, result, _, call) <- made ]
+        Any -> returns <> [noBindS [| any isJust $(listE [ varE returned | (_, _, returned, _) <- made ]) |]] <> orSame
+        None -> returns <> orSame
+  pure (stmts, vars <> Map.fromList [ (v <> "New", result) | (v, result, _, _) <- made ])
 
 -- | The variables whose bounds a rule refers to
 boundsUsed :: (t -> Term) -> Rule t -> [(Text, Bound)]

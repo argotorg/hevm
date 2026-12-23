@@ -1139,6 +1139,9 @@ basicSimplificationTests = testGroup "Basic simplification tests"
       let lt bound = Expr.simplify $ LT (Max (Lit 5) (Var "a")) (Lit bound)
       assertEqual "below the literal" (Lit 0) (lt 5)
       assertEqual "above the literal" (LT (Var "a") (Lit 9)) (lt 9)
+  , testCase "simp-shr-mul" $ do
+      let field = Expr.simplify $ SHR (Lit 8) (Mul (Lit 0x100) (Var "a"))
+      assertEqual "clears the top byte" (And (Lit (Expr.maxLit `div` 0x100)) (Var "a")) field
   , testCase "sign-extend-conc-1" $ do
       let p = Expr.sex (Lit 0) (Lit 0xff)
       assertEqual "" p (Lit Expr.maxLit)

@@ -133,6 +133,7 @@ theorem all_proven :
     Statements.shift_shrShlLess ∧
     Statements.shift_shlShr ∧
     Statements.shift_shrShl ∧
+    Statements.shift_shrMul ∧
     Statements.shift_shlBy0 ∧
     Statements.shift_shl0 ∧
     Statements.shift_shrBy0 ∧
@@ -197,6 +198,11 @@ theorem all_proven :
     Statements.bit_or ∧
     Statements.bit_shl ∧
     Statements.bit_shr ∧
+    Statements.masked_fieldDiv ∧
+    Statements.masked_fieldShr ∧
+    Statements.masked_hiddenAnd ∧
+    Statements.masked_hiddenShr ∧
+    Statements.masked_hiddenShl ∧
     Statements.order_gt ∧
     Statements.order_geq ∧
     Statements.order_ltZero ∧
@@ -349,7 +355,34 @@ theorem all_proven :
     Statements.high_zeroMul ∧
     Statements.high_mul ∧
     Statements.high_add ∧
-    Statements.high_shr :=
+    Statements.high_shr ∧
+    Statements.structure_add ∧
+    Statements.structure_mulZero ∧
+    Statements.structure_mul ∧
+    Statements.structure_divLit ∧
+    Statements.structure_div ∧
+    Statements.structure_modLit ∧
+    Statements.structure_mod ∧
+    Statements.structure_min ∧
+    Statements.structure_max ∧
+    Statements.structure_ite ∧
+    Statements.hidden_orL ∧
+    Statements.hidden_orR ∧
+    Statements.hidden_or ∧
+    Statements.hidden_and ∧
+    Statements.hidden_shl ∧
+    Statements.hidden_shr ∧
+    Statements.hidden_mul ∧
+    Statements.hidden_same ∧
+    Statements.field_lit ∧
+    Statements.field_or ∧
+    Statements.field_andZero ∧
+    Statements.field_and ∧
+    Statements.field_mulZero ∧
+    Statements.field_mul ∧
+    Statements.field_shlZero ∧
+    Statements.field_shl ∧
+    Statements.field_here :=
   ⟨iszero_not3,
    iszero_not2Lt,
    iszero_not2Eq,
@@ -478,6 +511,7 @@ theorem all_proven :
    shift_shrShlLess,
    shift_shlShr,
    shift_shrShl,
+   shift_shrMul,
    shift_shlBy0,
    shift_shl0,
    shift_shrBy0,
@@ -542,6 +576,11 @@ theorem all_proven :
    bit_or,
    bit_shl,
    bit_shr,
+   masked_fieldDiv,
+   masked_fieldShr,
+   masked_hiddenAnd,
+   masked_hiddenShr,
+   masked_hiddenShl,
    order_gt,
    order_geq,
    order_ltZero,
@@ -694,6 +733,33 @@ theorem all_proven :
    high_zeroMul,
    high_mul,
    high_add,
-   high_shr⟩
+   high_shr,
+   structure_add,
+   structure_mulZero,
+   structure_mul,
+   structure_divLit,
+   structure_div,
+   structure_modLit,
+   structure_mod,
+   structure_min,
+   structure_max,
+   structure_ite,
+   hidden_orL,
+   hidden_orR,
+   hidden_or,
+   hidden_and,
+   hidden_shl,
+   hidden_shr,
+   hidden_mul,
+   hidden_same,
+   field_lit,
+   field_or,
+   field_andZero,
+   field_and,
+   field_mulZero,
+   field_mul,
+   field_shlZero,
+   field_shl,
+   field_here⟩
 
 end Hevm.Rules

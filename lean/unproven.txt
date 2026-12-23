@@ -57,13 +57,6 @@ simplifyNoLitToKeccak
     | otherwise
   go (EVM.Types.LT a b)
   go (SLT a b)
-  go (And (Lit m) (Div x (Lit d)))
-    | Just k <- log2W d, Just r <- packedField m k x
-  go (And (Lit m) (SHR (Lit k) x))
-    | k < 256, Just r <- packedField m (unsafeInto k) x
-  go (And m@(Lit mask) x) | Just x' <- dropHidden mask x
-  go (SHR s@(Lit k) x) | k < 256, Just x' <- dropHidden (maxLit `shiftL` unsafeInto k) x
-  go (SHL s@(Lit k) x) | k < 256, Just x' <- dropHidden (maxLit `shiftR` unsafeInto k) x
   go (And (Lit 0xffffffffffffffffffffffffffffffffffffffff) a@(WAddr _))
   go (WAddr (LitAddr a))
   go (MulMod a b c)

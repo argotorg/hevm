@@ -190,9 +190,9 @@ import Data.Containers.ListUtils (nubOrd)
 
 import EVM.HashCons qualified as HC
 import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
-import EVM.Rules hiding (Table, Bound(..))
+import EVM.Rules hiding (Table, Bound(..), Need(..))
 import EVM.Rules qualified as Rules
-import EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis)
+import EVM.Rules.TH (compileTable, compilePropTable, compileAnalysis, compileFunction)
 import EVM.Traversals
 import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import Data.Functor.Identity (Identity(..))
@@ -399,30 +399,10 @@ clz :: StackWord w => w -> w
 clz = unaryWord CLZ (\x -> if x == 0 then 256 else fromIntegral $ countLeadingZeros x)
 
 -- | Extract a field through masks, ORs and constant left shifts.
-packedField :: W256 -> Int -> Expr EWord -> Maybe (Expr EWord)
+packedField :: W256 -> W256 -> Expr EWord -> Maybe (Expr EWord)
 packedField mask offset e
-  | mask /= 0, mask .&. (mask + 1) == 0, offset + width <= 256 = go offset e
+  | mask /= 0, mask .&. (mask + 1) == 0, offset + unsafeInto (popCount mask) <= 256 = $(compileFunction fieldRules) mask offset e
   | otherwise = Nothing
-  where
-    width = popCount mask
-    go :: Int -> Expr EWord -> Maybe (Expr EWord)
-    go k = \case
-      Lit c -> Just $ Lit (mask .&. shiftR c k)
-      Or a b -> or <$> go k a <*> go k b
-      And (Lit c) f ->
-        let visible = mask .&. shiftR c k
-        in if visible == 0 then Just (Lit 0) else and (Lit visible) <$> go k f
-      Mul (Lit c) f | Just j <- log2W c -> shifted k j f
-      SHL (Lit j) f | j < 256 -> shifted k (unsafeInto j) f
-      f | k == 0 -> Just $ and (Lit mask) f
-      _ -> Nothing
-    shifted k j f
-      | j >= k + width = Just (Lit 0)
-      | j <= k = go (k - j) f
-      | otherwise = Nothing
-
-log2W :: W256 -> Maybe Int
-log2W c = if c /= 0 && popCount c == 1 then Just (countTrailingZeros c) else Nothing
 
 -- Props
 
@@ -556,18 +536,7 @@ possibleOnes = go (8 :: Int)
 -- | Drops the OR operands that cannot set a visible bit, looking through literal masks and
 -- shifts. Nothing if there is none.
 dropHidden :: W256 -> Expr EWord -> Maybe (Expr EWord)
-dropHidden visible = \case
-  Or a b
-    | visible .&. possibleOnes a == 0 -> Just (fromMaybe b (dropHidden visible b))
-    | visible .&. possibleOnes b == 0 -> Just (fromMaybe a (dropHidden visible a))
-    | otherwise -> case (dropHidden visible a, dropHidden visible b) of
-        (Nothing, Nothing) -> Nothing
-        (a', b') -> Just (EVM.Expr.or (fromMaybe a a') (fromMaybe b b'))
-  And (Lit m) x -> EVM.Expr.and (Lit m) <$> dropHidden (visible .&. m) x
-  SHL (Lit k) x | k < 256 -> shl (Lit k) <$> dropHidden (visible `shiftR` unsafeInto k) x
-  SHR (Lit k) x | k < 256 -> shr (Lit k) <$> dropHidden (visible `shiftL` unsafeInto k) x
-  Mul (Lit c) x | Just k <- log2W c -> mul (Lit c) <$> dropHidden (visible `shiftR` k) x
-  _ -> Nothing
+dropHidden = $(compileFunction hiddenRules)
 
 -- | The inverse of an odd number mod 2^256, by Newton's iteration: each step doubles the
 -- correct low bits, starting from the 3 that an odd number is its own inverse in
@@ -1584,7 +1553,7 @@ accessedLogicalStores window props = concatMap (foldPropOnce accessed []) props
 -- | The rules of the tables in "EVM.Rules", which are proven in Lean
 rewriteIsZero, rewriteITE, rewriteEqLit, rewriteEq, rewriteOverflow, rewriteLtSelf, rewriteCompare
   , rewriteSEx, rewriteMod, rewriteModSelf, rewriteCollect, rewriteSum, rewriteAddSub, rewriteShiftOut
-  , rewriteShift, rewriteXorNot, rewriteAndOr, rewriteMulDiv, rewriteExp, rewritePower, rewriteBit
+  , rewriteShift, rewriteXorNot, rewriteAndOr, rewriteMulDiv, rewriteExp, rewritePower, rewriteBit, rewriteMasked
   :: Expr EWord -> Maybe (Expr EWord)
 rewriteIsZero = $(compileTable iszeroRules)
 rewriteITE = $(compileTable iteRules)
@@ -1607,6 +1576,7 @@ rewriteMulDiv = $(compileTable mulDivRules)
 rewriteExp = $(compileTable expRules)
 rewritePower = $(compileTable powerRules)
 rewriteBit = $(compileTable bitRules)
+rewriteMasked = $(compileTable maskedRules)
 
 rewriteOrder, rewriteBound, rewritePropBit, rewriteIteOrder, rewritePropEq, rewritePropLogic
   :: Prop -> Maybe Prop
@@ -1767,16 +1737,9 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
     go o@(SLT {}) | Just r <- rewriteCompare o = r
     go (SLT a b) = slt a b
 
-    -- Read a field from a packed word.
-    go (And (Lit m) (Div x (Lit d)))
-      | Just k <- log2W d, Just r <- packedField m k x = r
-    go (And (Lit m) (SHR (Lit k) x))
-      | k < 256, Just r <- packedField m (unsafeInto k) x = r
-
-    -- Drop OR terms hidden by the mask without distributing it.
-    go (And m@(Lit mask) x) | Just x' <- dropHidden mask x = EVM.Expr.and m x'
-    go (SHR s@(Lit k) x) | k < 256, Just x' <- dropHidden (maxLit `shiftL` unsafeInto k) x = shr s x'
-    go (SHL s@(Lit k) x) | k < 256, Just x' <- dropHidden (maxLit `shiftR` unsafeInto k) x = shl s x'
+    go o@(And {}) | Just r <- rewriteMasked o = r
+    go o@(SHR {}) | Just r <- rewriteMasked o = r
+    go o@(SHL {}) | Just r <- rewriteMasked o = r
 
     -- address masking
     go (And (Lit 0xffffffffffffffffffffffffffffffffffffffff) a@(WAddr _)) = a
@@ -2646,18 +2609,7 @@ upperWithBounds bs t0 = case wrapInterval bs t0 of
   where
     structural = go (8 :: Int)
     go 0 t = known t
-    go d t = Prelude.min (known t) $ let r = go (d - 1) in case t of
-      Add a b -> let x = r a; y = r b in if x <= maxLit - y then x + y else maxLit
-      Mul a b -> let x = r a; y = r b in if y == 0 || x <= maxLit `Prelude.div` y then x * y else maxLit
-      -- dividing by 0 gives 0, so a quotient or remainder is at most the dividend
-      Div a (Lit c) | c > 0 -> r a `Prelude.div` c
-      Div a _ -> r a
-      Mod a (Lit c) | c > 0 -> Prelude.min (c - 1) (r a)
-      Mod a _ -> r a
-      Min a b -> Prelude.min (r a) (r b)
-      Max a b -> Prelude.max (r a) (r b)
-      ITE _ a b -> Prelude.max (r a) (r b)
-      _ -> maxLit
+    go d t = Prelude.min (known t) ($(compileAnalysis (Analysis Rules.High structureRules)) (go (d - 1)) t)
     known t = Prelude.min (possibleOnes t) (maybe maxLit (\(Bounds _ ub _) -> ub) (Map.lookup t bs))
 
 -- | The values of a word as an interval that may wrap past 2^256: @Just (a, b)@ is

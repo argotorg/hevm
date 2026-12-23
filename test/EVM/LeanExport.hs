@@ -49,7 +49,7 @@ unproven source = T.unpack . T.unlines $
       [] -> []
       line : rest
         | "    go " `T.isPrefixOf` line, not ("    go ::" `T.isPrefixOf` line) ->
-            let new = not (any (`T.isInfixOf` line) ["| Just r <- rewrite", "$(compileAnalysis"])
+            let new = not (any (`T.isInfixOf` line) ["| Just r <- rewrite", "$(compile"])
             in [ clauseHead line | new ] <> clauses new rest
         | listed, "      | " `T.isPrefixOf` line -> clauseHead line : clauses listed rest
         | otherwise -> clauses listed rest
@@ -90,22 +90,40 @@ abstractLemmas =
 
 rewriteRules :: [Statement]
 rewriteRules = concatMap (ruleStatements W " = ") tables <> concatMap (ruleStatements P " ↔ ") propTables <> concatMap analysisStatements analyses
+  <> concatMap functionStatements functions
 
 ruleStatements :: (t -> Term) -> String -> Table t -> [Statement]
-ruleStatements toTerm same = tableStatements toTerm $ \rule ->
+ruleStatements toTerm same = tableStatements [] toTerm $ \rule ->
   "(" <> term (toTerm rule.lhs) <> same <> term (toTerm rule.rhs) <> ")"
 
 analysisStatements :: Analysis -> [Statement]
-analysisStatements (Analysis bound table) = tableStatements W (\rule -> bounded bound (word rule.lhs) (word rule.rhs)) table
+analysisStatements (Analysis bound table) = tableStatements [] W (\rule -> bounded bound (word rule.lhs) (word rule.rhs)) table
 
-tableStatements :: (t -> Term) -> (Rule t -> String) -> Table t -> [Statement]
-tableStatements toTerm conclusion table =
-  [ Statement (table.name <> "_" <> rule.name) (ws <> fmap (uncurry boundName) bounds) ps
-      ([ bounded b (T.unpack v) (T.unpack (boundName v b)) | (v, b) <- bounds ] <> fmap rel rule.side) [conclusion rule]
+functionStatements :: FunctionTable -> [Statement]
+functionStatements (FunctionTable f params table) =
+  tableStatements params W (\rule -> returns f (Var <$> params) rule.lhs rule.rhs) table
+  <> [ Statement (table.name <> "_same") (params <> ["a"]) [] [] [returns f (Var <$> params) (Var "a") (Var "a")] | f == Hidden ]
+
+tableStatements :: [Text] -> (t -> Term) -> (Rule t -> String) -> Table t -> [Statement]
+tableStatements params toTerm conclusion table =
+  [ Statement (table.name <> "_" <> rule.name) (nubOrd (params <> ws) <> fmap (uncurry boundName) bounds <> fmap newName results) ps
+      ([ bounded b (T.unpack v) (T.unpack (boundName v b)) | (v, b) <- bounds ] <> fmap rel rule.side
+        <> [ returns f args (Var v) (Var (newName v)) | Call f args (Var v) <- called ]) [conclusion rule]
   | rule <- table.rules
   , let (ps, ws) = partition isPropVar (nubOrd (termVars (toTerm rule.lhs)))
-        bounds = boundsUsed toTerm rule ]
-  where boundName v b = v <> T.pack (show b)
+        bounds = boundsUsed toTerm rule
+        called = case callsOf rule of Just (Calls _ cs) -> cs; Nothing -> []
+        results = [ v | Call _ _ (Var v) <- called ] ]
+  where
+    boundName v b = v <> T.pack (show b)
+    newName = (<> "New")
+
+-- | What it means that a function returns a term for an operand
+returns :: Function -> [Expr EWord] -> Expr EWord -> Expr EWord -> String
+returns f params operand result = case (f, params) of
+  (Hidden, [visible]) -> rel (And visible operand .= And visible result)
+  (Field, [mask, offset]) -> rel (And mask (SHR offset operand) .= result)
+  _ -> internalError "wrong number of parameters"
 
 -- | The predicates of the same names in lean/Hevm/Word.lean
 bounded :: Bound -> String -> String -> String

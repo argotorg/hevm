@@ -10,12 +10,14 @@ module EVM.Rules
   , (.*), (./), (.%), (.+), (.-), (.&)
   , (.<=), (.<), (.=), (.!=)
   , Rule(..), Table(..), tables
+  , Calls(..), Need(..), Call(..), callsOf
+  , Function(..), FunctionTable(..), functions, hiddenRules, fieldRules, maskedRules
   , iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules
   , sexRules, modRules, modSelfRules, collectRules, sumRules, addSubRules
   , shiftOutRules, shiftRules, xorNotRules, andOrRules, mulDivRules, expRules
   , propTables, orderRules, boundRules, iteOrderRules, propEqRules, propLogicRules
   , powerRules, bitRules, propBitRules
-  , Analysis(..), analyses, onesRules, lowRules, highRules
+  , Analysis(..), analyses, onesRules, lowRules, highRules, structureRules
   , Bound(..), boundVar, boundOf
   , isLitVar, isPropVar, propVar, propVarName
   ) where
@@ -60,6 +62,38 @@ data Rule t = Rule
   , side :: [Rel]
   , rhs  :: t
   }
+  | RuleWith
+  { name  :: String
+  , lhs   :: t
+  , side  :: [Rel]
+  , calls :: Calls
+  , rhs   :: t
+  }
+
+-- | What functions made for literal parameters return for the operands of a rule
+data Calls = Calls Need [Call]
+
+-- | How many of the calls have to return something for the rule to apply. An operand
+-- stands for itself where a call returns nothing.
+data Need = All | Any | None
+
+-- | The operand is a variable @a@, and 'new' @a@ is the result
+data Call = Call Function [Expr EWord] (Expr EWord)
+
+callsOf :: Rule t -> Maybe Calls
+callsOf = \case
+  Rule {} -> Nothing
+  r@RuleWith {} -> Just r.calls
+
+new :: Expr EWord -> Expr EWord
+new = \case
+  Var v -> Var (v <> "New")
+  e -> internalError $ "not a variable: " <> show e
+
+data Function
+  = Hidden -- ^ @f m x@ is some @y@ with @m & x = m & y@
+  | Field  -- ^ @f m k x@ is @m & (x >> k)@
+  deriving (Eq, Show, Enum, Bounded)
 
 -- | The first rule of a table that matches is the one that applies.
 data Table t = Table
@@ -98,7 +132,7 @@ tables =
   [ iszeroRules, iteRules, eqLitRules, eqRules, overflowRules, ltSelfRules, compareRules
   , sexRules, modRules, modSelfRules, collectRules, sumRules, addSubRules
   , shiftOutRules, shiftRules, xorNotRules, andOrRules, mulDivRules, expRules
-  , powerRules, bitRules
+  , powerRules, bitRules, maskedRules
   ]
 
 iszeroRules :: Table (Expr EWord)
@@ -297,6 +331,7 @@ shiftRules = Table "shift"
   , Rule "shrShlLess" (SHR k (SHL l a)) [k .< Lit 256, l .< Lit 256, k .< l] (And (SHR k maxWord) (SHL (Sub l k) a))
   , Rule "shlShr" (SHL k (SHR k a)) [k .< Lit 256] (And (SHL k maxWord) a)
   , Rule "shrShl" (SHR k (SHL k a)) [k .< Lit 256] (And (SHR k maxWord) a)
+  , Rule "shrMul"     (SHR k (Mul l a)) [k .< Lit 256, l .= SHL k (Lit 1)] (And (SHR k maxWord) a)
   , Rule "shlBy0" (SHL (Lit 0) a) [] a
   , Rule "shl0" (SHL a (Lit 0)) [] (Lit 0)
   , Rule "shrBy0" (SHR (Lit 0) a) [] a
@@ -404,7 +439,9 @@ data Analysis = Analysis Bound (Table (Expr EWord))
 
 -- | PROVEN IN LEAN, like 'tables'.
 analyses :: [Analysis]
-analyses = [Analysis Ones onesRules, Analysis Low lowRules, Analysis High highRules]
+analyses =
+  [ Analysis Ones onesRules, Analysis Low lowRules, Analysis High highRules
+  , Analysis High structureRules ]
 
 onesRules :: Table (Expr EWord)
 onesRules = Table "ones"
@@ -455,6 +492,72 @@ highRules = Table "high"
   , Rule "add"     (Add k a)         [k .<= maxWord .- high a] (Add k (high a))
   , Rule "shr"     (SHR k a)         [] (SHR k (high a))
   ]
+
+-- | What 'EVM.Expr.upperWithBounds' finds from the bounds of the operands
+structureRules :: Table (Expr EWord)
+structureRules = Table "structure"
+  [ Rule "add"     (Add a b) [high a .<= maxWord .- high b] (Add (high a) (high b))
+  , Rule "mulZero" (Mul a b) [high b .= Lit 0] (Lit 0)
+  , Rule "mul"     (Mul a b) [high a .<= maxWord ./ high b] (Mul (high a) (high b))
+  , Rule "divLit"  (Div a k) [] (Div (high a) k)
+  -- dividing by 0 gives 0, so a quotient or remainder is at most the dividend
+  , Rule "div"     (Div a b) [] (high a)
+  , Rule "modLit"  (Mod a k) [k .!= Lit 0] (Min (Sub k (Lit 1)) (high a))
+  , Rule "mod"     (Mod a b) [] (high a)
+  , Rule "min"     (Min a b) [] (Min (high a) (high b))
+  , Rule "max"     (Max a b) [] (Max (high a) (high b))
+  , Rule "ite"     (ITE c a b) [] (Max (high a) (high b))
+  ]
+
+-- | The rules of a function and the names of its parameters
+data FunctionTable = FunctionTable Function [Text] (Table (Expr EWord))
+
+-- | PROVEN IN LEAN, like 'tables'.
+functions :: [FunctionTable]
+functions = [hiddenRules, fieldRules]
+
+hiddenRules :: FunctionTable
+hiddenRules = FunctionTable Hidden ["m"] $ Table "hidden"
+  [ RuleWith "orL" (Or a b)  [m .& ones a .= Lit 0] (Calls None [Call Hidden [m] b]) (new b)
+  , RuleWith "orR" (Or a b)  [m .& ones b .= Lit 0] (Calls None [Call Hidden [m] a]) (new a)
+  , RuleWith "or"  (Or a b)  [] (Calls Any [Call Hidden [m] a, Call Hidden [m] b]) (Or (new a) (new b))
+  , RuleWith "and" (And k a) [] (Calls All [Call Hidden [m .& k] a]) (And k (new a))
+  , RuleWith "shl" (SHL k a) [k .< Lit 256] (Calls All [Call Hidden [SHR k m] a]) (SHL k (new a))
+  , RuleWith "shr" (SHR k a) [k .< Lit 256] (Calls All [Call Hidden [SHL k m] a]) (SHR k (new a))
+  , RuleWith "mul" (Mul k a) (power k) (Calls All [Call Hidden [m ./ k] a]) (Mul k (new a))
+  ]
+
+-- | Looks through masks, ORs and constant left shifts
+fieldRules :: FunctionTable
+fieldRules = FunctionTable Field ["m", "k"] $ Table "field"
+  [ Rule     "lit"     l         [] (And m (SHR k l))
+  , RuleWith "or"      (Or a b)  [] (Calls All [Call Field [m, k] a, Call Field [m, k] b]) (Or (new a) (new b))
+  , Rule     "andZero" (And l a) [m .& SHR k l .= Lit 0] (Lit 0)
+  , RuleWith "and"     (And l a) [] (Calls All [Call Field [m, k] a]) (And (And m (SHR k l)) (new a))
+  , Rule     "mulZero" (Mul l a) (power l <> [m .& SHR k (Mul l maxWord) .= Lit 0]) (Lit 0)
+  , RuleWith "mul"     (Mul l a) (power l <> [log2 l .<= k, fits]) (Calls All [Call Field [m, k .- log2 l] a]) (new a)
+  , Rule     "shlZero" (SHL l a) [m .& SHR k (SHL l maxWord) .= Lit 0] (Lit 0)
+  , RuleWith "shl"     (SHL l a) [l .<= k, fits] (Calls All [Call Field [m, k .- l] a]) (new a)
+  , Rule     "here"    a         [k .= Lit 0] (And m a)
+  ]
+  where fits = SHR k (SHL k m) .= m
+
+maskedRules :: Table (Expr EWord)
+maskedRules = Table "masked"
+  [ RuleWith "fieldDiv"  (And m (Div a l)) (power l) (Calls All [Call Field [m, log2 l] a]) (new a)
+  , RuleWith "fieldShr"  (And m (SHR k a)) [] (Calls All [Call Field [m, k] a]) (new a)
+  -- drop the operands of an Or that the mask hides, without distributing it
+  , RuleWith "hiddenAnd" (And m a) [] (Calls All [Call Hidden [m] a]) (And m (new a))
+  , RuleWith "hiddenShr" (SHR k a) [k .< Lit 256] (Calls All [Call Hidden [SHL k maxWord] a]) (SHR k (new a))
+  , RuleWith "hiddenShl" (SHL k a) [k .< Lit 256] (Calls All [Call Hidden [SHR k maxWord] a]) (SHL k (new a))
+  ]
+
+power :: Expr EWord -> [Rel]
+power x = [x .!= Lit 0, x .& (x .- Lit 1) .= Lit 0]
+
+-- | The exponent of a power of two
+log2 :: Expr EWord -> Expr EWord
+log2 x = Lit 255 .- CLZ x
 
 -- | Variables of a proposition table that match any proposition
 isPropVar :: Text -> Bool

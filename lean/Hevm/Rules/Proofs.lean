@@ -430,6 +430,14 @@ theorem shift_shrShl : Statements.shift_shrShl := by
   intro k a hk
   rw [shl_lt hk, shr_lt hk, shr_lt hk]
   masked; grind
+theorem shift_shrMul : Statements.shift_shrMul := by
+  intro k l a hk hl
+  have e : mul l a = shl k a := by
+    apply BitVec.eq_of_toNat_eq
+    rw [hl, shl_lt hk, shl_lt hk, mul, BitVec.toNat_mul, BitVec.toNat_shiftLeft, BitVec.toNat_shiftLeft,
+      Nat.shiftLeft_eq, Nat.shiftLeft_eq, show BitVec.toNat (1 : Word) = 1 from rfl, Nat.one_mul,
+      Nat.mod_mul_mod, Nat.mul_comm]
+  rw [e]; exact shift_shrShl k a hk
 theorem shift_shlBy0 : Statements.shift_shlBy0 := fun _ => BitVec.shiftLeft_zero ..
 theorem shift_shl0 : Statements.shift_shl0 := by
   intro a; unfold shl; split
@@ -809,15 +817,29 @@ theorem clz_power {k : Word} {n : Nat} (h : k.toNat = 2 ^ n) : (clz k).toNat = 2
   have u := (Nat.pow_lt_pow_iff_right (by decide)).1 u
   unfold clz; omega
 
-theorem power_div : Statements.power_div := by
-  intro a k h1 h
-  obtain ⟨n, _, hn⟩ := power_of_two (ne_zero_of_one_lt h1) h
-  obtain ⟨c, hn'⟩ := clz_power hn
-  have s : (sub 255 (clz k)).toNat = n := by
-    rw [toNat_sub (by rw [BitVec.le_def, c]; show 255 - n ≤ 255; omega), c]
-    show 255 - (255 - n) = n; omega
+/-- The exponent of a power of two, as the rules write it. -/
+theorem toNat_log2 {k : Word} {n : Nat} (h : k.toNat = 2 ^ n) : (sub 255 (clz k)).toNat = n := by
+  obtain ⟨c, hn⟩ := clz_power h
+  rw [toNat_sub (by rw [BitVec.le_def, c]; show 255 - n ≤ 255; omega), c]
+  show 255 - (255 - n) = n; omega
+
+theorem div_power {k : Word} (hk : k ≠ 0) (h : and k (sub k 1) = 0) (a : Word) :
+    div a k = shr (sub 255 (clz k)) a := by
+  obtain ⟨n, _, hn⟩ := power_of_two hk h
+  have s := toNat_log2 hn
   apply BitVec.eq_of_toNat_eq
   rw [toNat_div, hn, shr, if_neg (by omega), s, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+
+theorem mul_power {k : Word} (hk : k ≠ 0) (h : and k (sub k 1) = 0) (a : Word) :
+    mul k a = shl (sub 255 (clz k)) a := by
+  obtain ⟨n, _, hn⟩ := power_of_two hk h
+  have s := toNat_log2 hn
+  apply BitVec.eq_of_toNat_eq
+  rw [mul, BitVec.toNat_mul, hn, shl, if_neg (by omega), s, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq,
+    Nat.mul_comm]
+
+theorem power_div : Statements.power_div :=
+  fun a _ h1 h => div_power (ne_zero_of_one_lt h1) h a
 
 /-! ## Bounds of terms -/
 
@@ -1026,5 +1048,161 @@ theorem propBit_eq : Statements.propBit_eq := by
   have := bit_eq k a m h hk
   rw [eq, bool_eq_zero, beq_eq_false_iff_ne] at this
   exact this e
+
+
+theorem structure_add : Statements.structure_add := by
+  intro a b m n ha hb h; unfold High add sub at *; bv_omega
+theorem structure_mulZero : Statements.structure_mulZero := by
+  intro a b n hb z; subst z
+  rw [show b = 0 from BitVec.eq_of_toNat_eq (Nat.le_zero.1 hb), show mul a 0 = 0 from BitVec.mul_zero]
+  exact BitVec.le_refl _
+theorem structure_mul : Statements.structure_mul := by
+  intro a b m n ha hb h
+  rw [maxWord_eq] at h
+  apply mul_le ha hb
+  rw [Nat.mul_comm]
+  exact Nat.lt_of_le_of_lt (fits_max_div h) (by decide)
+theorem structure_divLit : Statements.structure_divLit := high_div
+theorem structure_div : Statements.structure_div := by
+  intro a b h ha
+  unfold High; rw [BitVec.le_def, toNat_div]; exact Nat.le_trans (Nat.div_le_self _ _) ha
+theorem structure_mod : Statements.structure_mod :=
+  fun a b _ ha => Nat.le_trans (mod_le a b) ha
+theorem structure_modLit : Statements.structure_modLit := by
+  intro a k h ha hk
+  have x := high_mod a k hk
+  have y := structure_mod a k h ha
+  unfold High umin at *; split <;> assumption
+theorem structure_min : Statements.structure_min := by
+  intro a b m n ha hb
+  unfold High umin at *; split <;> split <;> bv_omega
+theorem structure_max : Statements.structure_max := by
+  intro a b m n ha hb
+  unfold High umax at *; split <;> split <;> bv_omega
+theorem structure_ite : Statements.structure_ite := by
+  intro c a b m n ha hb
+  unfold High ite umax at *; split <;> split <;> bv_omega
+
+/-! ## Rewriting under a mask -/
+
+theorem shl_bit (k a : Word) (i : Nat) :
+    (shl k a).getLsbD i = (decide (i < 256) && !decide (i < k.toNat) && a.getLsbD (i - k.toNat)) := by
+  unfold shl; split
+  · rw [show BitVec.getLsbD (0 : Word) i = false from BitVec.getLsbD_zero]; grind
+  · rw [BitVec.getLsbD_shiftLeft]
+theorem shr_bit (k a : Word) (i : Nat) : (shr k a).getLsbD i = a.getLsbD (k.toNat + i) := by
+  unfold shr; split
+  · rw [show BitVec.getLsbD (0 : Word) i = false from BitVec.getLsbD_zero]
+    exact (BitVec.getLsbD_of_ge _ _ (by omega)).symm
+  · rw [BitVec.getLsbD_ushiftRight]
+
+theorem bits {a b : Word} (h : a = b) (i : Nat) : a.getLsbD i = b.getLsbD i := h ▸ rfl
+
+/-- Reduces an equation to one on the bits. -/
+macro "by_bits" i:ident : tactic => `(tactic| (
+  apply BitVec.eq_of_getLsbD_eq
+  intro $i $(Lean.mkIdent `hi)
+  simp only [and, or, BitVec.getLsbD_and, BitVec.getLsbD_or, shl_bit, shr_bit, getLsbD_max, getLsbD_max'] ))
+macro "to_bits" h:ident : tactic => `(tactic|
+  simp only [and, or, BitVec.getLsbD_and, BitVec.getLsbD_or, shl_bit, shr_bit, getLsbD_max, getLsbD_max',
+    show ∀ j, BitVec.getLsbD (0 : Word) j = false from fun _ => BitVec.getLsbD_zero] at $h:ident)
+
+theorem hidden_or : Statements.hidden_or := by
+  intro m a b c d ha hb
+  by_bits i
+  have x := bits ha i; have y := bits hb i
+  to_bits x; to_bits y; grind
+theorem hidden_orL : Statements.hidden_orL := by
+  intro m a b n d ha hz hb
+  by_bits i
+  have x := bits ha i; have y := bits hb i; have z := bits hz i
+  to_bits x; to_bits y; to_bits z; grind
+theorem hidden_orR : Statements.hidden_orR := by
+  intro m a b n c hb hz ha
+  by_bits i
+  have x := bits ha i; have y := bits hb i; have z := bits hz i
+  to_bits x; to_bits y; to_bits z; grind
+theorem hidden_and : Statements.hidden_and := by
+  intro m k a c h
+  by_bits i
+  have x := bits h i
+  to_bits x; grind
+theorem hidden_shl' (m k a c : Word) (h : and (shr k m) a = and (shr k m) c) :
+    and m (shl k a) = and m (shl k c) := by
+  by_bits i
+  have x := bits h (i - k.toNat)
+  to_bits x; grind
+theorem hidden_shl : Statements.hidden_shl := fun m k a c _ h => hidden_shl' m k a c h
+theorem hidden_shr : Statements.hidden_shr := by
+  intro m k a c _ h
+  by_bits i
+  have x := bits h (k.toNat + i)
+  have out : ¬ k.toNat + i < 256 → a.getLsbD (k.toNat + i) = false ∧ c.getLsbD (k.toNat + i) = false :=
+    fun g => ⟨BitVec.getLsbD_of_ge _ _ (by omega), BitVec.getLsbD_of_ge _ _ (by omega)⟩
+  to_bits x; grind
+theorem hidden_mul : Statements.hidden_mul := by
+  intro m k a c hk p h
+  rw [div_power hk p] at h
+  rw [mul_power hk p, mul_power hk p]
+  exact hidden_shl' _ _ _ _ h
+theorem hidden_same : Statements.hidden_same := fun _ _ => rfl
+
+theorem field_lit : Statements.field_lit := fun _ _ _ => rfl
+theorem field_or : Statements.field_or := by
+  intro m k a b c d ha hb; subst ha; subst hb
+  by_bits i; grind
+theorem field_and : Statements.field_and := by
+  intro m k l a c h; subst h
+  by_bits i; grind
+theorem field_andZero : Statements.field_andZero := by
+  intro m k l a h
+  rw [field_and m k l a _ rfl, h]; exact BitVec.zero_and
+theorem field_shlZero : Statements.field_shlZero := by
+  intro m k l a h
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have x := bits h i
+  to_bits x
+  rw [show BitVec.getLsbD (0 : Word) i = false from BitVec.getLsbD_zero]
+  simp only [and, BitVec.getLsbD_and, shl_bit, shr_bit]
+  grind
+theorem field_shl : Statements.field_shl := by
+  intro m k l a c hl fits h; subst h
+  have s : (sub k l).toNat = k.toNat - l.toNat := toNat_sub hl
+  have hl : l.toNat ≤ k.toNat := hl
+  by_bits i
+  have x := bits fits i
+  to_bits x
+  rw [s, show k.toNat - l.toNat + i = k.toNat + i - l.toNat by omega]; grind
+theorem field_mulZero : Statements.field_mulZero := by
+  intro m k l a hl p h
+  rw [mul_power hl p] at *
+  exact field_shlZero _ _ _ _ h
+theorem field_mul : Statements.field_mul := by
+  intro m k l a c hl p g fits h
+  rw [mul_power hl p]
+  exact field_shl _ _ _ _ _ g fits h
+theorem field_here : Statements.field_here := by
+  intro m k a h; subst h
+  rw [show shr 0 a = a from shift_shrBy0 a]
+
+theorem masked_fieldDiv : Statements.masked_fieldDiv := by
+  intro m a l c hl p h
+  rw [div_power hl p]; exact h
+theorem masked_fieldShr : Statements.masked_fieldShr := fun _ _ _ _ h => h
+theorem masked_hiddenAnd : Statements.masked_hiddenAnd := fun _ _ _ h => h
+
+theorem max_and (a : Word) :
+    and 115792089237316195423570985008687907853269984665640564039457584007913129639935 a = a :=
+  andOr_maxAnd a
+
+theorem masked_hiddenShr : Statements.masked_hiddenShr := by
+  intro k a c hk h
+  have := hidden_shr _ k a c hk h
+  rwa [max_and, max_and] at this
+theorem masked_hiddenShl : Statements.masked_hiddenShl := by
+  intro k a c _ h
+  have := hidden_shl' _ k a c h
+  rwa [max_and, max_and] at this
 
 end Hevm.Rules

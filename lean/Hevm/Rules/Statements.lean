@@ -422,6 +422,11 @@ def shift_shrShl : Prop := ∀ (k a : Word),
   k < 256 →
   ((shr k (shl k a)) = (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) a))
 
+def shift_shrMul : Prop := ∀ (k l a : Word),
+  k < 256 →
+  l = (shl k 1) →
+  ((shr k (mul l a)) = (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) a))
+
 def shift_shlBy0 : Prop := ∀ (a : Word),
   ((shl 0 a) = a)
 
@@ -650,6 +655,30 @@ def bit_shr : Prop := ∀ (k a aOnes : Word),
   Ones a aOnes →
   (shr k aOnes) = 0 →
   ((shr k a) = 0)
+
+def masked_fieldDiv : Prop := ∀ (m a l aNew : Word),
+  l ≠ 0 →
+  (and l (sub l 1)) = 0 →
+  (and m (shr (sub 255 (clz l)) a)) = aNew →
+  ((and m (div a l)) = aNew)
+
+def masked_fieldShr : Prop := ∀ (m k a aNew : Word),
+  (and m (shr k a)) = aNew →
+  ((and m (shr k a)) = aNew)
+
+def masked_hiddenAnd : Prop := ∀ (m a aNew : Word),
+  (and m a) = (and m aNew) →
+  ((and m a) = (and m aNew))
+
+def masked_hiddenShr : Prop := ∀ (k a aNew : Word),
+  k < 256 →
+  (and (shl k 115792089237316195423570985008687907853269984665640564039457584007913129639935) a) = (and (shl k 115792089237316195423570985008687907853269984665640564039457584007913129639935) aNew) →
+  ((shr k a) = (shr k aNew))
+
+def masked_hiddenShl : Prop := ∀ (k a aNew : Word),
+  k < 256 →
+  (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) a) = (and (shr k 115792089237316195423570985008687907853269984665640564039457584007913129639935) aNew) →
+  ((shl k a) = (shl k aNew))
 
 def order_gt : Prop := ∀ (a b : Word),
   ((a > b) ↔ (b < a))
@@ -1219,5 +1248,138 @@ def high_add : Prop := ∀ (k a aHigh : Word),
 def high_shr : Prop := ∀ (k a aHigh : Word),
   High a aHigh →
   High (shr k a) (shr k aHigh)
+
+def structure_add : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (sub 115792089237316195423570985008687907853269984665640564039457584007913129639935 bHigh) →
+  High (add a b) (add aHigh bHigh)
+
+def structure_mulZero : Prop := ∀ (a b bHigh : Word),
+  High b bHigh →
+  bHigh = 0 →
+  High (mul a b) 0
+
+def structure_mul : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  aHigh ≤ (div 115792089237316195423570985008687907853269984665640564039457584007913129639935 bHigh) →
+  High (mul a b) (mul aHigh bHigh)
+
+def structure_divLit : Prop := ∀ (a k aHigh : Word),
+  High a aHigh →
+  High (div a k) (div aHigh k)
+
+def structure_div : Prop := ∀ (a b aHigh : Word),
+  High a aHigh →
+  High (div a b) aHigh
+
+def structure_modLit : Prop := ∀ (a k aHigh : Word),
+  High a aHigh →
+  k ≠ 0 →
+  High (mod a k) (umin (sub k 1) aHigh)
+
+def structure_mod : Prop := ∀ (a b aHigh : Word),
+  High a aHigh →
+  High (mod a b) aHigh
+
+def structure_min : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  High (umin a b) (umin aHigh bHigh)
+
+def structure_max : Prop := ∀ (a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  High (umax a b) (umax aHigh bHigh)
+
+def structure_ite : Prop := ∀ (c a b aHigh bHigh : Word),
+  High a aHigh →
+  High b bHigh →
+  High (ite c a b) (umax aHigh bHigh)
+
+def hidden_orL : Prop := ∀ (m a b aOnes bNew : Word),
+  Ones a aOnes →
+  (and m aOnes) = 0 →
+  (and m b) = (and m bNew) →
+  (and m (or a b)) = (and m bNew)
+
+def hidden_orR : Prop := ∀ (m a b bOnes aNew : Word),
+  Ones b bOnes →
+  (and m bOnes) = 0 →
+  (and m a) = (and m aNew) →
+  (and m (or a b)) = (and m aNew)
+
+def hidden_or : Prop := ∀ (m a b aNew bNew : Word),
+  (and m a) = (and m aNew) →
+  (and m b) = (and m bNew) →
+  (and m (or a b)) = (and m (or aNew bNew))
+
+def hidden_and : Prop := ∀ (m k a aNew : Word),
+  (and (and m k) a) = (and (and m k) aNew) →
+  (and m (and k a)) = (and m (and k aNew))
+
+def hidden_shl : Prop := ∀ (m k a aNew : Word),
+  k < 256 →
+  (and (shr k m) a) = (and (shr k m) aNew) →
+  (and m (shl k a)) = (and m (shl k aNew))
+
+def hidden_shr : Prop := ∀ (m k a aNew : Word),
+  k < 256 →
+  (and (shl k m) a) = (and (shl k m) aNew) →
+  (and m (shr k a)) = (and m (shr k aNew))
+
+def hidden_mul : Prop := ∀ (m k a aNew : Word),
+  k ≠ 0 →
+  (and k (sub k 1)) = 0 →
+  (and (div m k) a) = (and (div m k) aNew) →
+  (and m (mul k a)) = (and m (mul k aNew))
+
+def hidden_same : Prop := ∀ (m a : Word),
+  (and m a) = (and m a)
+
+def field_lit : Prop := ∀ (m k l : Word),
+  (and m (shr k l)) = (and m (shr k l))
+
+def field_or : Prop := ∀ (m k a b aNew bNew : Word),
+  (and m (shr k a)) = aNew →
+  (and m (shr k b)) = bNew →
+  (and m (shr k (or a b))) = (or aNew bNew)
+
+def field_andZero : Prop := ∀ (m k l a : Word),
+  (and m (shr k l)) = 0 →
+  (and m (shr k (and l a))) = 0
+
+def field_and : Prop := ∀ (m k l a aNew : Word),
+  (and m (shr k a)) = aNew →
+  (and m (shr k (and l a))) = (and (and m (shr k l)) aNew)
+
+def field_mulZero : Prop := ∀ (m k l a : Word),
+  l ≠ 0 →
+  (and l (sub l 1)) = 0 →
+  (and m (shr k (mul l 115792089237316195423570985008687907853269984665640564039457584007913129639935))) = 0 →
+  (and m (shr k (mul l a))) = 0
+
+def field_mul : Prop := ∀ (m k l a aNew : Word),
+  l ≠ 0 →
+  (and l (sub l 1)) = 0 →
+  (sub 255 (clz l)) ≤ k →
+  (shr k (shl k m)) = m →
+  (and m (shr (sub k (sub 255 (clz l))) a)) = aNew →
+  (and m (shr k (mul l a))) = aNew
+
+def field_shlZero : Prop := ∀ (m k l a : Word),
+  (and m (shr k (shl l 115792089237316195423570985008687907853269984665640564039457584007913129639935))) = 0 →
+  (and m (shr k (shl l a))) = 0
+
+def field_shl : Prop := ∀ (m k l a aNew : Word),
+  l ≤ k →
+  (shr k (shl k m)) = m →
+  (and m (shr (sub k l) a)) = aNew →
+  (and m (shr k (shl l a))) = aNew
+
+def field_here : Prop := ∀ (m k a : Word),
+  k = 0 →
+  (and m (shr k a)) = (and m a)
 
 end Hevm.Rules.Statements
