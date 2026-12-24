@@ -52,6 +52,7 @@ speculate conf exec1Step assume start s0 f = do
 -- Returns True if merge succeeded, False if we should fall back to forking
 -- SOUNDNESS: Both paths (jump and fall-through) must reach the same PC with
 -- the same stack depth and no side effects. Only then can we merge.
+-- lean/Hevm/Merge.lean proves this sound. A change here has to be made there too.
 tryMergeForwardJump
   :: Config
   -> EVM Symbolic ()  -- ^ Single-step executor

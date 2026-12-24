@@ -8,6 +8,7 @@ Proofs that the facts hevm relies on hold for all 256-bit words.
 | `Hevm/Spec.lean` | they agree with [evm-semantics](https://github.com/powdr-labs/evm-semantics) |
 | `Hevm/AbstractLemmas/` | the solver lemmas, from `schema` in `src/EVM/SMT/AbstractLemmas.hs` |
 | `Hevm/Rules/` | simplifier rules, from `tables`, `propTables`, `analyses`, `functions` and the interval rules in `src/EVM/Rules.hs` |
+| `Hevm/Merge.lean` | merging the two sides of a `JUMPI`, from `src/EVM/Merge.hs`, against evm-semantics |
 | `unproven.txt` | generated, the simplifier clauses without a proof |
 | `Checks.lean` | the axioms the proofs use |
 
@@ -36,6 +37,10 @@ In the same way, `aNew` is what a function such as `dropHidden` returned for the
 
 A rule with a literal `m` that is not in its left side, e.g. a common divisor, holds for every `m` that passes
 its premises. How hevm picks one does not matter.
+
+`Merge.lean` is about a model of `tryMergeForwardJump` written by hand, not generated, so a change in one has to
+be made in the other. It assumes that hevm runs single instructions correctly, and that a state that passes
+`checkNoSideEffects` differs from the one before only in its stack and program counter.
 
 What the proofs do not cover: the clauses in `unproven.txt`, the Template Haskell that
 compiles the tables, the smart constructors it calls, rendering a schema to SMT-LIB, the few premises

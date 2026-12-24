@@ -8,6 +8,12 @@ import Hevm
 /-- info: 'Hevm.Rules.all_proven' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Hevm.Rules.all_proven
 
+/-- info: 'Hevm.Merge.merge_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Hevm.Merge.merge_sound
+
+/-- info: 'Hevm.Merge.assignPc_unsound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Hevm.Merge.assignPc_unsound
+
 namespace Hevm
 theorem spec_agrees : True := by
   have := @spec_add
