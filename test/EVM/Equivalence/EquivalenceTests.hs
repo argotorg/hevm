@@ -446,7 +446,15 @@ deploymentSolidityEquivalenceTests = testGroup "Solidity deployment equivalence"
 
 bytecodeEquivalenceTests :: TestTree
 bytecodeEquivalenceTests = testGroup "Bytecode equivalence"
-  [ testCase "eq-issue-with-length-cex-bug679" $ do -- check bug https://github.com/argotorg/hevm/issues/679
+  [ testCase "eq-merge-invalid-jump-target" $ do
+    -- jumps to the PUSH1 after the JUMPI if calldataload(0) != 0
+    let halts = "5f355f525f35600957602a5f5260205ff3"
+    eq <- eqBytecode False halts "602a5f5260205ff3"
+    assertBool "a jump to an invalid target halts" (any (isCex . fst) eq.res)
+  , testCase "eq-merge-valid-jump-target" $ do
+    eq <- eqBytecode False "5f355f525f356009575b602a5f5260205ff3" "602a5f5260205ff3"
+    assertBool "both sides run on at the JUMPDEST" (not (any (isCex . fst) eq.res))
+  , testCase "eq-issue-with-length-cex-bug679" $ do -- check bug https://github.com/argotorg/hevm/issues/679
     let a = fromJust (hexByteString "5f610100526020610100f3")
         b = fromJust (hexByteString "5f356101f40115610100526020610100f3")
     eq <- Effects.runApp $ withSolvers Z3 1 Nothing defMemLimit $ \s -> do

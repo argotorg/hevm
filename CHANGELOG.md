@@ -301,6 +301,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of simplifying an ITE of them.
 
 ## Fixed
+- Merging the two sides of a `JUMPI` checks that the jump target is valid (#1305).
 - Storage simplification and decomposition keep potentially overlapping writes
   when an array offset is too large or has no known upper bound. Dropping such
   writes could cause a false pass (#1300).

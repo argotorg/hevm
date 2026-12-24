@@ -229,10 +229,11 @@ tests =
             h = Keccak (ConcreteBuf bytes)
             stack = [Lit 7]
             initial = vm & set (#state % #stack) stack
+            step :: a
             step = error "concrete conditions must not trigger speculation"
         forM_ [Lit 0, Lit 1, h, Eq h (Lit (keccak' bytes)), Eq h (Lit (keccak' bytes + 1)), Lit maxBound, WAddr (LitAddr 0), WAddr (LitAddr 1)] $ \cond -> do
           (merged, result) <- stToIO $
-            runStateT (Merge.tryMergeForwardJump testEnv.config step (const False) 0 2 cond stack) initial
+            runStateT (Merge.tryMergeForwardJump testEnv.config step (const False) step 2 cond) initial
           assertBool "leave concrete branches to the executor" (not merged)
           assertEqual "PC is unchanged" initial.state.pc result.state.pc
           assertEqual "stack is unchanged" stack result.state.stack
@@ -259,10 +260,13 @@ tests =
         let cond = Var "cond"
             untouched = Add (Lit 0) (Var "untouched")
             stack = [Var "value", untouched]
+            jump taken = do
+              assign (#state % #pc) (if taken then 2 else 1)
+              assign (#state % #stack) stack
             step = do
               assign (#state % #pc) 2
               assign (#state % #stack) [Mul (Lit 0) (Var "value"), untouched]
-        (merged, result) <- stToIO $ runStateT (Merge.tryMergeForwardJump testEnv.config step (const False) 0 2 cond stack) vm
+        (merged, result) <- stToIO $ runStateT (Merge.tryMergeForwardJump testEnv.config step (const False) jump 2 cond) vm
         assertBool "symbolic branches still merge" merged
         assertEqual "only changed slots are simplified"
           [ITE cond (Var "value") (Lit 0), untouched] result.state.stack

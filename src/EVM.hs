@@ -1056,7 +1056,7 @@ exec1 conf = do
                               repeated old = old.depth == vm.exploration.exploreDepth
                                           && returnAddrs old.stack == returnAddrs vm.state.stack
                           merged <- if maybe False repeated seen then pure False
-                            else Merge.tryMergeForwardJump conf (exec1 conf) (isValidJumpDest vm) vm.state.pc jumpTarget cond xs
+                            else Merge.tryMergeForwardJump conf (exec1 conf) (isValidJumpDest vm) jumpSym jumpTarget cond
                           when merged $ assign (#exploration % #iterations % at loc) $
                             Just (BranchVisit (maybe 0 (.visits) seen + 1) vm.state.stack vm.exploration.exploreDepth)
                           unless merged $ branchBounded conf cond jumpSym
