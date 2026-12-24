@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## Added
+- The abstract arithmetic lemmas given to the solver are proven sound in Lean, in
+  `lean/`. The statements are generated from the lemma definitions hevm uses.
+- 423 rules of the simplifier and of its bit, bound and interval analyses are proven the same way.
+  They are now tables in `EVM.Rules`. `lean/unproven.txt` lists the clauses without a proof.
+- Merging the two sides of a `JUMPI` is proven sound in Lean.
+- The simplifier applies identities such as `0 * x`, `1 * x` and `0 + x` also when `x` is
+  itself a product or a sum, drops `k` from `max(k, x) < l` when `k < l`, and turns `(2^k * x) >> k` into a mask of `x`.
 - The invariant driver exposes all counterexamples already found in the first
   failing state through `CheckResult.counterexamples`.
 - `hevm test` supports same-frame `vm.expectRevert` with Foundry's
@@ -295,6 +302,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of simplifying an ITE of them.
 
 ## Fixed
+- Merging the two sides of a `JUMPI` checks that the jump target is valid (#1305).
 - Storage simplification and decomposition keep potentially overlapping writes
   when an array offset is too large or has no known upper bound. Dropping such
   writes could cause a false pass (#1300).

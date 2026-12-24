@@ -31,11 +31,12 @@ import EVM.Effects (Config(..))
 import EVM.Expr qualified as Expr
 import EVM.Types
 
--- | Executes instructions speculatively until @f@ is done, or until the budget
+-- | Executes @start@ and then instructions speculatively until @f@ is done, or until the budget
 -- runs out or execution stops (RPC call, revert, SMT query, nested branch)
-speculate :: Config -> EVM Symbolic () -> Prop -> s -> (s -> VM Symbolic -> Either a s) -> EVM Symbolic (Either a s)
-speculate conf exec1Step assume s0 f = do
+speculate :: Config -> EVM Symbolic () -> Prop -> EVM Symbolic () -> s -> (s -> VM Symbolic -> Either a s) -> EVM Symbolic (Either a s)
+speculate conf exec1Step assume start s0 f = do
   assign (#exploration % #mergeState) (MergeState True [Expr.simplifyProp assume])
+  start
   res <- go conf.mergeMaxBudget s0
   assign (#exploration % #mergeState) defaultMergeState
   pure res
@@ -51,22 +52,21 @@ speculate conf exec1Step assume s0 f = do
 -- Returns True if merge succeeded, False if we should fall back to forking
 -- SOUNDNESS: Both paths (jump and fall-through) must reach the same PC with
 -- the same stack depth and no side effects. Only then can we merge.
+-- lean/Hevm/Merge.lean proves this sound. A change here has to be made there too.
 tryMergeForwardJump
   :: Config
   -> EVM Symbolic ()  -- ^ Single-step executor
   -> (Int -> Bool)    -- ^ Is this a valid jump destination
-  -> Int              -- ^ Current PC
+  -> (Bool -> EVM Symbolic ()) -- ^ Takes the jump or not, as without merging
   -> Int              -- ^ Jump target PC
   -> Expr EWord       -- ^ Branch condition
-  -> [Expr EWord]     -- ^ Stack after popping JUMPI args
   -> EVM Symbolic Bool
-tryMergeForwardJump conf exec1Step isJumpDest currentPC jumpTarget cond stackAfterPop = do
+tryMergeForwardJump conf exec1Step isJumpDest jump jumpTarget cond = do
+  vm0 <- get
   -- Only merge forward jumps whose conditions remain symbolic.
-  if jumpTarget <= currentPC || isJust (Expr.maybeLitWordSimp cond)
+  if jumpTarget <= vm0.state.pc || isJust (Expr.maybeLitWordSimp cond)
   then pure False
-  else do
-    vm0 <- get
-
+  else
     -- Skip merge if memory is mutable (ConcreteMemory)
     case vm0.state.memory of
       ConcreteMemory _ -> pure False
@@ -81,18 +81,14 @@ tryMergeForwardJump conf exec1Step isJumpDest currentPC jumpTarget cond stackAft
             jumpDest = either (const False) isJumpDest . tryInto
 
         -- False branch (fall through): every state it reaches
-        assign' (#state % #stack) stackAfterPop
-        modifying' (#state % #pc) (+ 1)
         -- the jump target is the earliest point where the branches can meet
-        reached <- either id id <$> speculate conf exec1Step (PEq (Lit 0) cond) Map.empty (\seen vm ->
+        reached <- either id id <$> speculate conf exec1Step (PEq (Lit 0) cond) (jump False) Map.empty (\seen vm ->
           let seen' = Map.insertWith (\_ old -> old) (place vm) vm seen
           in if vm.state.pc == jumpTarget then Left seen' else Right seen')
 
         -- True branch (jump taken): until it meets the false branch
         put vm0
-        assign' (#state % #stack) stackAfterPop
-        assign' (#state % #pc) jumpTarget
-        met <- speculate conf exec1Step (PNeg (PEq (Lit 0) cond)) () $ \() vt -> case Map.lookup (place vt) reached of
+        met <- speculate conf exec1Step (PNeg (PEq (Lit 0) cond)) (jump True) () $ \() vt -> case Map.lookup (place vt) reached of
           Just vf | mergeable vf vt -> Left (vt, vf)
           _ -> Right ()
 

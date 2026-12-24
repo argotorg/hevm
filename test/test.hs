@@ -26,6 +26,7 @@ import EVM.Debugger.DebuggerTests qualified as DebuggerTests
 import EVM.Debugger.DebuggerFuzz qualified as DebuggerFuzz
 import EVM.Debugger.ProgressTests qualified as ProgressTests
 import EVM.Test.FoundryTests qualified as FoundryTests
+import EVM.LeanExport qualified as LeanExport
 import EVM.Invariant.InvariantTests qualified as InvariantTests
 import EVM.Invariant.DriverFuzz qualified as DriverFuzz
 import EVM.Encoding.EncodingTests qualified as EncodingTests
@@ -78,6 +79,7 @@ tests = testGroup "hevm" $
   , FoundryTests.tests
   , InvariantTests.tests
   , DriverFuzz.tests
+  , LeanExport.tests
   ]
   ++ EncodingTests.tests
   ++ SolidityTests.tests

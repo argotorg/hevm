@@ -296,6 +296,17 @@ jobs:
           export PATH="$HASKELL_PATHS:$PATH"
           cabal run ethereum-tests
 
+  lean-proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: nixbuild/nix-quick-install-action@2c9db80fb984ceb1bcaa77cdda3fdf8cfba92035 # v34
+      - name: check the Lean proofs
+        run: nix develop .#lean -c sh -c "cd lean && lake build"
+
   cabal-check:
     runs-on: ubuntu-latest
     steps:

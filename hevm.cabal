@@ -22,6 +22,9 @@ build-type:
 extra-source-files:
   bench/contracts/*.sol
   test/scripts/convert_trace_to_json.sh
+  lean/Hevm/AbstractLemmas/*.lean
+  lean/Hevm/Rules/*.lean
+  lean/unproven.txt
 extra-doc-files:
   CHANGELOG.md
 
@@ -129,6 +132,8 @@ library
     EVM.Op,
     EVM.Precompiled,
     EVM.RLP,
+    EVM.Rules,
+    EVM.Rules.TH,
     EVM.Solidity,
     EVM.Stepper,
     EVM.Tracing,
@@ -358,6 +363,7 @@ test-suite test
     EVM.Test.Fuzz.Check
     EVM.Test.Fuzz.Lockstep
     EVM.Test.FoundryTests
+    EVM.LeanExport
     EVM.Invariant.InvariantTests
     EVM.Invariant.DriverTests
     EVM.Invariant.DriverFuzz
