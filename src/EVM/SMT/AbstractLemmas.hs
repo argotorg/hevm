@@ -14,8 +14,10 @@
 module EVM.SMT.AbstractLemmas
   ( LemmaInst(..)
   , collectLemmas
+  , productRange
   , lemmaFamily
   , lemmaDivs
+  , lemmaMuls
   , emitLemma
   , Clause(..)
   , Premise(..)
@@ -24,7 +26,11 @@ module EVM.SMT.AbstractLemmas
   , renderClause
   ) where
 
+import Control.Monad (guard)
 import Data.Containers.ListUtils (nubOrd)
+import Data.List (sort)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text.Lazy.Builder (Builder)
 
 import EVM.SMT.AbstractBase
@@ -48,6 +54,14 @@ data LemmaInst
   | DivMulModCollapse (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)]
   | DivBound      (Expr EWord) (Expr EWord)
   | ProductBound  (Expr EWord) (Expr EWord)
+  | SignedProductRange (Expr EWord) (Expr EWord) W256 W256
+  | SignedMulOrder (Expr EWord) (Expr EWord) (Expr EWord)
+  | MulLinear (Expr EWord) (Expr EWord) (Expr EWord)
+  | Roundoff (Expr EWord) (Expr EWord) [Premise]
+  | MulMagnitude (Expr EWord) (Expr EWord)
+  | MulQuotient (Expr EWord) (Expr EWord) W256 (Expr EWord, Expr EWord)
+  | MulNegation (Expr EWord) (Expr EWord) (Expr EWord) (Expr EWord)
+  | SDivRemainder (Expr EWord) (Expr EWord) (Expr EWord)
   | RoundTrip     (Expr EWord) (Expr EWord) (Expr EWord) [(Expr EWord, Expr EWord)] -- ^ guarded ((x*A)/B * B)/A <= x
   | ConstMulMono  W256 (Expr EWord) (Expr EWord)                       -- ^ x<=y => c*x<=c*y
   | ConstCancel   (Expr EWord) W256 W256 (Expr EWord)                  -- ^ (c1*x)/c2 == (c1/c2)*x
@@ -78,6 +92,14 @@ lemmaFamily = \case
   DivMulModCollapse{} -> "quotient mulmod collapse"
   DivBound{} -> "quotient bound"
   ProductBound{} -> "product bound"
+  SignedProductRange{} -> "signed product range"
+  SignedMulOrder{} -> "signed multiplication order"
+  MulLinear{} -> "multiplication linearity"
+  Roundoff{} -> "roundoff bound"
+  MulMagnitude{} -> "product magnitude"
+  MulQuotient{} -> "product of a quotient"
+  MulNegation{} -> "multiplication by a negation"
+  SDivRemainder{} -> "signed remainder bound"
   RoundTrip{} -> "round-trip bound"
   ConstMulMono{} -> "const-mul monotonicity"
   ConstCancel{} -> "const cancellation"
@@ -95,9 +117,16 @@ lemmaFamily = \case
 -- nor in the saturated set.
 lemmaDivs :: LemmaInst -> [(Expr EWord, Expr EWord)]
 lemmaDivs = \case
+  Roundoff _ e gs -> [(a,b) | (IsUDiv,a,b) <- collectFrom collectDivMods (PEq e (Lit 0) : map premiseProp gs)]
   FracReduce _ c1 c2 x -> [(x, Lit (c2 `div` c1))]
   CeilFracReduce _ c1 c2 x -> [(x, Lit (c2 `div` c1))]
   _ -> []
+
+-- A full product introduced when bounding the product of a quotient.
+lemmaMuls :: LemmaInst -> [(Expr EWord, Expr EWord)]
+lemmaMuls (MulQuotient _ _ _ ab) = [ab]
+lemmaMuls (Roundoff _ e gs) = collectFrom collectMuls (PEq e (Lit 0) : map premiseProp gs)
+lemmaMuls _ = []
 
 -- | Every lemma instance triggered by the saturated term set, in emission
 -- order. One clause per family; see 'emitLemma' for the math.
@@ -109,7 +138,7 @@ collectLemmas ctx =
      -- the div<->mul link, one per division
   <> [ DivMulLink a b      | (a, b) <- ctx.acUDivs ]
      -- monotonicities over shared-operand pairs
-  <> [ MulMono x y z       | (x, y, z) <- sharedPairs (bothOrders (ctx.acMuls)) ]
+  <> [ MulMono x y z       | (x, y, z) <- sharedPairs products ]
   <> [ DivMono x y z       | (x, y, z) <- sharedPairs (ctx.acUDivs) ]
   <> [ DivisorMono y1 y2 x | (y1, y2, x) <- divisorPairs (ctx.acUDivs) ]
      -- product-over-divisor bound, for divisions whose dividend is a product
@@ -122,6 +151,29 @@ collectLemmas ctx =
   <> [ MulModCollapse a b c | (a, b, c) <- ctx.acMulMods ]
   <> [ DivBound a b | (a, b) <- ctx.acUDivs ]
   <> [ ProductBound a b | (a, b) <- ctx.acMuls ]
+  <> [ SignedProductRange a b lo hi | (a, b, lo, hi) <- bounded ]
+     -- Reuse comparisons from the query. Both symbolic products must
+     -- already have bounds. Check a product by a literal on demand.
+  <> [ SignedMulOrder x y z
+     | (x, z) <- factors, (v, y) <- comparisons, x == v, x /= y, y /= Lit 0
+     , case y of
+         Lit{} -> isJust (productRange y z)
+         _ -> x < y && (y, z) `elem` factors ]
+  <> [ MulLinear x t rhs
+     | (x, t) <- products, (op, a, b) <- linear (underCast t)
+     , (x, a) `elem` products, (x, b) `elem` products
+     , let rhs = op (T.Mul x a) (T.Mul x b) ]
+  <> mapMaybe roundoff ctx.acDifferences
+  <> [ MulMagnitude a b | (a, b, _, _) <- bounded ]
+  <> [ MulMagnitude (Lit c) x | (c, x) <- ctx.acConstMuls, isJust (productRange (Lit c) x) ]
+  <> [ MulQuotient x q d ab
+     | (x, q, v, d) <- divisions
+     , Just (ab : _ : _) <- [Map.lookup (key x v) fullProducts] ]
+  <> [ MulNegation a b x y
+     | (a, b) <- ctx.acMuls, let x = unneg a, let y = unneg b
+     , (x, y) /= (a, b), (x, y) `elem` products ]
+  <> [ SDivRemainder a b q
+     | (q, b) <- products, T.SDiv a d <- [underCast q], d == b ]
   <> nubOrd [ DivMulModCollapse a b x guards
             | (a, b, Lit m) <- ctx.acMulMods, m == maxBound
             , (q, f) <- [(a, b), (b, a)]
@@ -163,6 +215,35 @@ collectLemmas ctx =
      | (a@(T.Add (Lit r) m), Lit c) <- ctx.acUDivs, Just (c', q) <- [asConstMul m]
      , c == c', r < c ]
   where
+    products = bothOrders ctx.acMuls
+    -- Look through SIGNEXTEND for candidates only. The clauses check
+    -- that the cast preserved the value before using the identity.
+    underCast :: Expr EWord -> Expr EWord
+    underCast (T.SEx _ e) = e
+    underCast e = e
+    linear :: Expr EWord -> [(Expr EWord -> Expr EWord -> Expr EWord, Expr EWord, Expr EWord)]
+    linear (T.Add a b) = [(T.Add, a, b)]
+    linear (T.Sub a b) = [(T.Sub, a, b)]
+    linear _ = []
+    divisions = [(x, q, v, d) | (x, q) <- products, Just (v, d) <- [split (underCast q)]]
+    split :: Expr EWord -> Maybe (Expr EWord, W256)
+    split (T.Div v (Lit d)) | d > 1 = Just (v, d)
+    split (T.SHR (Lit n) v) | n < 256, n > 0 = Just (v, 2 ^ n)
+    split (T.SAR (Lit n) v) | n < 256, n > 0 = Just (v, 2 ^ n)
+    split _ = Nothing
+    -- Reuse a full product only if another term refers to it. MUL is
+    -- associative and commutative modulo 2^256. Flatten just one level.
+    fullProducts = Map.fromListWith (<>)
+      [(key x v, [(x, v)]) | (x, v) <- [(x, v) | (x, _, v, _) <- divisions] <> ctx.acMuls]
+    key x v = sort (parts x <> parts v)
+    parts (T.Mul a b) = [a, b]
+    parts e = [e]
+    unneg e = case underCast e of
+      T.Sub (Lit 0) x -> x
+      _ -> e
+    bounded = [(a, b, lo, hi) | (a, b) <- ctx.acMuls, Just (lo, hi) <- [productRange a b]]
+    factors = bothOrders [(a, b) | (a, b, _, _) <- bounded]
+    comparisons = bothOrders ctx.acSignedComparisons
     quotient :: Expr EWord -> Maybe (Expr EWord, Expr EWord, [(Expr EWord, Expr EWord)])
     quotient = \case
       T.Div x y -> Just (x, y, [])
@@ -203,6 +284,7 @@ data Premise
   = Le    (Expr EWord) (Expr EWord)
   | Equal (Expr EWord) (Expr EWord)
   | Differ (Expr EWord) (Expr EWord)
+  deriving (Eq, Ord)
 
 premiseProp :: Premise -> Prop
 premiseProp = \case
@@ -250,6 +332,120 @@ atMost bound x = Le x (Lit bound)
 
 atLeast :: W256 -> Expr EWord -> Premise
 atLeast k x = Le (Lit k) x
+
+-- Bounds are computed with unbounded integers. A product on a rectangle
+-- reaches its extrema at the corners. Only use them if neither can wrap.
+productRange :: Expr EWord -> Expr EWord -> Maybe (W256, W256)
+productRange a b = do
+  (al, ah) <- bounds a
+  (bl, bh) <- bounds b
+  let corners = [al * bl, al * bh, ah * bl, ah * bh]
+      lo = minimum corners
+      hi = maximum corners
+  guard (lo >= negate signBit && hi < signBit)
+  pure (fromInteger lo, fromInteger hi)
+  where
+    signBit = 2 ^ (255 :: Int)
+    signed k = Just (negate (2 ^ k), 2 ^ k - 1)
+    mask m = (0, toInteger m) <$ guard (toInteger m < signBit)
+    bounds :: Expr EWord -> Maybe (Integer, Integer)
+    bounds (Lit c) =
+      let n = toInteger c
+          v = if n < signBit then n else n - 2 * signBit
+      in Just (v, v)
+    bounds (T.SEx (Lit i) _) | i < 32 = signed (8*i + 7)
+    bounds (T.SAR (Lit n) _) = signed (255 - min 255 n)
+    bounds (T.SHR (Lit n) _) | n > 0 = Just (0, 2 ^ (256 - min 256 n) - 1)
+    bounds (T.And (Lit m) _) = mask m
+    bounds (T.And _ (Lit m)) = mask m
+    bounds _ = Nothing
+
+-- An exact rational monomial and a bound on the error of evaluating it
+-- with EVM instructions. A radius of zero denotes equality. Otherwise
+-- the absolute error is strictly smaller than the radius. Track an upper
+-- bound in unbounded integers so that radius arithmetic cannot wrap.
+type Radius = (Expr EWord, Integer)
+data Estimate = Estimate Rational (Map.Map (Expr EWord) Int) Radius [Premise]
+
+roundoff :: (Expr EWord, Expr EWord) -> Maybe LemmaInst
+roundoff (x, y) = do
+  Estimate c u (r,m) gs <- go 8 x
+  Estimate d v (s,n) hs <- go 8 y
+  guard (c == d && u == v && m+n > 0 && m+n < modulus)
+  -- The difference is integral, so a strict radius R gives <= R-1.
+  -- If both errors vanish at runtime (e.g. multiplication by zero),
+  -- R-1 is maxBound and the clause is vacuous.
+  pure (Roundoff (T.Sub x y) (plus (Lit maxBound) (plus r s)) (nubOrd (gs <> hs)))
+  where
+    modulus = 2^(256::Int)
+    signed w = let n = toInteger w in if n < modulus `div` 2 then n else n - modulus
+    exact = (Lit 0, 0)
+    unit = (Lit 1, 1)
+    atom t = pure (Estimate 1 (Map.singleton t 1) exact [])
+    -- Collect constants before encoding, as in the word simplifier.
+    split :: Expr EWord -> (W256, Expr EWord)
+    split (Lit a) = (a, Lit 0)
+    split (T.Add (Lit a) b) = (a, b)
+    split a = (0, a)
+    add (Lit 0) b = b
+    add a (Lit 0) = a
+    add a b = T.Add a b
+    plus a b = let (k,t) = split a; (l,u) = split b in add (Lit (k+l)) (add t u)
+    times (Lit 0) _ = Lit 0
+    times _ (Lit 0) = Lit 0
+    times (Lit 1) b = b
+    times a (Lit 1) = a
+    times a b = T.Mul a b
+    magnitude :: Expr EWord -> Radius
+    magnitude (Lit w) = let a = abs (signed w) in (Lit (fromInteger a), a)
+    magnitude t =
+      let bound = case productRange (Lit 1) t of
+            Just (l,h) -> max (abs (signed l)) (abs (signed h))
+            Nothing -> modulus `div` 2
+      in (T.ITE (T.SLT t (Lit 0)) (T.Sub (Lit 0) t) t, bound)
+    -- Limit expansion of shared subexpressions. Opaque words are exact
+    -- independent inputs, even when they are themselves computed values.
+    go :: Int -> Expr EWord -> Maybe Estimate
+    go _ (Lit w) = pure (Estimate (fromInteger (signed w)) mempty exact [])
+    go 0 t = atom t
+    go i t@(T.SEx _ a) = do
+      Estimate c u e gs <- go (i-1) a
+      if Map.member a u then atom t else pure (Estimate c u e (Equal t a : gs))
+    go i (T.Mul a b) | isJust (productRange a b) = do
+      Estimate c u (r,m) gs <- go (i-1) a
+      Estimate d v (s,n) hs <- go (i-1) b
+      let (aa,l) = magnitude a
+          (bb,h) = magnitude b
+          -- Expand (a + da)*(b + db) - a*b.
+          e = plus (times aa s) (plus (times bb r) (times r s))
+          limit = l*n + h*m + m*n
+      guard (limit < modulus)
+      pure (Estimate (c*d) (Map.filter (/=0) (Map.unionWith (+) u v)) (e,limit) (gs <> hs))
+    go i (T.SAR (Lit n) a) | n < 256 = do
+      Estimate c u (r,m) gs <- go (i-1) a
+      let scale = 2^n
+          e = if m == 0 then unit else (T.Add (Lit 2) (T.SHR (Lit n) r), 2 + m `div` scale)
+      guard (snd e < modulus)
+      pure (Estimate (c / fromInteger scale) u e gs)
+    go i (T.SDiv a b) = do
+      Estimate c u (r,m) gs <- go (i-1) a
+      Estimate d v (s,n) hs <- go (i-1) b
+      let (aa,l) = magnitude a
+          (bb,h) = magnitude b
+          factors = Map.filter (/=0) (Map.unionWith (+) u (Map.map negate v))
+          noWrap = [Differ a (Lit (2^(255::Int))) | l == modulus `div` 2]
+      guard (d /= 0 && n < modulus - 1)
+      -- For exact inputs A,B with errors bounded by r,s and |b| > s,
+      -- |a/b - A/B| <= (|b|*r + |a|*s) / (|b|*(|b|-s)).
+      -- Add one for SDIV truncation and round the bound upwards.
+      let num = if n == 0 then r else plus (times bb r) (times aa s)
+          den = if n == 0 then bb else T.Mul (T.Sub bb s) bb
+          positive = if n == 0 then nonZero b else Le (plus s (Lit 1)) bb
+          limit = if n == 0 then m else h*m + l*n
+          e = if m+n == 0 then unit else (T.Add (Lit 2) (T.Div num den), 2 + limit)
+      guard (snd e < modulus && (n == 0 || h*h < modulus))
+      pure (Estimate (c/d) factors e (positive : noWrap <> gs <> hs))
+    go _ t = atom t
 
 -- | The clauses of a single lemma instance. Each is the sound fact, with its
 -- no-overflow / divisor guard as premises where one is required.
@@ -368,6 +564,84 @@ emitLemma enc (ProductBound a b) = do
   ae <- enc a; be <- enc b
   let maxSquare = wordAsBV (((2 :: W256) ^ (128 :: Int) - 1) ^ (2 :: Int))
   pure [ Clause "" (noOverflow a b) $ "(bvule" `sp` mulSMT (a, ae) (b, be) `sp` maxSquare <> ")" ]
+
+-- With no signed overflow, nonzero factors determine the product's sign.
+emitLemma enc (SignedProductRange a b lo hi) = do
+  ae <- enc a; be <- enc b
+  let p = mulSMT (a, ae) (b, be)
+  pure [ Clause "range" [] $
+           "(and (bvsle" `sp` wordAsBV lo `sp` p <> ") (bvsle" `sp` p `sp` wordAsBV hi <> "))"
+       , Clause "sign" [nonZero a, nonZero b] $
+           "(ite" `sp` smtSameSign ae be `sp` "(bvsgt" `sp` p `sp` zero <> ") (bvslt" `sp` p `sp` zero <> "))" ]
+
+-- Both products fit. Multiplication by a negative factor reverses
+-- order, and a zero factor makes the two products equal.
+emitLemma enc (SignedMulOrder x y z) = do
+  xe <- enc x; ye <- enc y; ze <- enc z
+  let p = mulSMT (x, xe) (z, ze)
+      q = mulSMT (y, ye) (z, ze)
+  pure [ Clause "" [] $
+    "(ite (= (bvslt" `sp` xe `sp` ye <> ") (bvslt" `sp` ze `sp` zero <> "))"
+    `sp` "(bvsge" `sp` p `sp` q <> ") (bvsle" `sp` p `sp` q <> "))" ]
+
+-- MUL is linear in either argument modulo 2^256, even if it wraps.
+-- A narrowing cast must preserve the sum or difference.
+emitLemma enc (MulLinear x t rhs) = do
+  p <- enc (T.Mul x t)
+  r <- enc rhs
+  let guards = case t of
+        T.SEx _ v -> [Equal t v]
+        _ -> []
+  pure [ Clause "" guards $ "(=" `sp` p `sp` r <> ")" ]
+
+-- The exact monomials cancel. Taking the short distance modulo 2^256
+-- can only reduce the absolute difference.
+emitLemma enc (Roundoff diff bound guards) = do
+  d <- enc diff; b <- enc bound
+  pure [Clause "" guards $ "(bvule" `sp` smtAbsolute d `sp` b <> ")"]
+
+-- For a nonzero product that fits in a signed word, the highest set bit
+-- of its magnitude is at least the sum of the two operands' bit indices.
+emitLemma enc (MulMagnitude a b) = do
+  ae <- enc a; be <- enc b; p <- enc (T.Mul a b)
+  let clz e = "(clz256" `sp` smtAbsolute e <> ")"
+  pure [ Clause "" [nonZero a, nonZero b] $
+    "(bvule (bvadd" `sp` clz p <> " (_ bv255 256)) (bvadd" `sp` clz ae `sp` clz be <> "))" ]
+
+-- For v = q*d + r with 0 <= r < d, x*v - (x*q)*d is x*r modulo
+-- 2^256. DIV, SHR and SAR all have this decomposition, including SAR
+-- on negative words. Only the unsigned bound |x|*d needs to fit.
+emitLemma enc (MulQuotient x q d (a, b)) = do
+  xe <- enc x
+  full <- enc (T.Mul a b)
+  p <- enc (T.Mul x q)
+  let absX = T.ITE (T.SLT x (Lit 0)) (T.Sub (Lit 0) x) x
+      guards = Le absX (Lit (maxBound `div` d)) : case q of
+        T.SEx _ v -> [Equal q v]
+        _ -> []
+      gap = "(bvsub" `sp` full `sp` "(bvmul" `sp` p `sp` wordAsBV d <> "))"
+      r = "(ite (bvslt" `sp` xe `sp` zero <> ") (bvneg" `sp` gap <> ")" `sp` gap <> ")"
+  pure [ Clause "" guards $
+    "(bvule" `sp` r `sp` "(bvmul" `sp` smtAbsolute xe `sp` wordAsBV d <> "))" ]
+
+-- Negation distributes over MUL even when the product wraps.
+emitLemma enc (MulNegation a b x y) = do
+  p <- enc (T.Mul a b)
+  let changes = [(u, T.Sub (Lit 0) v) | (u, v) <- [(a, x), (b, y)], u /= v]
+      guards = [Equal u neg | (u, neg) <- changes, u /= neg]
+      original = T.Mul x y
+  rhs <- enc (if length changes == 1 then T.Sub (Lit 0) original else original)
+  pure [ Clause "" guards $ "(=" `sp` p `sp` rhs <> ")" ]
+
+-- SDIV truncates toward zero, so a - q*b has a's sign or is zero.
+-- Even for minInt / -1 the modular subtraction gives zero.
+emitLemma enc (SDivRemainder a b q) = do
+  ae <- enc a
+  be <- enc b
+  r <- enc (T.Sub a (T.Mul q b))
+  let magnitude = "(ite (bvslt" `sp` ae `sp` zero <> ") (bvneg" `sp` r <> ")" `sp` r <> ")"
+      guards = nonZero b : [Equal q (T.SDiv a b) | q /= T.SDiv a b]
+  pure [ Clause "" guards $ "(bvult" `sp` magnitude `sp` smtAbsolute be <> ")" ]
 
 -- floor(x*A/B)*B <= x*A, so dividing back by A cannot increase x.
 emitLemma enc (RoundTrip outerNum aA x guards) = do

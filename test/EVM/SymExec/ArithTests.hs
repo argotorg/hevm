@@ -14,9 +14,12 @@ import Numeric.Natural (Natural)
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.ExpectedFailure (ignoreTestBecause)
+import Test.Tasty.QuickCheck qualified as QC
 
 import EVM.ABI
 import EVM.Expr qualified as Expr
+import EVM.SMT.AbstractBase (saturate)
+import EVM.SMT.AbstractLemmas (LemmaInst(SignedProductRange, SignedMulOrder), collectLemmas)
 import EVM.Solidity
 import EVM.Solvers
 import EVM.SymExec
@@ -41,6 +44,50 @@ tests =
           } |]
         (_, res) <- withShortBitwuzlaSolver $ \s -> checkAssert s defaultPanicCodes c Nothing [] defaultVeriOpts
         assertEqualM "Must be QED" [] res
+    , testCase "quotients with independent divisors" $ do
+        let a = Var "a"
+            b = Var "b"
+            c = Var "c"
+            positive x = PLT (Lit 0) x
+            small x = PLT x (Lit (2 ^ (255 :: Int)))
+            assumptions = [positive b, positive c, small a, small b, small c]
+        forM_ [Div, SDiv] $ \divide -> do
+          let q = divide a b
+              r = divide a c
+          order <- abstractPhase (PLEq c q : PLT r b : assumptions)
+          assertEqual "both comparisons test b*c <= a" (Qed, PhaseAbstract) order
+          gap <- abstractPhase ([PLEq q c, PLEq b (Lit 17), PLEq (Lit 4) c,
+                                 PLT (Add b (Lit 4)) r] <> assumptions)
+          assertEqual "the gap times c is below b" (Qed, PhaseAbstract) gap
+          forM_ [(29, 0, 7, 0, 4), (29, 7, 0, 4, 0), (84, 17, 4, 4, 21)] $ \(n,d,e,u,v) -> do
+            (res, _) <- abstractPhase [PEq a (Lit n), PEq b (Lit d), PEq c (Lit e),
+                                       PEq q (Lit u), PEq r (Lit v)]
+            assertBool "zero divisors and the largest allowed gap remain possible" (isCex res)
+    , testCase "compare ratios using an existing quotient" $ do
+        let x = And (Lit 65535) (Var "x")
+            y = And (Lit 255) (Var "y")
+            z = Var "z"
+            inputs = [PLT (Lit 0) x, PLT (Lit 0) y, PLT (Lit 0) z, PLT z (Lit 1000)]
+        forM_ [Div, SDiv] $ \divide -> do
+          let left = divide (Mul (Lit 3) x) y
+              right = divide (Lit 15) z
+              threshold = divide (Mul y (Lit 5)) x
+          below <- abstractPhase (PLEq z threshold : PLT right left : inputs)
+          above <- abstractPhase (PLT threshold z : PLT left right : inputs)
+          assertEqual "ratios can round to a tie" (Qed, PhaseAbstract) below
+          assertEqual "reverse order above the threshold" (Qed, PhaseAbstract) above
+          let v = And (Lit 1023) (Var "v")
+          symbolic <- abstractPhase ([PLEq z (divide (Mul y v) x), PLT (divide v z) (divide x y)] <> inputs)
+          assertEqual "both factors can be symbolic" (Qed, PhaseAbstract) symbolic
+          (zeroDivisor, _) <- abstractPhase
+            [PEq x (Lit 1), PEq y (Lit 3), PEq z (Lit 0), PEq left (Lit 1), PEq right (Lit 0), PEq threshold (Lit 15)]
+          assertBool "a zero divisor disables the comparison" (isCex zeroDivisor)
+          let wide = Var "wide"
+          (wrapped, _) <- abstractPhase
+            [ PEq wide (Lit (2 ^ (254 :: Int) + 1)), PEq y (Lit 5), PEq z (Lit 1)
+            , PEq (divide (SHL (Lit 2) wide) y) (Lit 0), PEq (divide (Mul y (Lit 5)) wide) (Lit 0)
+            , PEq (divide (Lit 20) z) (Lit 20) ]
+          assertBool "a wrapping shift cannot be factored out" (isCex wrapped)
     , testAbstractArith "udiv-by-zero" $ do
         Just c <- solcRuntime "C" [i|
           contract C {
@@ -251,7 +298,173 @@ tests =
     -- identities, quotient*divisor<=dividend, no-overflow-guarded monotonicity)
     -- during the proof phase. An abstract counterexample is checked again with
     -- exact multiplication before it is returned.
-    [ testAbstractArith "mul-monotone" $ do
+    [ testCase "signed-product-mixed-widths" $ do
+        let x = SEx (Lit 2) (Var "x")
+            y = SEx (Lit 27) (Var "y")
+            p = Mul x y
+        bound <- abstractPhase [PEq (SLT (Lit (2^(246::Int))) p) (Lit 1)]
+        assertEqual "the largest product is attained at both minima" (Qed, PhaseAbstract) bound
+        sign <- abstractPhase [ PEq (SLT x (Lit 0)) (Lit 1), PEq (SLT (Lit 0) y) (Lit 1)
+                              , PEq (SLT p (Lit 0)) (Lit 0) ]
+        assertEqual "opposite signs" (Qed, PhaseAbstract) sign
+    , testCase "signed-product-overflow" $ do
+        let x = Var "x"
+            y = Var "y"
+            p = Mul (SEx (Lit 12) x) (SAR (Lit 103) y)
+            signBit = Lit (2^(255::Int))
+        (r, _) <- abstractPhase [PEq x (Lit (2^(103::Int))), PEq y signBit, PEq p signBit]
+        assertBool "the product of two negatives can wrap to the signed minimum" (isCex r)
+    , testCase "signed-product-order" $ do
+        let a = SEx (Lit 4) (Var "a")
+            z = SAR (Lit 91) (Var "z")
+            holds e = PEq e (Lit 1)
+        forM_ [SEx (Lit 7) (Var "b"), Lit (-17), Lit 37] $ \b -> do
+          let less = holds (SLT (Mul z a) (Mul b z))
+          reversed <- abstractPhase [holds (SLT a b), holds (SLT z (Lit 0)), less]
+          assertEqual "negative multiplier reverses order" (Qed, PhaseAbstract) reversed
+          preserved <- abstractPhase [holds (SGT a b), holds (SGT z (Lit 0)), less]
+          assertEqual "positive multiplier preserves order" (Qed, PhaseAbstract) preserved
+        let c = Lit (2^(254::Int))
+        (wrapped, _) <- abstractPhase [PEq a (Lit 1), PEq z (Lit 2), holds (SLT a c),
+                                        holds (SGT (Mul a z) (Mul c z))]
+        assertBool "the comparison product may wrap independently" (isCex wrapped)
+    , testCase "roundoff after moving a factor through division" $ do
+        let x = And (Lit 65535) (Var "x")
+            q = SDiv x (Lit 3)
+            gap byte = Sub (SDiv (Mul (Lit 7) x) (Lit 3)) (Mul (Lit 7) (SEx (Lit byte) q))
+            magnitude t = ITE (SLT t (Lit 0)) (Sub (Lit 0) t) t
+        bound <- abstractPhase [PEq (SEx (Lit 3) q) q, PLT (Lit 7) (magnitude (gap 3))]
+        assertEqual "each division discards less than one unit" (Qed, PhaseAbstract) bound
+        (rounded, _) <- abstractPhase [PEq x (Lit 2), PEq (gap 3) (Lit 4)]
+        assertBool "the two expressions can differ" (isCex rounded)
+        (narrow, _) <- abstractPhase [PEq x (Lit 600), PLT (Lit 7) (magnitude (gap 0))]
+        assertBool "a narrowing cast can invalidate the bound" (isCex narrow)
+    , testCase "roundoff with a zero multiplier" $ do
+        let x = SEx (Lit 2) (Var "x")
+            y = Var "y"
+            scale t = Mul x (SEx (Lit 2) t)
+            gap = Sub (scale (SDiv y (Lit 4))) (scale (SAR (Lit 2) y))
+        (res, _) <- abstractPhase [PEq x (Lit 0), PEq y (Lit (-5)), PEq gap (Lit 0)]
+        assertBool "both error bounds can vanish" (isCex res)
+    , testCase "roundoff division guards" $ do
+        let x = Var "x"
+            q = SEx (Lit 2) (SDiv x (Lit 3))
+            gap = Sub (SDiv (Lit 70) q) (SDiv (Lit 210) x)
+            signBit = Lit (2^(255::Int))
+            wrapped = Sub (SDiv (SDiv x (Lit (-1))) (Lit (-2))) (SDiv x (Lit 2))
+        forM_ [(2, -105), (4, 18)] $ \(v, d) -> do
+          (res, _) <- abstractPhase [PEq x (Lit v), PEq gap (Lit d)]
+          assertBool "a rounded divisor can be zero or as small as its error" (isCex res)
+        (res, _) <- abstractPhase [PEq x signBit, PEq wrapped signBit]
+        assertBool "signed division by -1 can overflow" (isCex res)
+    , testCase "roundoff requires equal exact values and unwrapped products" $ do
+        let x = SEx (Lit 19) (Var "x")
+            k = Lit (2^(128::Int))
+            gap = Sub (SDiv (Mul k x) (Lit 4)) (Mul k (SEx (Lit 19) (SDiv x (Lit 4))))
+        (wrapped, _) <- abstractPhase [PEq x k, PEq gap (Lit (negate (2^(254::Int))))]
+        assertBool "only the product before division wraps" (isCex wrapped)
+        let unequal = Sub (SDiv x (Lit 3)) (SDiv x (Lit 5))
+        (different, _) <- abstractPhase [PEq x (Lit 90), PEq unequal (Lit 12)]
+        assertBool "the rational coefficients must agree" (isCex different)
+    , testCase "mul-linearity" $ do
+        let x = Var "x"
+            y = Var "y"
+            z = Var "z"
+            mismatch op cast = PNeg (PEq (Mul (cast (op y z)) x) (op (Mul x y) (Mul z x)))
+        forM_ [Add, Sub] $ \op -> do
+          res <- abstractPhase [mismatch op id]
+          assertEqual "linearity holds even on overflow" (Qed, PhaseAbstract) res
+        (cast, _) <- abstractPhase [PEq x (Lit 3), PEq y (Lit 127), PEq z (Lit 1), mismatch Add (SEx (Lit 0))]
+        assertBool "the sum must survive narrowing" (isCex cast)
+    , testCase "mul-magnitude" $ do
+        let a = Var "a"
+            b = Var "b"
+            x = And (Lit 65535) a
+            y = And (Lit 255) b
+        res <- abstractPhase [PLEq (Lit 37) x, PLEq (Lit 18) y, PLT (Mul x y) (Lit 512)]
+        assertEqual "the leading bits give a lower bound" (Qed, PhaseAbstract) res
+        let wide = Mul (SEx (Lit 21) a) (SEx (Lit 10) b)
+        (wrap, _) <- abstractPhase [PEq a (Lit (2^(171::Int))), PEq b (Lit (2^(85::Int))), PEq wide (Lit 0)]
+        assertBool "nonzero factors may give zero on overflow" (isCex wrap)
+    , testCase "mul-quotient-remainder" $ do
+        let v = Var "v"
+            x = Var "x"
+            gap m d q = Sub (Mul v m) (Mul (Lit d) (Mul m q))
+            a = And (Lit 255) x
+        forM_ [(7, Div v (Lit 7)), (32, SHR (Lit 5) v), (2048, SAR (Lit 11) v)] $ \(d,q) -> do
+          res <- abstractPhase [PLT (Mul a (Lit d)) (gap a d q)]
+          assertEqual "the product of the remainder is bounded" (Qed, PhaseAbstract) res
+        let beyond d q = PLT (Mul x (Lit d)) (gap x d q)
+        (cast, _) <- abstractPhase [PEq x (Lit 2), PEq v (Lit 256), beyond 2 (SEx (Lit 0) (SHR (Lit 1) v))]
+        assertBool "the quotient must survive narrowing" (isCex cast)
+        (wrap, _) <- abstractPhase [PEq x (Lit (2^(254::Int))), PEq v (Lit 3), beyond 4 (SHR (Lit 2) v)]
+        assertBool "a wrapping upper bound cannot be used" (isCex wrap)
+    , testCase "quotients-share-full-product" $ do
+        let a = And (Lit 255) (Var "a")
+            b = And (Lit 255) (Var "b")
+            v = Var "v"
+            left = Mul a (Div (Mul v b) (Lit 7))
+            right = Mul b (SHR (Lit 3) (Mul v a))
+            gap = Sub (Mul (Lit 7) left) (Mul (Lit 8) right)
+        res <- abstractPhase [PEq (SLT (Lit (8*255)) gap) (Lit 1)]
+        assertEqual "both divisions discard part of a*b*v" (Qed, PhaseAbstract) res
+    , testCase "mul-negation" $ do
+        let x = Var "x"
+            y = Var "y"
+            neg = Sub (Lit 0)
+            p = Mul x y
+        forM_ [(Mul (neg y) x, neg p), (Mul (neg x) (neg y), p)] $ \(lhs, rhs) -> do
+          res <- abstractPhase [PNeg (PEq lhs rhs)]
+          assertEqual "negation distributes modulo 2^256" (Qed, PhaseAbstract) res
+        let narrowed = Mul (SEx (Lit 0) (neg x)) y
+        (wrapped, _) <- abstractPhase [PEq x (Lit (-128)), PEq y (Lit 3), PNeg (PEq narrowed (neg p))]
+        assertBool "negating int8 min and narrowing changes the result" (isCex wrapped)
+    , testCase "sdiv-remainder" $ do
+        let a = Var "a"
+            b = Var "b"
+            q = SDiv a b
+            r = Sub a (Mul b q)
+            negative x = SLT x (Lit 0)
+            magnitude x = ITE (negative x) (Sub (Lit 0) x) x
+            sign = POr (PEq r (Lit 0)) (PEq (negative r) (negative a))
+            nonzero = PNeg (PEq b (Lit 0))
+        signed <- abstractPhase [nonzero, PNeg sign]
+        assertEqual "a nonzero remainder has the dividend's sign" (Qed, PhaseAbstract) signed
+        bound <- abstractPhase [nonzero, PEq a (SEx (Lit 2) a), PEq b (SEx (Lit 1) b),
+                                PNeg (PLT (magnitude r) (magnitude b))]
+        assertEqual "remainder magnitude is below the divisor magnitude" (Qed, PhaseAbstract) bound
+        let minSigned = 2 ^ (255 :: Int)
+        forM_ [(7, 0, 7), (minSigned, -1, 0), (-17, 5, -2), (-17, minSigned, -17)] $ \(x, y, v) -> do
+          (exact, _) <- abstractPhase [PEq a (Lit x), PEq b (Lit y), PEq r (Lit v)]
+          assertBool "the concrete remainder must stay possible" (isCex exact)
+        (narrowed, _) <- abstractPhase [PEq a (Lit 258), PEq b (Lit 2),
+                                       PEq (Mul (SEx (Lit 0) q) b) (Lit (-254))]
+        assertBool "the bound needs the original quotient" (isCex narrowed)
+    , QC.testProperty "signed-product-concrete-range" $
+        let wordUpTo n = fromInteger <$> QC.chooseInteger (0, n) :: QC.Gen W256
+            anyWord = wordUpTo (toInteger (maxBound :: W256))
+            operand x = do
+              v <- anyWord
+              byte <- wordUpTo 33
+              n <- wordUpTo 260
+              m <- Expr.shr n <$> anyWord
+              QC.elements [ (SEx (Lit byte) x, Expr.sex byte v), (SAR (Lit n) x, Expr.sar n v)
+                          , (SHR (Lit n) x, Expr.shr n v), (And (Lit m) x, Expr.and m v)
+                          , (And x (Lit m), Expr.and v m) ]
+            signed v = if Expr.slt v (0 :: W256) == 1 then toInteger v - 2^(256::Int) else toInteger v
+        in QC.forAll (operand (Var "x")) $ \(a,x) ->
+           QC.forAll (operand (Var "y")) $ \(b,y) ->
+           QC.forAll (fromInteger <$> QC.chooseInteger (-1000000,1000000)) $ \c ->
+             let facts = collectLemmas (saturate [PEq (Mul a b) (Lit 0), PEq (SLT a (Lit c)) (Lit 1)])
+                 p = signed x * signed y
+                 ranges = [(l,h) | SignedProductRange _ _ l h <- facts]
+                 orders = [() | SignedMulOrder{} <- facts]
+                 q = signed (c * y)
+             in not (null ranges || null orders) QC.==>
+                all (\(l,h) -> signed l <= p && p <= signed h) ranges &&
+                q == signed c * signed y &&
+                signum (p - q) == signum (signed x - signed c) * signum (signed y)
+    , testAbstractArith "mul-monotone" $ do
         -- a1 <= a2 => a1*c <= a2*c, under no-overflow (mul-monotonicity lemma)
         Just c <- solcRuntime "C" [i|
           contract C {

@@ -22,6 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and adds cancellation, div/mod identity and multiplication/division round-trip lemmas.
   It also bounds quotients and uint128 products and simplifies `MULMOD` when a quotient
   is multiplied back by at most its divisor.
+- Arithmetic abstraction uses the ranges of sign-extended, shifted and masked
+  operands to bound and compare signed products when overflow is impossible.
+  It also relates products with negated factors and bounds the remainder
+  of signed division.
+- Arithmetic abstraction compares signed and unsigned quotients that share
+  a dividend or whose cross products can be compared using an existing division.
+- Arithmetic abstraction uses linearity of EVM multiplication, bounds the
+  magnitude of products that fit in a signed word and tracks remainders
+  when a factor comes from a division by a constant or a right shift.
+- Arithmetic abstraction bounds rounding differences between expressions
+  with the same exact rational value using signed division, multiplication
+  and arithmetic right shifts.
 - A memory offset or size that depends on a subterm with at most
   `--max-mem-arg-split` values (default 8), such as the length of a short dynamic
   argument, forks the path on those values, each substituted into the state, so

@@ -36,6 +36,7 @@ module EVM.SMT.AbstractBase
     -- * Signed reconstruction helpers
   , smtZeroGuard
   , smtAbsolute
+  , smtSameSign
   , signedFromUnsignedDiv
   , signedFromUnsignedMod
     -- * Abstract-term saturation
@@ -223,6 +224,9 @@ data AbstractCtx = AbstractCtx
     -- ^ Unsigned divisions, including the synthetic ones added by 'saturate'.
   , acMuls      :: [(Expr EWord, Expr EWord)]
     -- ^ Symbolic*symbolic products, including the div-mul link products.
+  , acDifferences :: [(Expr EWord, Expr EWord)]
+  , acSignedComparisons :: [(Expr EWord, Expr EWord)]
+    -- ^ Operands compared with signed EVM instructions.
   , acConstMuls :: [(W256, Expr EWord)]
     -- ^ Products @c*x@ by a non-trivial literal constant.
   , acUMods     :: [(Expr EWord, Expr EWord)]
@@ -247,8 +251,9 @@ data AbstractCtx = AbstractCtx
 --     fires for a literal divisor, emitting a native @bvmul@.
 saturate :: [Prop] -> AbstractCtx
 saturate props =
-  let udivs = [ (a, b) | (IsUDiv, a, b) <- collectFrom collectDivMods props ]
-      umods = [ (a, b) | (IsUMod, a, b) <- collectFrom collectDivMods props ]
+  let divMods = collectFrom collectDivMods props
+      udivs = [ (a, b) | (IsUDiv, a, b) <- divMods ]
+      umods = [ (a, b) | (IsUMod, a, b) <- divMods ]
       muls  = collectFrom collectMuls props
       mulMods = collectFrom collectMulMods props
       constMuls = collectFrom collectConstMuls props
@@ -270,7 +275,17 @@ saturate props =
   in AbstractCtx
     { acUDivs = udivsAll, acMuls = allMuls, acConstMuls = constMuls
     , acUMods = umods, acMulMods = mulMods
+    , acDifferences = collectFrom differences props
+    , acSignedComparisons = collectFrom comparisons props
     }
+  where
+    differences :: Expr a -> [(Expr EWord, Expr EWord)]
+    differences (T.Sub x y) | notLit x, notLit y = [(x,y)]
+    differences _ = []
+    comparisons :: Expr a -> [(Expr EWord, Expr EWord)]
+    comparisons (T.SLT a b) = [(a, b)]
+    comparisons (T.SGT a b) = [(a, b)]
+    comparisons _ = []
 
 -- | Names for the arithmetic terms of the props, smallest first, each defined
 -- over the names of the terms inside it. The lemmas mention an operand many
