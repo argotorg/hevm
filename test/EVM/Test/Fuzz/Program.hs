@@ -33,6 +33,7 @@ data Item
   = IOp Op
   | IPush Int W256 -- ^ byte width (0 is PUSH0) and value
   | ILabel Int
+  | IBadLabel Int  -- ^ a label without a JUMPDEST: jumping there halts
   | IJump Bool Int -- ^ conditional?, target label
   | IJumpFwd Bool  -- ^ resolved by 'resolveJumps' to an 'IJump' to a later label
   | IRaw ByteString
@@ -68,6 +69,7 @@ itemSize = \case
   IOp _ -> 1
   IPush w _ -> 1 + w
   ILabel _ -> 1
+  IBadLabel _ -> 0
   IJump _ _ -> 4
   IJumpFwd _ -> 4
   IRaw b -> BS.length b
@@ -75,7 +77,7 @@ itemSize = \case
 assembleItems :: [Item] -> ByteString
 assembleItems items = BS.pack $ concatMap go items
   where
-    labels = Map.fromList [(l, pos) | (ILabel l, pos) <- zip items (scanl (+) 0 (map itemSize items))]
+    labels = Map.fromList [(l, pos) | (i, pos) <- zip items (scanl (+) 0 (map itemSize items)), l <- case i of { ILabel x -> [x]; IBadLabel x -> [x]; _ -> [] }]
     pushBytes :: Int -> W256 -> [Word8]
     pushBytes 0 _ = [0x5f]
     pushBytes w v = (0x5f + unsafeInto w) : [byteAt i v | i <- [w-1, w-2 .. 0]]
@@ -85,6 +87,7 @@ assembleItems items = BS.pack $ concatMap go items
       IOp o -> [opByte o]
       IPush w v -> pushBytes w v
       ILabel _ -> [opByte OpJumpdest]
+      IBadLabel _ -> []
       IJump c l -> pushBytes 2 (unsafeInto (labels Map.! l)) <> [opByte (if c then OpJumpi else OpJump)]
       IJumpFwd _ -> internalError "unresolved jump"
       IRaw b -> BS.unpack b

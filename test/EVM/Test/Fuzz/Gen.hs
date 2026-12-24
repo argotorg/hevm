@@ -325,7 +325,8 @@ genRefund = do
 
 -- | if (a calldata condition) { arithmetic on stack values }, which exploration
 -- merges into ITE values: memory must already be symbolic, the skipped code
--- must have no side effects and leave the stack as high as it was
+-- must have no side effects and leave the stack as high as it was. Sometimes the
+-- jump target is invalid
 genMergeable :: G [Item]
 genMergeable = do
   symMem <- concat <$> sequence [push 0, op 1 1 OpCalldataload, push 0x40, op 2 0 OpMstore]
@@ -338,7 +339,8 @@ genMergeable = do
   modify (\s -> s { nextLabel = l + 1 })
   k <- liftG $ chooseInt (0, 4)
   body <- concat <$> sequence (replicate k genMergeableStep)
-  pure (symMem <> vals <> cond <> [IJump True l] <> body <> [ILabel l])
+  joinPoint <- liftG $ frequency [(5, pure ILabel), (1, pure IBadLabel)]
+  pure (symMem <> vals <> cond <> [IJump True l] <> body <> [joinPoint l])
   where
     -- operands of 0, 1 and maxBound give identities, and stack shuffles leave
     -- some or all slots equal on both sides of the merge
