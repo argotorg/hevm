@@ -224,6 +224,8 @@ data AbstractCtx = AbstractCtx
     -- ^ Unsigned divisions, including the synthetic ones added by 'saturate'.
   , acMuls      :: [(Expr EWord, Expr EWord)]
     -- ^ Symbolic*symbolic products, including the div-mul link products.
+  , acDivisorSums :: [(Expr EWord, Expr EWord)]
+    -- ^ Divisions whose quotient is added to its divisor.
   , acDifferences :: [(Expr EWord, Expr EWord)]
   , acSignedComparisons :: [(Expr EWord, Expr EWord)]
     -- ^ Operands compared with signed EVM instructions.
@@ -275,10 +277,15 @@ saturate props =
   in AbstractCtx
     { acUDivs = udivsAll, acMuls = allMuls, acConstMuls = constMuls
     , acUMods = umods, acMulMods = mulMods
+    , acDivisorSums = if null udivs then [] else collectFrom divisorSums props
     , acDifferences = collectFrom differences props
     , acSignedComparisons = collectFrom comparisons props
     }
   where
+    divisorSums :: Expr a -> [(Expr EWord, Expr EWord)]
+    divisorSums (T.Add (T.Div p d) a) | a == d = [(p,d)]
+    divisorSums (T.Add a (T.Div p d)) | a == d = [(p,d)]
+    divisorSums _ = []
     differences :: Expr a -> [(Expr EWord, Expr EWord)]
     differences (T.Sub x y) | notLit x, notLit y = [(x,y)]
     differences _ = []

@@ -56,7 +56,7 @@ data LemmaInst
   | ProductBound  (Expr EWord) (Expr EWord)
   | SignedProductRange (Expr EWord) (Expr EWord) W256 W256
   | FactorOrder (Expr EWord) (Expr EWord) (Expr EWord)
-  | DivisorRange (Expr EWord) (Expr EWord) (Expr EWord) W256 W256 [Premise]
+  | DivisorSum (Expr EWord) (Expr EWord) (Expr EWord)
   | SignedMulOrder (Expr EWord) (Expr EWord) (Expr EWord)
   | MulLinear (Expr EWord) (Expr EWord) (Expr EWord)
   | Roundoff (Expr EWord) (Expr EWord) [Premise]
@@ -96,7 +96,7 @@ lemmaFamily = \case
   ProductBound{} -> "product bound"
   SignedProductRange{} -> "signed product range"
   FactorOrder{} -> "quotient and factor order"
-  DivisorRange{} -> "weighted divisor range"
+  DivisorSum{} -> "divisor and quotient sum"
   SignedMulOrder{} -> "signed multiplication order"
   MulLinear{} -> "multiplication linearity"
   Roundoff{} -> "roundoff bound"
@@ -156,8 +156,8 @@ collectLemmas ctx =
   <> [ DivBound a b | (a, b) <- ctx.acUDivs ]
   <> [ ProductBound a b | (a, b) <- ctx.acMuls ]
   <> [ SignedProductRange a b lo hi | (a, b, lo, hi) <- bounded ]
-  <> concat [ FactorOrder x y d : divisorRange x y d
-            | (T.Mul x y, d) <- ctx.acUDivs, isJust (productRange x y) ]
+  <> [ FactorOrder x y d | (T.Mul x y, d) <- ctx.acUDivs, isJust (productRange x y) ]
+  <> [ DivisorSum x y d | (T.Mul x y, d) <- ctx.acDivisorSums, isJust (productRange x y) ]
      -- Reuse comparisons from the query. Both symbolic products must
      -- already have bounds. Check a product by a literal on demand.
   <> [ SignedMulOrder x y z
@@ -366,67 +366,6 @@ productRange a b = do
     bounds (T.And _ (Lit m)) = mask m
     bounds _ = Nothing
 
--- Bounds relative to the factors of an unsigned dividend p = m*M, 0 < m <= M.
--- If l*m <= d <= h*M then a*d + b*floor(p/d), for nonnegative weights,
--- is at most M * max (a*l + b/l) (a*h + b/h). The real function is convex,
--- so it suffices to check the two endpoints. For the lower bound,
--- d + floor(p/d) >= 2*m by (d-m)^2 >= 0 and integrality.
-divisorRange :: Expr EWord -> Expr EWord -> Expr EWord -> [LemmaInst]
-divisorRange x y divisor = do
-  (seed, lo, hi) <- maybe [] pure (bounds 32 divisor)
-  let lower = floor lo
-      upper = if (hi - fromInteger (floor hi)) * fromInteger cap < 1 then floor hi else ceiling hi
-      msb w = T.Sub (Lit 255) (T.CLZ w)
-      -- For k = msb(seed), require 2^(2k) <= p < 2^(2k+2).
-      -- Then m < 2^(k+1) and M >= 2^k, so m/2 <= seed <= 2*M.
-      guards = [nonZero p, atMost (maxBound `div` 2) p, nonZero seed,
-                Equal (msb seed) (T.SHR (Lit 1) (msb p))]
-  guard (seed /= divisor && lower > 0 && upper * cap < modulus)
-  pure (DivisorRange x y divisor (fromInteger lower) (fromInteger upper) guards)
-  where
-    p = T.Mul x y
-    modulus = 2^(256 :: Int)
-    cap = max (magnitudeCap x) (magnitudeCap y)
-    -- Bound the size of rational coefficients, rounding outwards.
-    roundUp t = fromInteger (ceiling (t * fromInteger modulus)) / fromInteger modulus
-    bounds :: Int -> Expr EWord -> Maybe (Expr EWord, Rational, Rational)
-    bounds 0 _ = Nothing
-    bounds depth w =
-      let (scale, body) = case w of
-            T.SHR (Lit k) a | k < 256 -> (2^k, a)
-            T.Div a (Lit k) | k > 0 -> (toInteger k, a)
-            _ -> (1, w)
-          terms = weights 8 body
-          pairs = [(d, a, b) | (T.Div n d, b) <- Map.toList terms, n == p,
-                               Just a <- [Map.lookup d terms], Map.size terms == 2]
-      in case pairs of
-        [(d,a,b)] -> do
-          (seed,l,h) <- bounds (depth-1) d
-          let f t = fromInteger a * t + fromInteger b / t
-              top = max (f l) (f h)
-              bottom = 2 * min a b `div` scale
-          -- All partial sums and products have nonnegative coefficients.
-          guard (bottom > 0 && top * fromInteger cap < fromInteger modulus)
-          pure (seed, fromInteger bottom, roundUp (top / fromInteger scale))
-        _ -> pure (w, 1/2, 2)
-    weights :: Int -> Expr EWord -> Map.Map (Expr EWord) Integer
-    weights 0 t = Map.singleton t 1
-    weights k t = case t of
-      T.Add a b -> Map.unionWith (+) (go a) (go b)
-      T.Mul (Lit n) a -> fmap (* toInteger n) (go a)
-      T.Mul a (Lit n) -> fmap (* toInteger n) (go a)
-      T.SHL (Lit n) a | n < 256 -> fmap (* 2^n) (go a)
-      _ -> Map.singleton t 1
-      where go = weights (k-1)
-
-magnitudeCap :: Expr EWord -> Integer
-magnitudeCap t = case productRange (Lit 1) t of
-  Just (l,h) -> max (mag l) (mag h)
-  Nothing -> modulus `div` 2
-  where
-    modulus = 2^(256 :: Int)
-    mag w = min (toInteger w) (modulus - toInteger w)
-
 -- An exact rational monomial and a bound on the error of evaluating it
 -- with EVM instructions. A radius of zero denotes equality. Otherwise
 -- the absolute error is strictly smaller than the radius. Track an upper
@@ -465,7 +404,11 @@ roundoff (x, y) = do
     times a b = T.Mul a b
     magnitude :: Expr EWord -> Radius
     magnitude (Lit w) = let a = abs (signed w) in (Lit (fromInteger a), a)
-    magnitude t = (T.ITE (T.SLT t (Lit 0)) (T.Sub (Lit 0) t) t, magnitudeCap t)
+    magnitude t =
+      let bound = case productRange (Lit 1) t of
+            Just (l,h) -> max (abs (signed l)) (abs (signed h))
+            Nothing -> modulus `div` 2
+      in (T.ITE (T.SLT t (Lit 0)) (T.Sub (Lit 0) t) t, bound)
     -- Limit expansion of shared subexpressions. Opaque words are exact
     -- independent inputs, even when they are themselves computed values.
     go :: Int -> Expr EWord -> Maybe Estimate
@@ -649,16 +592,34 @@ emitLemma enc (FactorOrder x y d) = do
                   `sp` "(=> (bvule" `sp` de `sp` u <> ") (bvule" `sp` v `sp` q <> ")))"
   pure [Clause "" [nonZero d, atMost (maxBound `div` 2) p] (order u v) | (u,v) <- (a,b) : [(b,a) | x /= y]]
 
-emitLemma enc (DivisorRange x y d lo hi gs) = do
+-- Let p = m*M with 0 <= m <= M, and h = floor((d + p/d)/2).
+-- The sum fits: either d > p and the quotient is zero, or both terms
+-- are at most p < 2^255. By (d-m)^2 >= 0 we have h >= m.
+-- For m/(1+e) <= d <= M*(1+e), multiply out the two endpoint distances:
+--   (d - m/(1+e)) * (d - M*(1+e)) <= 0
+--   d + p/d <= m/(1+e) + M*(1+e) <= 2*M + M*e^2/(1+e).
+-- Thus h <= M + floor(M/4) for e = 1. For e = 2^-k we can use
+-- h <= M + (M >> (2*k)). Only the premises can double a word, where
+-- wrapping makes the comparison stricter.
+emitLemma enc (DivisorSum x y d) = do
+  let p = T.Mul x y
+  q <- enc (T.Div p d)
   de <- enc d
   a <- smtAbsolute <$> enc x
   b <- smtAbsolute <$> enc y
-  let scale 1 t = t
-      scale k t = "(bvmul" `sp` wordAsBV k `sp` t <> ")"
-      below t = "(bvule" `sp` scale lo t `sp` de <> ")"
-      above t = "(bvule" `sp` de `sp` scale hi t <> ")"
-      eitherFactor f = if x == y then f a else "(or" `sp` f a `sp` f b <> ")"
-  pure [Clause "" gs $ "(and" `sp` eitherFactor below `sp` eitherFactor above <> ")"]
+  let upper 0 = "(bvadd hi hi)"
+      upper k = "(bvadd hi (bvlshr hi" `sp` wordAsBV k <> "))"
+      bound k =
+        let lower = if k == 0 then "(bvadd d d)" else "d"
+        in " (=> (and (bvule lo" `sp` lower <> ") (bvule d" `sp` upper k <> "))"
+             `sp` "(bvule h" `sp` upper (max 2 (2*k)) <> "))"
+      -- Double the precision while the output shift is within a word.
+      precisions = 0 : takeWhile (\k -> 2*k < 256) (iterate (*2) (2 :: Int))
+  pure [Clause "" [nonZero d, atMost (maxBound `div` 2) p] $
+    "(let ((a" `sp` a <> ") (b" `sp` b <> ") (d" `sp` de <> ")"
+      `sp` "(h (bvlshr (bvadd" `sp` q `sp` de <> ")" `sp` one <> ")))"
+      `sp` "(let ((lo (ite (bvule a b) a b)) (hi (ite (bvule a b) b a)))"
+      `sp` "(and (bvule lo h)" <> foldMap bound precisions <> ")))"]
 
 -- Both products fit. Multiplication by a negative factor reverses
 -- order, and a zero factor makes the two products equal.
@@ -686,13 +647,15 @@ emitLemma enc (Roundoff diff bound guards) = do
   d <- enc diff; b <- enc bound
   pure [Clause "" guards $ "(bvule" `sp` smtAbsolute d `sp` b <> ")"]
 
--- For a nonzero product that fits in a signed word, the highest set bit
--- of its magnitude is at least the sum of the two operands' bit indices.
+-- If the magnitudes have highest set bits i and j, their nonzero
+-- product lies in [2^(i+j), 2^(i+j+2)). The signed product fits.
 emitLemma enc (MulMagnitude a b) = do
   ae <- enc a; be <- enc b; p <- enc (T.Mul a b)
   let clz e = "(clz256" `sp` smtAbsolute e <> ")"
-  pure [ Clause "" [nonZero a, nonZero b] $
-    "(bvule (bvadd" `sp` clz p <> " (_ bv255 256)) (bvadd" `sp` clz ae `sp` clz be <> "))" ]
+      factors = "(bvadd" `sp` clz ae `sp` clz be <> ")"
+      guards = [nonZero a, nonZero b]
+  pure [ Clause "lower" guards $ "(bvule (bvadd" `sp` clz p <> " (_ bv255 256))" `sp` factors <> ")"
+       , Clause "upper" guards $ "(bvule" `sp` factors `sp` "(bvadd" `sp` clz p <> " (_ bv256 256)))" ]
 
 -- For v = q*d + r with 0 <= r < d, x*v - (x*q)*d is x*r modulo
 -- 2^256. DIV, SHR and SAR all have this decomposition, including SAR

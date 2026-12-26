@@ -19,7 +19,7 @@ import Test.Tasty.QuickCheck qualified as QC
 import EVM.ABI
 import EVM.Expr qualified as Expr
 import EVM.SMT.AbstractBase (saturate)
-import EVM.SMT.AbstractLemmas (LemmaInst(SignedProductRange, SignedMulOrder), collectLemmas)
+import EVM.SMT.AbstractLemmas (LemmaInst(DivisorSum, SignedProductRange, SignedMulOrder), collectLemmas)
 import EVM.Solidity
 import EVM.Solvers
 import EVM.SymExec
@@ -65,25 +65,33 @@ tests =
         (wrapped, _) <- abstractPhase [PEq wide (Lit (2^(128::Int))), PEq d (Lit 1),
                                        PEq (Div (Mul wide wide) d) (Lit 0)]
         assertBool "a wrapped product loses its factor bounds" (isCex wrapped)
-    , testCase "weighted divisor range" $ do
+    , testCase "divisor and quotient sum" $ do
         let x = And (Lit 65535) (Var "x")
             y = And (Lit 65535) (Var "y")
-            p = Mul x y
             d = Var "d"
-            msb w = Sub (Lit 255) (CLZ w)
-            t = SHR (Lit 1) (Add (Mul (Lit 3) d) (SHL (Lit 1) (Div p d)))
-            uses = PEq (Div p t) (Var "out")
-            inputs = [uses, PLT (Lit 0) p, PLEq x y, PEq (msb d) (SHR (Lit 1) (msb p))]
-        small <- abstractPhase (PLT t (Mul (Lit 2) x) : inputs)
-        large <- abstractPhase (PLT (Mul (Lit 4) y) t : inputs)
-        assertEqual "weighted lower bound" (Qed, PhaseAbstract) small
-        assertEqual "weighted upper bound" (Qed, PhaseAbstract) large
-        (outside, _) <- abstractPhase [uses, PEq x (Lit 6), PEq y (Lit 6), PEq d (Lit 1), PEq t (Lit 37)]
+            p = Mul x y
+            q = Div p d
+            inputs = [PLT (Lit 0) d, PLEq x y]
+            sums t = [v | DivisorSum _ _ v <- collectLemmas (saturate [PEq t (Lit 0)])]
+        assertEqual "an unrelated addend gives no sum bound" [] (sums (Add x q))
+        forM_ [Add d q, Add q d] $ \s -> do
+          assertEqual "only the actual sum is bounded" [d] (sums (Div p s))
+          lower <- abstractPhase (PLT s (Add x x) : inputs)
+          assertEqual "the sum is at least twice the smaller factor" (Qed, PhaseAbstract) lower
+          let h = SHR (Lit 1) s
+              above k = Add y (SHR (Lit k) y)
+          upper <- abstractPhase ([PLEq x d, PLEq d (above 2), PLT (above 4) h] <> inputs)
+          assertEqual "a quarter of slack becomes at most a sixteenth" (Qed, PhaseAbstract) upper
+        (outside, _) <- abstractPhase [PEq x (Lit 6), PEq y (Lit 6), PEq d (Lit 1), PEq (Add d q) (Lit 37)]
         assertBool "a small divisor can exceed the upper bound" (isCex outside)
-        let sumWord = Add (SHL (Lit 255) d) (Div p d)
-        (wrap, _) <- abstractPhase [PEq x (Lit 6), PEq y (Lit 6), PEq d (Lit 4),
-                                    PEq (Div p sumWord) (Lit 4)]
-        assertBool "a weighted sum may wrap even for a divisor of the right size" (isCex wrap)
+        (zero, _) <- abstractPhase [PEq x (Lit 3), PEq y (Lit 4), PEq d (Lit 0), PEq (Add d q) (Lit 0)]
+        assertBool "a zero divisor gives a zero sum" (isCex zero)
+        let a = SEx (Lit 7) (Var "a")
+        (negative, _) <- abstractPhase [PEq a (Lit (-1)), PEq y (Lit 1), PEq d (Lit 1),
+                                       PEq (Add d (Div (Mul a y) d)) (Lit 0)]
+        assertBool "a negative product can wrap the sum" (isCex negative)
+        let wide = SEx (Lit 19) (Var "wide")
+        assertEqual "a product that can wrap gives no sum bound" [] (sums (Add d (Div (Mul wide wide) d)))
     , testCase "quotients with independent divisors" $ do
         let a = Var "a"
             b = Var "b"
@@ -423,6 +431,8 @@ tests =
             y = And (Lit 255) b
         res <- abstractPhase [PLEq (Lit 37) x, PLEq (Lit 18) y, PLT (Mul x y) (Lit 512)]
         assertEqual "the leading bits give a lower bound" (Qed, PhaseAbstract) res
+        upper <- abstractPhase [PLT x (Lit 64), PLT y (Lit 32), PLEq (Lit 2048) (Mul x y)]
+        assertEqual "the leading bits also give an upper bound" (Qed, PhaseAbstract) upper
         let wide = Mul (SEx (Lit 21) a) (SEx (Lit 10) b)
         (wrap, _) <- abstractPhase [PEq a (Lit (2^(171::Int))), PEq b (Lit (2^(85::Int))), PEq wide (Lit 0)]
         assertBool "nonzero factors may give zero on overflow" (isCex wrap)

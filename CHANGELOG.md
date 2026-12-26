@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the same exact rational value using signed division, multiplication
   and arithmetic right shifts.
 - Arithmetic abstraction relates unsigned quotients to the factors of a
-  nonnegative product and bounds weighted sums of a divisor and its quotient.
+  nonnegative product and bounds the sum of a divisor and its quotient.
   The encoder shares composite divisors and limits pairwise shift bounds
   when more than four divisions share a dividend.
 - A memory offset or size that depends on a subterm with at most
