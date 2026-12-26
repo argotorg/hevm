@@ -357,6 +357,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allowance to the caller.
 - Adding a new `prank` caller no longer makes a cold `CALL` or `CALLCODE`
   target appear warm.
+- Pranked `CREATE` and `CREATE2` check the creator's balance and nonce when
+  deciding whether creation can proceed.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.

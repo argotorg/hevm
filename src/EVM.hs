@@ -1113,7 +1113,7 @@ exec1 conf = do
                 newAddr <- createAddress from' nonce
                 burn' cost $ do
                   initCode <- readMemory xOffset xSize
-                  create from' this xSize gas' xValue xs newAddr initCode
+                  create from' xSize gas' xValue xs newAddr initCode
             _ -> underrun
 
         OpCall -> {-# SCC "OpCall" #-}
@@ -1224,7 +1224,7 @@ exec1 conf = do
                       let (cost, gas') = costOfCreate fees availableGas xSize True
                       newAddr <- create2Address from' xSalt initCode
                       burn' cost $
-                        create from' this xSize gas' xValue xs newAddr (ConcreteBuf initCode)
+                        create from' xSize gas' xValue xs newAddr (ConcreteBuf initCode)
             _ -> underrun
 
         OpStaticcall -> {-# SCC "OpStaticcall" #-}
@@ -3096,9 +3096,9 @@ collision c' = case c' of
       GVar _ -> internalError "unexpected global variable"
 
 create :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
-  => Expr EAddr -> Contract
+  => Expr EAddr
   -> Expr EWord -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
-create self this xSize xGas xValue xs newAddr initCode = do
+create self xSize xGas xValue xs newAddr initCode = do
   known <- use (#env % #contracts % at newAddr)
   case (known, newAddr) of
     -- the address may hold an account on chain, which the collision check and the balance need;
@@ -3107,14 +3107,16 @@ create self this xSize xGas xValue xs newAddr initCode = do
       unless (accountEmpty c && not c.chainStorage) $
         assign (#env % #contracts % at newAddr) (Just c)
       assign #result Nothing
-      create' self this xSize xGas xValue xs newAddr initCode
-    _ -> create' self this xSize xGas xValue xs newAddr initCode
+      create' self xSize xGas xValue xs newAddr initCode
+    _ -> create' self xSize xGas xValue xs newAddr initCode
 
 create' :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
-  => Expr EAddr -> Contract
+  => Expr EAddr
   -> Expr EWord -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
-create' self this xSize xGas xValue xs newAddr initCode = do
+create' self xSize xGas xValue xs newAddr initCode = do
   vm0 <- get
+  let creator = fromMaybe (internalError "missing CREATE caller")
+        (Map.lookup self vm0.env.contracts)
   -- are we exceeding the max init code size. Compared as a number: the derived Ord on
   -- Expr is structural, and would take every symbolic size, e.g. end - start of a
   -- buffer after a symbolic-length allocation, for an oversized one.
@@ -3127,7 +3129,7 @@ create' self this xSize xGas xValue xs newAddr initCode = do
     assign (#state % #returndata) mempty
     vmError $ MaxInitCodeSizeExceeded (vm0.block.maxCodeSize * 2) xSize
   -- are we overflowing the nonce
-  else if this.nonce == Just maxBound
+  else if creator.nonce == Just maxBound
   then do
     assign' (#state % #stack) (literalWord 0 : xs)
     assign (#state % #returndata) mempty
@@ -3141,11 +3143,11 @@ create' self this xSize xGas xValue xs newAddr initCode = do
     pushTrace $ ErrorTrace CallDepthLimitReached
     next
   -- Insufficient balance preserves the creator's nonce and the gas for init code.
-  else branch (?conf).maxDepth (Expr.gt xValue this.balance) $ \case
+  else branch (?conf).maxDepth (Expr.gt xValue creator.balance) $ \case
       True -> do
         assign' (#state % #stack) (literalWord 0 : xs)
         assign (#state % #returndata) mempty
-        pushTrace $ ErrorTrace $ BalanceTooLow xValue this.balance
+        pushTrace $ ErrorTrace $ BalanceTooLow xValue creator.balance
         next
         touchAccount self
         touchAccount newAddr

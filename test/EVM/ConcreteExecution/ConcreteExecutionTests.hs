@@ -10,6 +10,7 @@ import Data.Bits (bit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Functor ((<&>))
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.String.Here
 import Data.Text (Text)
@@ -137,6 +138,43 @@ tests = testGroup "Concrete execution tests"
         assertEqualM "insufficient balance" [0] result.state.stack
         assertEqualM "cold access plus value fee minus stipend" 9_300 result.burned
         assertEqualM "unused stipend" 2_300 result.state.gas
+  , test "pranked creation checks the prank caller's balance" $
+      forM_ [OpCreate, OpCreate2] $ \op -> do
+        let prankAddr = LitAddr 0xcafe
+            prank = PrankState (Just prankAddr) True
+            args = if op == OpCreate then [1, 0, 0] else [1, 0, 0, 0]
+            run executingBalance prankBalance prankNonce = do
+              vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+                { contract = (runtimeContract [op, OpStop]) { balance = Lit executingBalance }
+                , otherContracts = [(prankAddr, (runtimeContract [])
+                    { balance = Lit prankBalance, nonce = prankNonce })]
+                , gas = 100_000, gaslimit = 100_000 }
+              let caller = set (#state % #prank) prank $ set (#state % #stack) args vm
+              EVM.Stepper.interpret Fetch.noRpcConcreteFetcher caller EVM.Stepper.runFully
+        funded <- run 0 1 (Just 0)
+        assertBoolM "funded prank caller creates contract" (case funded.state.stack of
+          [addr] -> addr /= 0
+          _ -> False)
+        assertEqualM "prank caller pays value" (Just (Lit 0))
+          ((.balance) <$> Map.lookup prankAddr funded.env.contracts)
+        unfunded <- run 1 0 (Just 0)
+        assertEqualM "unfunded prank caller cannot create" [0] unfunded.state.stack
+        assertEqualM "executing contract keeps value" (Just (Lit 1))
+          ((.balance) <$> Map.lookup (LitAddr 0xacab) unfunded.env.contracts)
+        nonceOverflow <- run 0 1 (Just maxBound)
+        assertEqualM "prank caller nonce overflow prevents creation" [0]
+          nonceOverflow.state.stack
+        freshVm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+          { contract = runtimeContract [op, OpStop]
+          , gas = 100_000, gaslimit = 100_000 }
+        let freshCaller = set (#state % #prank) prank $
+              set (#state % #stack) (0 : drop 1 args) freshVm
+        fresh <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher freshCaller EVM.Stepper.runFully
+        assertBoolM "fresh prank caller can create without value" (case fresh.state.stack of
+          [addr] -> addr /= 0
+          _ -> False)
+        assertEqualM "fresh prank caller nonce increments" (Just (Just 1))
+          ((.nonce) <$> Map.lookup prankAddr fresh.env.contracts)
   , test "expectRevert keeps the gas charge for an exceptional DELEGATECALL" $ do
       vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
         { contract = runtimeContract [OpDelegatecall, OpStop]
