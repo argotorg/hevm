@@ -352,6 +352,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Naming the arithmetic terms of an abstract-arithmetic query no longer walks each term as a tree.
 - The keccak assumptions compare the inputs of two keccaks a word at a time, each word one read,
   instead of a concatenation of 32 byte reads.
+- Concrete execution counts gas consumed in nested calls and contract creation
+  once. Native cheatcode calls cap the forwarded gas and return the unused
+  allowance to the caller.
+- Adding a new `prank` caller no longer makes a cold `CALL` or `CALLCODE`
+  target appear warm.
+- Pranked `CREATE` and `CREATE2` check the creator's balance and nonce when
+  deciding whether creation can proceed.
 - Invariant testing no longer skips a state as seen before when it differs from
   it only in the block timestamp, block number or origin and some contract can
   read them, which could hide counterexamples.
