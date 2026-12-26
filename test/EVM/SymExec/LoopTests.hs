@@ -223,7 +223,13 @@ tests =
   , testGroup "state-merging"
     -- Tests for ITE-based state merging during symbolic execution
     -- State merging combines multiple execution paths into a single path with ITE expressions
-    [ testCase "merge-skips-folded-keccak-conditions" $ do
+    [ testCase "merge-checked-negation-after-sign-extension" $ forM_ [0..31] $ \byte -> do
+        let x = SEx (Lit byte) (Var "x")
+            check c = Merge.decide [] (Sub x (Lit c))
+        assertEqual "only the full word admits the signed minimum"
+          (if byte == 31 then Nothing else Just True) (check (2 ^ (255 :: Int)))
+        assertEqual "the source minimum is representable" Nothing (check (negate (2 ^ (8 * byte + 7))))
+    , testCase "merge-skips-folded-keccak-conditions" $ do
         vm <- stToIO $ loadEmptySymVM (RuntimeCode (ConcreteRuntimeCode "")) (Lit 0) (ConcreteBuf "", []) >>= freezeVM
         let bytes = word256Bytes 0x5eed1234
             h = Keccak (ConcreteBuf bytes)

@@ -36,6 +36,7 @@ module EVM.SMT.AbstractBase
     -- * Signed reconstruction helpers
   , smtZeroGuard
   , smtAbsolute
+  , smtSameSign
   , signedFromUnsignedDiv
   , signedFromUnsignedMod
     -- * Abstract-term saturation
@@ -223,6 +224,11 @@ data AbstractCtx = AbstractCtx
     -- ^ Unsigned divisions, including the synthetic ones added by 'saturate'.
   , acMuls      :: [(Expr EWord, Expr EWord)]
     -- ^ Symbolic*symbolic products, including the div-mul link products.
+  , acDivisorSums :: [(Expr EWord, Expr EWord)]
+    -- ^ Divisions whose quotient is added to its divisor.
+  , acDifferences :: [(Expr EWord, Expr EWord)]
+  , acSignedComparisons :: [(Expr EWord, Expr EWord)]
+    -- ^ Operands compared with signed EVM instructions.
   , acConstMuls :: [(W256, Expr EWord)]
     -- ^ Products @c*x@ by a non-trivial literal constant.
   , acUMods     :: [(Expr EWord, Expr EWord)]
@@ -247,8 +253,9 @@ data AbstractCtx = AbstractCtx
 --     fires for a literal divisor, emitting a native @bvmul@.
 saturate :: [Prop] -> AbstractCtx
 saturate props =
-  let udivs = [ (a, b) | (IsUDiv, a, b) <- collectFrom collectDivMods props ]
-      umods = [ (a, b) | (IsUMod, a, b) <- collectFrom collectDivMods props ]
+  let divMods = collectFrom collectDivMods props
+      udivs = [ (a, b) | (IsUDiv, a, b) <- divMods ]
+      umods = [ (a, b) | (IsUMod, a, b) <- divMods ]
       muls  = collectFrom collectMuls props
       mulMods = collectFrom collectMulMods props
       constMuls = collectFrom collectConstMuls props
@@ -270,7 +277,22 @@ saturate props =
   in AbstractCtx
     { acUDivs = udivsAll, acMuls = allMuls, acConstMuls = constMuls
     , acUMods = umods, acMulMods = mulMods
+    , acDivisorSums = if null udivs then [] else collectFrom divisorSums props
+    , acDifferences = collectFrom differences props
+    , acSignedComparisons = collectFrom comparisons props
     }
+  where
+    divisorSums :: Expr a -> [(Expr EWord, Expr EWord)]
+    divisorSums (T.Add (T.Div p d) a) | a == d = [(p,d)]
+    divisorSums (T.Add a (T.Div p d)) | a == d = [(p,d)]
+    divisorSums _ = []
+    differences :: Expr a -> [(Expr EWord, Expr EWord)]
+    differences (T.Sub x y) | notLit x, notLit y = [(x,y)]
+    differences _ = []
+    comparisons :: Expr a -> [(Expr EWord, Expr EWord)]
+    comparisons (T.SLT a b) = [(a, b)]
+    comparisons (T.SGT a b) = [(a, b)]
+    comparisons _ = []
 
 -- | Names for the arithmetic terms of the props, smallest first, each defined
 -- over the names of the terms inside it. The lemmas mention an operand many
@@ -296,19 +318,17 @@ shareTerms props = (mapExpr (named table), reverse defs)
     arithTerm e = case e of
       T.Mul{}  -> [e]
       T.MulMod{} -> [e]
-      T.Div{}  -> [e]
+      -- The division lemmas repeat the divisor, which can itself be
+      -- a large conditional or the previous step of an iteration.
+      T.Div _ (Lit _) -> [e]
+      T.Div _ (T.Var _) -> [e]
+      T.Div _ d -> [e, d]
       T.SDiv{} -> [e]
       T.Mod{}  -> [e]
       T.SMod{} -> [e]
       _        -> []
 
     named :: Map.Map (Expr EWord) TS.Text -> Expr a -> Expr a
-    named tbl e = case e of
-      T.Mul{}  -> look e
-      T.MulMod{} -> look e
-      T.Div{}  -> look e
-      T.SDiv{} -> look e
-      T.Mod{}  -> look e
-      T.SMod{} -> look e
-      _        -> e
-      where look t = maybe t T.Var (Map.lookup t tbl)
+    named tbl e = case T.exprType e of
+      T.WordRep -> maybe e T.Var (Map.lookup e tbl)
+      _ -> e

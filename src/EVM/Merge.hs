@@ -123,6 +123,7 @@ decide assumed cond = case Expr.maybeLitWordSimp cond of
     | implied (Expr.simplifyProp (PEq (Lit 0) cond)) -> Just False
     | otherwise -> Nothing
   where
+    implied (PBool True) = True
     implied p = p `elem` assumed || case p of
       PLEq a b -> PLT a b `elem` assumed
       _ -> False

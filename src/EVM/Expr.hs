@@ -2256,6 +2256,7 @@ simplifyProp = fixp . hashConsProp
     go p@(PLEq {}) = p
 
     go (PEq (Lit c) b) | c .&. complement (possibleOnes b) /= 0 = PBool False
+    go (PEq c@(Lit _) (SEx k@(Lit _) _)) | sex k c /= c = PBool False
     go (PEq (Lit c) (Add (Lit d) x)) = peq (Lit (c - d)) x
     go (PEq (Lit c) (Sub (Lit d) x)) = peq (Lit (d - c)) x
     go (PEq (Lit c) (Xor (Lit d) x)) = peq (Lit (Data.Bits.xor c d)) x
@@ -2272,6 +2273,9 @@ simplifyProp = fixp . hashConsProp
     go (PEq (Lit 0) (IsZero e)) = PNeg (PEq (Lit 0) e)
     go (PEq (Lit 0) (Eq a b)) = PNeg (peq a b)
     go (PEq (Lit 0) (LT a b)) = PLEq b a
+    -- Shifting away only sign-extension bits preserves the zero test.
+    go (PEq (Lit 0) (SHL (Lit n) x@(SEx (Lit i) _)))
+      | i < 32, n <= 248 - 8 * i = peq (Lit 0) x
 
     go (PEq (Lit a) (Keccak _)) | a < keccakMin || a > keccakMax = PBool False
     go (PEq (Keccak a) (Keccak b)) | keccakInputsDiffer a b = PBool False

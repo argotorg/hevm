@@ -1699,6 +1699,12 @@ signExtendTests = testGroup "SEx tests"
         assertEqual "Must simplify to PBool True" simp []
         res <- checkSat p
         assertBool "Must be satisfiable!" $ isSat res
+  , testCase "sign-extend-shift-zero" $ forM_ [0..31] $ \byte -> do
+      let x = SEx (Lit byte) (Var "x")
+          spare = 256 - 8 * (byte + 1)
+          zeroAfter n = Expr.simplifyProp (PEq (Lit 0) (SHL (Lit n) x))
+      assertEqual "only extension bits lost" (zeroAfter 0) (zeroAfter spare)
+      assertBool "a source bit can be lost" (zeroAfter (spare + 1) /= zeroAfter 0)
   , testCase "sign-extend-2" $ do
       let p = (PEq (Lit 1) (SLT (SEx (Lit 2) (Var "arg1")) (Lit 0)))
       res <- checkSat p
