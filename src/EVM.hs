@@ -205,6 +205,7 @@ makeVm o = do
     , constraints = snd o.calldata
     , config = RuntimeConfig
       { allowFFI = o.allowFFI
+      , allowInternalExpectRevert = False
       , baseState = o.baseState
       , recordKeccakPreImgs = True
       , arbitraryStorage = mempty
@@ -909,7 +910,7 @@ exec1 conf = do
                   then accessStorage self x finalizeLoad
                   else let slot = HashCons.hashConsExpr (Expr.concKeccakOnePass x)
                            preMap = Preimages.fromRecorded vm.keccakPreImgs
-                       in finalizeLoad $ HashCons.hashConsExpr (Expr.readStorage' slot (Expr.filterStoreByReadSlot preMap slot this.storage))
+                       in finalizeLoad $ HashCons.hashConsExpr (Expr.readStorageWithin' (pathSlotLimits vm.constraints) slot (Expr.filterStoreByReadSlot preMap slot this.storage))
 
                 concreteRead :: EVM t () = do
                   acc <- accessStorageForGas self (forceLit x)
@@ -1050,12 +1051,14 @@ exec1 conf = do
                           let returnAddrs = filter $ \case
                                 Lit w -> w <= unsafeInto (maxBound :: Int) && isValidJumpDest vm (unsafeInto w)
                                 _ -> False
-                              -- reached again from the same call site: a loop, which must fork
-                              -- for the loop bound to apply, as its condition may be concrete
-                              inLoop = maybe False (\(_, old) -> returnAddrs old == returnAddrs vm.state.stack) seen
-                          merged <- if inLoop then pure False
+                              -- A fork at the loop head already checks the bound. If we came
+                              -- back without forking, this jump may be the only check.
+                              repeated old = old.depth == vm.exploration.exploreDepth
+                                          && returnAddrs old.stack == returnAddrs vm.state.stack
+                          merged <- if maybe False repeated seen then pure False
                             else Merge.tryMergeForwardJump conf (exec1 conf) (isValidJumpDest vm) vm.state.pc jumpTarget cond xs
-                          when merged $ assign (#exploration % #iterations % at loc) (Just (maybe 1 ((+ 1) . fst) seen, vm.state.stack))
+                          when merged $ assign (#exploration % #iterations % at loc) $
+                            Just (BranchVisit (maybe 0 (.visits) seen + 1) vm.state.stack vm.exploration.exploreDepth)
                           unless merged $ branchBounded conf cond jumpSym
                 in case eqT @t @Symbolic of
                      Just Refl -> symbolicMerge
@@ -1108,7 +1111,6 @@ exec1 conf = do
                   pure $ (\c -> c.nonce) =<< contr
 
                 newAddr <- createAddress from' nonce
-                _ <- accessAccountForGas newAddr
                 burn' cost $ do
                   initCode <- readMemory xOffset xSize
                   create from' this xSize gas' xValue xs newAddr initCode
@@ -1221,7 +1223,6 @@ exec1 conf = do
 
                       let (cost, gas') = costOfCreate fees availableGas xSize True
                       newAddr <- create2Address from' xSalt initCode
-                      _ <- accessAccountForGas newAddr
                       burn' cost $
                         create from' this xSize gas' xValue xs newAddr (ConcreteBuf initCode)
             _ -> underrun
@@ -1690,12 +1691,18 @@ accessConcreteStorage storage slot' =
     (ConcreteStore m) -> fromMaybe 0 $ Map.lookup slot' m
     _ -> internalError "Storage must be concrete"
 
+-- | An array's bounds check tells which writes to it cannot reach another slot
+pathSlotLimits :: (?conf :: Config) => [Prop] -> Expr.SlotLimits
+pathSlotLimits = Expr.slotLimits (fromIntegral ?conf.keccakDistance)
+
 accessStorage :: forall t . (?conf :: Config, VMOps t, Typeable t) => Expr EAddr
   -> Expr EWord
   -> (Expr EWord -> EVM t ())
   -> EVM t ()
 accessStorage addr slot continue = do
+  limits <- pathSlotLimits <$> use #constraints
   let slotConc = Expr.concKeccakSimpExpr slot
+      readSlot = Expr.readStorageWithin limits
   use (#env % #contracts % at addr) >>= \case
     Just c ->
       -- Try first without concretization. Then if we get a Just, with concretization
@@ -1703,8 +1710,8 @@ accessStorage addr slot continue = do
       -- --> This is because readStorage can do smart rewrites, but only in case
       --     the expression is of a particular format, which can be destroyed by simplification.
       --     However, without concretization, it may not find things that are actually in the storage
-      case readStorage slot c.storage of
-        Just x -> case readStorage slotConc c.storage of
+      case readSlot slot c.storage of
+        Just x -> case readSlot slotConc c.storage of
           Just v@(Lit _) -> continue v
           Just _ | not c.external -> continue x
           _ -> rpcCall c slotConc
@@ -1744,18 +1751,20 @@ accessStorage addr slot continue = do
         _ -> Expr.readStorage' slot st
 
 accessTStorage
-  :: VMOps t => Expr EAddr
+  :: (?conf :: Config, VMOps t) => Expr EAddr
   -> Expr EWord
   -> (Expr EWord -> EVM t ())
   -> EVM t ()
 accessTStorage addr slot continue = do
+  limits <- pathSlotLimits <$> use #constraints
   let slotConc = Expr.concKeccakSimpExpr slot
+      readSlot = Expr.readStorageWithin limits
   use (#env % #contracts % at addr) >>= \case
     Just c ->
       -- Try first without concretization. Then if we get a Just, with concretization
       -- See `accessStorage` for more details
-      case readStorage slot c.tStorage of
-        Just x -> case readStorage slotConc c.tStorage of
+      case readSlot slot c.tStorage of
+        Just x -> case readSlot slotConc c.tStorage of
           Just _ -> continue x
           Nothing -> continue $ Lit 0
         Nothing -> continue $ Lit 0
@@ -2436,10 +2445,20 @@ cheatActions = Map.fromList
       \_ _ -> setExpectedRevert Nothing False Nothing
 
   , action "expectRevert(bytes)" $
-      \sig input -> case decodeBuf [AbiBytesDynamicType] input of
-        (CAbi [AbiBytesDynamic bs],"") ->
-          setExpectedRevert (Just (ConcreteBuf bs)) False Nothing
-        _ -> vmError (BadCheatCode "expectRevert(bytes) parameter decoding failed" sig)
+      \sig input -> do
+        internal <- use (#config % #allowInternalExpectRevert)
+        case decodeBuf [AbiBytesDynamicType] input of
+          (CAbi [AbiBytesDynamic bs],"") ->
+            setExpectedRevert (Just (ConcreteBuf bs)) False Nothing
+          -- A custom error may carry symbolic arguments in a concrete ABI envelope.
+          _ | internal
+            , Just 32 <- maybeLitWordSimp (readWord (Lit 0) input)
+            , Just n <- maybeLitWordSimp (readWord (Lit 32) input)
+            , n <= 4096
+            , Just len <- maybeLitWordSimp (bufLength input)
+            , len == 64 + 32 * ((n + 31) `div` 32) ->
+              setExpectedRevert (Just (copySlice (Lit 64) (Lit 0) (Lit n) input mempty)) False Nothing
+          _ -> vmError (BadCheatCode "expectRevert(bytes) parameter decoding failed" sig)
 
   , action "expectRevert(bytes4)" $
       \sig input -> case decodeBuf [AbiBytesType 4] input of
@@ -2944,6 +2963,18 @@ matchFullReason expected actual = case (Expr.simplify expected, Expr.simplify ac
     in if normalize eBs == normalize aBs then Match else Mismatch
   _ -> Indeterminate "revert data is symbolic"
 
+-- Compare a short prefix and then whole words, keeping ABI arguments aligned.
+equalRevertData :: Expr Buf -> Expr Buf -> Maybe (Expr EWord)
+equalRevertData a b = do
+  n <- maybeLitWordSimp (bufLength a)
+  m <- maybeLitWordSimp (bufLength b)
+  let r = n `mod` 32
+      prefix = [Expr.eq (readBytes (unsafeInto r) (Lit 0) a) (readBytes (unsafeInto r) (Lit 0) b) | r /= 0]
+      args = [Expr.eq (readWord (Lit k) a) (readWord (Lit k) b) | k <- takeWhile (< n) [r,r+32..]]
+  if n /= m then Just (Lit 0)
+  else if n > 4096 then Nothing
+  else Just (Expr.simplify (foldl' Expr.and (Lit 1) (prefix <> args)))
+
 -- | Dummy success returndata used when swallowing a matched revert at a CALL
 -- boundary. 8192 zero bytes — large enough to satisfy Solidity's return-data
 -- decoders for any reasonable return type. Matches foundry's
@@ -3111,17 +3142,7 @@ create' self this xSize xGas xValue xs newAddr initCode = do
     assign (#state % #returndata) mempty
     pushTrace $ ErrorTrace CallDepthLimitReached
     next
-  -- are we deploying to an address that already has a contract?
-  -- note: the symbolic interpreter generates constraints ensuring that
-  -- symbolic storage keys cannot alias other storage keys, making this check
-  -- safe to perform statically
-  else if collision $ Map.lookup newAddr vm0.env.contracts
-  then burn' xGas $ do
-    assign' (#state % #stack) (literalWord 0 : xs)
-    assign (#state % #returndata) mempty
-    modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
-    next
-  -- do we have enough balance
+  -- Insufficient balance preserves the creator's nonce and the gas for init code.
   else branch (?conf).maxDepth (Expr.gt xValue this.balance) $ \case
       True -> do
         assign' (#state % #stack) (literalWord 0 : xs)
@@ -3130,18 +3151,25 @@ create' self this xSize xGas xValue xs newAddr initCode = do
         next
         touchAccount self
         touchAccount newAddr
-      -- are we overflowing the nonce
       False -> burn' xGas $ do
-        case parseInitCode initCode of
+        _ <- accessAccountForGas newAddr
+        if collision (Map.lookup newAddr vm0.env.contracts) then do
+          assign' (#state % #stack) (literalWord 0 : xs)
+          assign (#state % #returndata) mempty
+          modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
+          next
+        else case parseInitCode initCode of
           Nothing -> unexpectedSymArg "initcode must have a concrete prefix" ([] :: [Expr EWord])
           Just c -> do
+            -- The destination stays warm if the init code reverts.
+            subStateBeforeInit <- use (#tx % #subState)
             let
               newContract = initialContract c
               newContext  =
                 CreationContext { address   = newAddr
                                 , codehash  = newContract.codehash
                                 , createreversion = vm0.env.contracts
-                                , subState  = vm0.tx.subState
+                                , subState  = subStateBeforeInit
                                 }
 
             zoom (#env % #contracts) $ do
@@ -3305,10 +3333,15 @@ finishAllFramesAndStop = do
 finishFrame :: VMOps t => FrameResult -> EVM t ()
 finishFrame how = do
   oldVm <- get
+  -- The cheat call itself counted as one frame when the expectation was set.
+  let internal :: ExpectedRevert -> Bool
+      internal e = oldVm.config.allowInternalExpectRevert
+        && length oldVm.frames + 1 == e.depth
+        && case how of FrameReverted _ -> isJust e.actualReverter; _ -> False
   case oldVm.cheats.expectedRevert of
     Just e
       -- we are back at the start depth (ignoring calls to the cheat address)
-      | length oldVm.frames == e.depth
+      | length oldVm.frames == e.depth || internal e
       , not (poppingCheatFrame oldVm.frames)
       -> do
           assign (#cheats % #expectedRevert) Nothing
@@ -3316,8 +3349,13 @@ finishFrame how = do
                 Frame { context = CreationContext {} } : _ -> True
                 _ -> False
           let
-            matchRevert actual reverterAddr = case matchExpectedRevert e actual reverterAddr of
+            matchRevert actual reverterAddr = resolve actual (matchExpectedRevert e actual reverterAddr)
+            resolve actual = \case
               Match
+                -- Roll back a top-level revert before reporting a successful test.
+                | null oldVm.frames -> do
+                    finishFrameNoExpectation (FrameReverted actual)
+                    assign #result (Just (VMSuccess mempty))
                 -- if the expected revert occured, then in order to match
                 -- foundry, we need to add some sentinel values to the stack
                 -- and pretend the actual call/create succeeded.
@@ -3339,8 +3377,15 @@ finishFrame how = do
               Mismatch ->
                 finishFrameNoExpectation
                   (FrameReverted (assertionFailedBuf "expected revert did not match"))
-              Indeterminate reason ->
-                unexpectedSymArg ("expectRevert: " <> reason) [actual]
+              Indeterminate reason
+                | internal e, not e.partialMatch, isNothing e.reverter
+                , Just expected <- e.reason
+                , Just cond <- equalRevertData expected actual ->
+                    let finish ok = resolve actual (if ok then Match else Mismatch)
+                    in case cond of
+                      Lit v -> finish (v /= 0)
+                      _ -> branch Nothing cond finish
+                | otherwise -> unexpectedSymArg ("expectRevert: " <> reason) [actual]
           case how of
             FrameReverted actual ->
               matchRevert actual $ fromMaybe
@@ -3374,15 +3419,19 @@ finishFrame how = do
 finishFrameNoExpectation :: VMOps t => FrameResult -> EVM t ()
 finishFrameNoExpectation how = do
   oldVm <- get
+  let halt = assign #result . Just $ case how of
+        FrameReturned output -> VMSuccess output
+        FrameReverted buffer -> VMFailure (Revert buffer)
+        FrameErrored e       -> VMFailure e
 
   case oldVm.frames of
-    -- Is the current frame the only one?
-    [] -> do
-      case how of
-          FrameReturned output -> assign #result . Just $ VMSuccess output
-          FrameReverted buffer -> assign #result . Just $ VMFailure (Revert buffer)
-          FrameErrored e       -> assign #result . Just $ VMFailure e
-      finalize
+    [] -> halt >> finalize
+
+    -- Speculation must stop before copying return data or executing the caller.
+    -- Restoring the VM cannot undo writes to the caller's mutable memory.
+    _ : remainingFrames | oldVm.exploration.mergeState.msActive -> do
+      assign #frames remainingFrames
+      halt
 
     -- Are there some remaining frames?
     nextFrame : remainingFrames -> do
@@ -4173,11 +4222,11 @@ instance VMOps Symbolic where
         let condSimp = Expr.simplify cond
         pushTo #constraints $ if v then Expr.simplifyProp (Lit 0 ./= condSimp)
                                    else Expr.simplifyProp (Lit 0 .== condSimp)
-        (iteration, _) <- use (#exploration % #iterations % at loc % non (0,[]))
+        iteration <- maybe 0 (.visits) <$> use (#exploration % #iterations % at loc)
         stack <- use (#state % #stack)
         assign (#exploration % #pathsVisited % at (loc, iteration)) (Just v)
-        let !visits = iteration + 1
-        assign (#exploration % #iterations % at loc) (Just (visits, stack))
+        depth <- use (#exploration % #exploreDepth)
+        assign (#exploration % #iterations % at loc) (Just (BranchVisit (iteration + 1) stack depth))
         continue v
       -- ends like a failed vm.assume: the leaf is skipped without a solver query
       runBothPaths _ _ Infeasible = do
@@ -4335,12 +4384,13 @@ instance VMOps Concrete where
               else 0
         c_xfer = if xValue /= 0  then g_callvalue else 0
         c_extra = call_base_gas + c_xfer + c_new
-        c_gascap =  if availableGas >= c_extra
-                    then min xGas (allButOne64th (availableGas - c_extra))
-                    else xGas
-        c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
-    let (cost, gas') = (c_gascap + c_extra, c_callgas)
-    continue cost gas'
+    -- The caller must afford the full upfront cost before the callee gets its stipend.
+    if availableGas < c_extra
+      then vmError (OutOfGas availableGas c_extra)
+      else do
+        let c_gascap = min xGas (allButOne64th (availableGas - c_extra))
+            c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
+        continue (c_gascap + c_extra) c_callgas
 
   -- When entering a call, the gas allowance is counted as burned
   -- in advance; this unburns the remainder and adds it to the

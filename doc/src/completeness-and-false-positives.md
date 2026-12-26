@@ -58,7 +58,9 @@ Secondly, false positives can happen, because hevm approximates the Keccak
 (i.e. SHA3) hash function via a so-called uninterpreted function. This means
 that hevm does not precisely model the Keccak function, but instead treats it
 as a black box. This can lead to Keccak hash pairs that are not possible in the
-real world.
+real world. In particular, arrays of more than 256 storage slots may seem to
+overlap other storage, see
+[`--keccak-distance`](common-options.md#distance-of-keccak-results---keccak-distance---keccak-distance-all).
 
 Since `randomUint` values are arbitrary rather than random, hevm can report
 counterexamples that random sampling would practically never hit, for example

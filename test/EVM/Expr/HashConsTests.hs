@@ -24,6 +24,8 @@ import EVM.Expr qualified as Expr
 import EVM.Expr.Generator
 import EVM.Expr.Probe (Variant(..), variants)
 import EVM.HashCons
+import EVM.Keccak (findKeccakPropsExprs)
+import EVM.SMT.AbstractBase (shareTerms)
 import EVM.Traversals (foldExpr, mapExpr)
 import EVM.Types
 
@@ -72,6 +74,30 @@ tests = withResource (newMVar ()) (const (pure ())) $ \getLock ->
         pure ((same b b', same b b1), (same s s', same s s1))
       assertEqual "BufVar: equal index shared, other index not" (True, False) bufs
       assertEqual "StoreVar: equal index shared, other index not" (True, False) stores
+  , testCase "joinbytes-are-shared" $ do
+      let j = JoinBytes (LitByte 1) (ReadByte (Var "i") (AbstractBuf "b")) (LitByte 0) (LitByte 0)
+                (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0)
+                (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0)
+                (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0)
+                (LitByte 0) (LitByte 0) (LitByte 0) (LitByte 0)
+      c <- withHC False (clone j)
+      shared <- withHC True $ same <$> hashConsExprIO j <*> hashConsExprIO c
+      assertBool "equal JoinBytes terms must become one object" shared
+  -- a DAG that was never hash-consed, 2^depth nodes as a tree: each traversal must visit a shared
+  -- node once, or it does not finish. Results are only forced to WHNF, as 'show' walks the tree
+  , testCase "unhashconsed-dags-stay-linear" $ do
+      let depth = 64 :: Int
+          dag = iterate (\x -> Keccak (WriteWord (Lit 32) x (WriteWord (Lit 0) x (AbstractBuf "m")))) (Var "x") !! depth
+          finishes :: String -> IO a -> IO ()
+          finishes what act = timeout 20000000 act >>= assertBool (what <> " must not walk the DAG as a tree") . (/= Nothing) . fmap (const ())
+      withHC True $ do
+        finishes "hashConsExprIO" $ hashConsExprIO dag
+        finishes "mapExpr" $ evaluate (mapExpr id dag)
+        finishes "simplify" $ evaluate (Expr.simplify dag)
+        finishes "simplifyProp" $ evaluate (Expr.simplifyProp (PEq dag (Var "y")))
+        finishes "simplifyProps" $ evaluate (length (Expr.simplifyProps [PEq dag (Var "y")]))
+        finishes "concKeccakSimpProps" $ evaluate (length (Expr.concKeccakSimpProps [PEq dag (Var "y")]))
+        finishes "decomposeStorageProps" $ evaluate (Expr.decomposeStorageProps [PEq dag (Var "y")] /= Nothing)
   , testProperty "simplify-differential-trees" $
       \(b :: Expr Buf, s :: Expr Storage, y :: Expr Byte, GenWriteStorageLoad l, ps :: [Prop]) -> ioProperty $
         differential
@@ -113,6 +139,32 @@ tests = withResource (newMVar ()) (const (pure ())) $ \getLock ->
           interior = concatMap (foldExpr (\e -> [ show e | not (isLeaf e) ]) []) t.words
       fails <- retrying 5
       pure $ cover 80 (Set.size (Set.fromList interior) < length interior) "an interior subterm recurs" $ noFailures fails
+  , testCase "decompose-storage-keeps-sharing" $ withHC True $ do
+      -- A tree walk visits the load 2^60 times. Decomposition changes that
+      -- load to slot zero of the array's logical store in both propositions.
+      let store = AbstractStore (SymAddr "a")
+      input <- hashConsExprIO (SLoad (Expr.ArraySlotZero (word256Bytes 7)) (store Nothing)) >>= sharedChain 60
+      expected <- hashConsExprIO (SLoad (Lit 0) (store (Just 7))) >>= sharedChain 60
+      result <- timeout 10_000_000 $ evaluate $
+        case Expr.decomposeStorageProps [PEq input (Lit 0), PGT input (Lit 1)] of
+          Just [PEq a (Lit 0), PGT b (Lit 1)] -> same a expected && same b expected
+          _ -> False
+      assertEqual "both propositions must share the rewritten root" (Just True) result
+  , testCase "keccak-search-visits-shared-nodes-once" $ withHC True $ do
+      let k name = Keccak (AbstractBuf name)
+      top <- hashConsExprIO (k "prop") >>= sharedChain 60
+      let found = findKeccakPropsExprs [PEq top (Lit 0)]
+            [WriteWord (Lit 0) (k "buf") mempty]
+            [SStore (Lit 0) (k "store") (ConcreteStore mempty)]
+      result <- timeout 10_000_000 $ evaluate (found == Set.fromList (map k ["prop", "buf", "store"]))
+      assertEqual "collect hashes from all three inputs" (Just True) result
+  , testCase "share-terms-visits-shared-nodes-once" $ withHC True $ do
+      top <- sharedChain 60 (Var "x")
+      let defs = snd (shareTerms [PEq top (Lit 0)])
+          operands = scanl (\e name -> Add e (Var name)) (Var "x") (map fst defs)
+          expected = [Mul e (Lit 3) | e <- take 60 operands]
+      result <- timeout 10_000_000 $ evaluate (map snd defs == expected)
+      assertEqual "name all 60 products in dependency order" (Just True) result
   , testProperty "simplify-closed-agrees" $ \(t :: SharedTerms, c :: Closing, hc :: Bool, picks :: [(Int, Int, Small Int)]) -> ioProperty $
       withHC hc $ do
         let eval :: Expr a -> Expr a
@@ -315,3 +367,7 @@ trueProp w val kind d = case val of
     5 -> Just $ PNeg (PEq w (Lit (v + 1)))
     _ -> Nothing
   _ -> Nothing
+
+sharedChain :: Int -> Expr EWord -> IO (Expr EWord)
+sharedChain 0 e = pure e
+sharedChain n e = hashConsExprIO (Add e (Mul e (Lit 3))) >>= sharedChain (n - 1)

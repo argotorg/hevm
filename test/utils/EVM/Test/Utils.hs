@@ -111,6 +111,7 @@ testOpts solvers root buildOutput methodFilter maxIter allowFFI rpcinfo printOut
     , testParams = params
     , dapp = srcInfo
     , ffiAllowed = allowFFI
+    , allowInternalExpectRevert = False
     , checkFailBit = True
     , loopHeuristic = SymExec.StackBased
     , printOut = printOut

@@ -10,7 +10,7 @@ out=tmp/fuzz-coverage
 
 cabal build -j"$(nproc)" -f ci -f devel --enable-coverage --builddir dist-coverage test
 bin=$(cabal list-bin -f ci -f devel --enable-coverage --builddir dist-coverage test)
-mix=$(echo dist-coverage/build/*/ghc-*/hevm-*/build/extra-compilation-artifacts/hpc/vanilla/mix)
+mix=$(echo dist-coverage/build/*/ghc-"$(ghc --numeric-version)"/hevm-*/build/extra-compilation-artifacts/hpc/vanilla/mix)
 rm -rf "$out" && mkdir -p "$out"
 
 # one capability per instance: with -f devel the binary is -N, and unpinned instances oversubscribe the machine

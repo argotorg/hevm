@@ -131,9 +131,7 @@ jobs:
       - uses: haskell-actions/setup@e447c4c045e7744463435b4b731e125861006ebb # v2.7.7
         id: setup
         with:
-          ghc-version: '9.12.3'
-          # GHCup's default catalog omits 9.12.3; vanilla supplies the official upstream binary.
-          ghcup-release-channel: https://raw.githubusercontent.com/haskell/ghcup-metadata/master/ghcup-vanilla-0.1.0.yaml
+          ghc-version: '9.12.4'
 
       - name: Extract GHC & Cabal paths
         run: |
@@ -249,11 +247,11 @@ jobs:
           echo BITWUZLA_PATH="$PWD/Bitwuzla-Win64-x86_64-static/bin" >> "$GITHUB_ENV"
           # Use the official release binary; MSYS2's rolling package previously
           # broke tests independently of the upstream release.
-          curl --retry 5 -fsSL https://github.com/Z3Prover/z3/releases/download/z3-5.3.3/z3-5.3.3-x64-win.zip -o z3.zip
+          curl --retry 5 -fsSL https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-x64-win.zip -o z3.zip
           unzip z3.zip && rm z3.zip
-          echo Z3_PATH="$PWD/z3-5.3.3-x64-win/bin" >> "$GITHUB_ENV"
+          echo Z3_PATH="$PWD/z3-5.4.1-x64-win/bin" >> "$GITHUB_ENV"
           # evm
-          go install github.com/ethereum/go-ethereum/cmd/evm@v1.17.10
+          go install github.com/ethereum/go-ethereum/cmd/evm@v1.17.11
           echo EVM_PATH="$(cygpath -u "$(go env GOPATH)/bin")" >> "$GITHUB_ENV"
           # cvc5
           curl --retry 5 -fsSL https://github.com/cvc5/cvc5/releases/download/cvc5-1.4.2/cvc5-Win64-x86_64-static.zip -o cvc5.zip

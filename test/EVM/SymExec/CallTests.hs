@@ -909,6 +909,28 @@ tests =
       let numErrs = sum $ map (fromEnum . isError) ret
       assertEqualM "number of counterexamples" 2 numCexes
       assertEqualM "number of errors" 1 numErrs
+    , testCase "infeasible-symbolic-call" $ do
+      Just c <- solcRuntime "C" [i|
+        contract Target {}
+        contract C {
+          function f(uint160 a, uint160 b, uint160 c) external returns (bool) {
+            if (a == b) return true;
+            new Target(); // Give --only-deployed a second target.
+            require(a < b);
+            require(b < c);
+            require(c < a);
+            (bool ok,) = address(a).call("");
+            return ok;
+          }
+        }
+      |]
+      let sig = Just (Sig "f(uint160,uint160,uint160)" (replicate 3 (AbiUIntType 160)))
+      forM_ [True, False] $ \deployed ->
+        runEnv (Env defaultConfig { onlyDeployed = deployed }) $ withBitwuzlaSolver $ \s -> do
+          paths <- getExprEmptyStore s c sig [] defaultVeriOpts
+          assertBoolM "no unresolved call" (not (any isPartial paths))
+          assertEqualM "only the early return produces a value" [Lit 1]
+            [Expr.readWord (Lit 0) out | Success _ _ out _ <- paths, out /= mempty]
     , testCase "call-symbolic-noreent" $ do
       let conf = testEnv.config {promiseNoReent = True}
       let myTestEnv :: Env = (testEnv :: Env) {config = conf :: Config}

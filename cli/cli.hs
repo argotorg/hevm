@@ -123,6 +123,8 @@ data CommonOptions = CommonOptions
   , port          ::Int
   , snapshotEvery ::Int
   , checkStaticBranches ::Bool
+  , keccakDistanceAll ::Bool
+  , keccakDistance ::Natural
   }
 
 commonOptions :: Parser CommonOptions
@@ -169,6 +171,8 @@ commonOptions = CommonOptions
   <*> (option auto $ long "port" <> showDefault <> value defaultDebuggerPort <> help "Port for --interactive and --serve, 0 picks a free one")
   <*> (option auto $ long "interactive-snapshot-every" <> showDefault <> value snapshotInterval <> help "Steps between the debugger's snapshots: fewer make going back faster and use more memory")
   <*> (switch $ long "check-static-branches" <> help "Slow: ask the solver about every branch that exploration decides by simplification alone. A dropped side that is reachable is an error; a side kept that the solver rules out is logged as a static-missed event in the progress log, and counted per location in its summary")
+  <*> (switch $ long "keccak-distance-all" <> help "Assume that the results of every two keccaks of different inputs are at least --keccak-distance apart. By default only keccaks used as storage slots are, which keeps the fields of different mappings and arrays apart: the assumption costs two 256-bit subtractions per pair of keccaks")
+  <*> (option auto $ long "keccak-distance" <> showDefault <> value 256 <> help "Assume that the keccaks used as storage slots are at least this far apart. Raise it above the number of storage slots of the longest array to avoid false counterexamples")
 
 data CommonExecOptions = CommonExecOptions
   { address       ::Maybe Addr
@@ -229,6 +233,7 @@ data TestOptions = TestOptions
   , match         ::Maybe Text
   , prefix        ::Text
   , ffi           ::Bool
+  , allowInternalExpectRevert :: Bool
   , invariantDepth ::Int
   }
 
@@ -240,6 +245,7 @@ testOptions = TestOptions
   <*> (optional $ strOption $ long "match" <> help "Test case filter - only run methods matching regex")
   <*> (strOption $ long "prefix"  <> showDefault <> value "prove" <> help "Prefix for test cases to prove")
   <*> (switch $ long "ffi" <> help "Allow the usage of the hevm.ffi() cheatcode (WARNING: this allows test authors to execute arbitrary code on your machine)")
+  <*> (switch $ long "allow-internal-expect-revert" <> help "Allow vm.expectRevert to match a revert at the same call depth (Foundry's allow_internal_expect_revert)")
   <*> (option auto $ long "invariant-depth" <> showDefault <> value 2 <> help "Check invariant_ tests in every state reached by at most this many calls to the target contracts")
 
 data EqOptions = EqOptions
@@ -414,6 +420,9 @@ main = do
       when (cOpts.maxBufSize < 0) $ do
         putStrLn "Error: maxBufSize must be at least 0. Negative values do not make sense. A value of zero means at most 1 byte long buffers"
         exitFailure
+      when (cOpts.keccakDistance < 256 || cOpts.keccakDistance > 2 ^ (64 :: Int)) $ do
+        putStrLn "Error: --keccak-distance must be between 256 and 2^64"
+        exitFailure
       pure Env { config = defaultConfig
         { dumpQueries = cOpts.smtDebug
         , dumpUnsolved = cOpts.dumpUnsolved
@@ -438,6 +447,8 @@ main = do
         , progressLog = progressFile cOpts
         , progressExprs = cOpts.progressExprs || cOpts.verb >= 4
         , checkStaticBranches = cOpts.checkStaticBranches
+        , keccakDistanceAll = cOpts.keccakDistanceAll
+        , keccakDistance = cOpts.keccakDistance
         , smtBranchTimeout = Just cOpts.smtBranchTimeout
         } }
     serving :: MonadUnliftIO m => CommonOptions -> m a -> m a
@@ -957,6 +968,9 @@ withRpcSession cOpts url@(Just _) block act = do
 unitTestOptions :: App m => TestOptions -> CommonOptions -> SolverGroup -> Maybe Fetch.Session -> Maybe BuildOutput -> m (UnitTestOptions)
 unitTestOptions testOpts cOpts solvers sess buildOutput = do
   root <- liftIO $ getRoot cOpts
+  internalReverts <- if testOpts.projectType == Foundry && not testOpts.allowInternalExpectRevert
+    then liftIO $ foundryAllowsInternalExpectRevert root
+    else pure testOpts.allowInternalExpectRevert
 
   let srcInfo = maybe emptyDapp (dappInfo root) buildOutput
   let blockUrlInfo = case (testOpts.number, testOpts.rpc) of
@@ -985,6 +999,7 @@ unitTestOptions testOpts cOpts solvers sess buildOutput = do
     , testParams = params
     , dapp = srcInfo
     , ffiAllowed = testOpts.ffi
+    , allowInternalExpectRevert = internalReverts
     , checkFailBit = True
     , loopHeuristic = cOpts.loopDetectionHeuristic
     , printOut = Progress.printOut

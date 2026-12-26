@@ -62,6 +62,11 @@ data Config = Config
   -- | Timeout in seconds for the queries that decide which branches to explore, capped by the
   -- solver timeout. A branch the solver cannot decide is explored on both sides.
   , smtBranchTimeout :: Maybe Natural
+  -- | Assume the results of every two keccaks of different inputs are at least
+  -- 'keccakDistance' apart, not only of those used as storage slots
+  , keccakDistanceAll :: Bool
+  -- | At least 'EVM.Keccak.Preimages.fieldOffsetWindow', which static simplification relies on
+  , keccakDistance   :: Natural
   }
   deriving (Show, Eq)
 
@@ -91,6 +96,8 @@ defaultConfig = Config
   , progressExprs = False
   , checkStaticBranches = False
   , smtBranchTimeout = Just 20
+  , keccakDistanceAll = False
+  , keccakDistance = 256
   }
 
 -- Write to the console

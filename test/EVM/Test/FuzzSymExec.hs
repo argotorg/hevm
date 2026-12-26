@@ -29,6 +29,7 @@ import Test.Tasty (testGroup, after, withResource, TestTree, DependencyType(..))
 import Test.Tasty.HUnit (assertFailure)
 import Test.Tasty.QuickCheck hiding (Failure, Success)
 import Witch (into)
+import EVM.Concrete qualified as Concrete
 import EVM.Format (hexByteString)
 import EVM.Solvers
 import EVM.Types hiding (Env)
@@ -46,6 +47,9 @@ fixedCase items cd = TestCase (Prog items []) (Inputs cd mempty 0 1000) 40000 0
 
 pushOps :: [W256] -> [Item]
 pushOps = map (\v -> IPush 32 v)
+
+extcodesizeOf :: Expr EAddr -> [Item]
+extcodesizeOf addr = pushOps [forceLit (forceEAddrToEWord addr)] <> [IOp OpExtcodesize]
 
 tests :: TestTree
 tests = testGroup "contract-quickcheck-run"
@@ -127,7 +131,13 @@ tests = testGroup "contract-quickcheck-run"
               <> pushOps [0x40, 0] <> [IOp OpReturn]
         _ <- checkCase 0 (fixedCase items mempty)
         pure ()
-      , after AllFinish "precompile-copies-only-its-output" $ test "failed-precompile-clears-returndata" $ do
+      , after AllFinish "precompile-copies-only-its-output" $ test "call-stipend-requires-upfront-gas" $ do
+        let items = pushOps [0, 0, 0, 0, 1, 4, 0] <> [IOp OpCall, IOp OpStop]
+            -- Transaction, seven pushes, warm access, value transfer and new account.
+            required = 21000 + 7 * 3 + 100 + 9000 + 25000
+        forM_ [required - 1, required] $ \gasLimit ->
+          void $ checkCase 0 (fixedCase items mempty) { gasLimit }
+      , after AllFinish "call-stipend-requires-upfront-gas" $ test "failed-precompile-clears-returndata" $ do
         let callee = pushOps [0x40, 0] <> [IOp OpRevert]
             items = pushOps [0, 0, 0, 0, 0, into calleeAddr, 0xffffff] <> [IOp OpCall]
               -- ecPairing fails on input that is not a multiple of 192 bytes
@@ -151,6 +161,22 @@ tests = testGroup "contract-quickcheck-run"
               ]
         _ <- checkCase 0 (fixedCase items (BS.pack [1, 2, 3, 4, 5, 6]))
         pure ()
+      , after AllFinish "calldata-offset-copy" $ test "create-balance-before-collision" $ do
+        -- Both destinations are occupied. The unfunded attempt leaves the address
+        -- cold and the nonce unchanged, so the funded CREATE still collides.
+        let first = Concrete.createAddress contractAddr 0x48
+            check op salt dest = do
+              let items = pushOps (salt <> [1, 0, contractBalance + 1]) <> [IOp op] <> extcodesizeOf dest
+                       <> pushOps [0, 0, contractBalance] <> [IOp OpCreate] <> extcodesizeOf first <> [IOp OpStop]
+              void $ checkCase 0 (fixedCase items mempty) { gasLimit = 100000 }
+        check OpCreate [] first
+        check OpCreate2 [1] (Concrete.create2Address contractAddr 1 createInitCode)
+      , after AllFinish "create-balance-before-collision" $ test "create2-warm-after-revert" $ do
+        let initCode = BS.pack [0x5f, 0x5f, 0xfd] -- PUSH0 PUSH0 REVERT
+            dest = Concrete.create2Address contractAddr 0 initCode
+            items = pushOps [word initCode, 0] <> [IOp OpMstore]
+                 <> pushOps [0, 3, 29, 0] <> [IOp OpCreate2] <> extcodesizeOf dest <> [IOp OpStop]
+        void $ checkCase 0 (fixedCase items mempty) { gasLimit = 100000 }
     ]
 
 
@@ -189,6 +215,17 @@ lockstepTests = testGroup "lockstep-fuzz"
         lockstepCase solvers mode c >>= \case
           Left err -> liftIO $ failWith c c.inputs (show mode <> ": " <> err)
           Right r -> liftIO $ unless (r.stopped == "halted") $ assertFailure ("stopped: " <> r.stopped)
+  , test "lockstep-speculative-return-preserves-caller-memory" $ withSolvers Z3 1 (Just 10) defMemLimit $ \solvers -> do
+      -- The actual call reverts. A speculative RETURN must neither overwrite the
+      -- second word with zeros nor run the caller's MSTORE at offset 1.
+      let caller = pushOps [1, 32] <> [IOp OpMstore]
+                <> pushOps [0x40, 32, 32, 0, 0, 0, into calleeAddr, 0xffffff] <> [IOp OpCall, IOp OpMstore]
+          callee = [IOp OpTimestamp, IPush 1 32, IOp OpMstore, IOp OpTimestamp, IJump True 0]
+                <> pushOps [32, 0] <> [IOp OpReturn, ILabel 0] <> pushOps [0, 0] <> [IOp OpRevert]
+          c = (fixedCase caller mempty) { prog = Prog caller callee }
+      lockstepCase solvers SolverBranches c >>= \case
+        Left err -> liftIO $ failWith c c.inputs err
+        Right r -> liftIO $ unless (r.stopped == "halted") $ assertFailure ("stopped: " <> r.stopped)
   , -- RETURN with a single, symbolic item: splitting its offset forked before the underrun,
     -- so the symbolic run went on where the concrete one halted
     test "lockstep-return-underrun" $ do

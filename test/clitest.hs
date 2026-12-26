@@ -231,6 +231,12 @@ main = do
         stdout `shouldContain` "[validated]"
         stdout `shouldContain` "0x0000000000000000000000000000000000001234"
         exitCode `shouldBe` (ExitFailure 1)
+      it "honours Foundry's allow_internal_expect_revert setting" $ do
+        (exitCode, stdout, _) <- runForgeWithEnv [("FOUNDRY_ALLOW_INTERNAL_EXPECT_REVERT", "true")]
+          "test/contracts/fail/expectRevert.sol" ["--match", "prove_expectRevert_body_revert_matches"]
+        stdout `shouldContain` "[PASS]"
+        stdout `shouldContain` "prove_expectRevert_body_revert_matches"
+        exitCode `shouldBe` ExitSuccess
       it "keccak-wrong-preimage" $ do
         (exitCode, stdout, stderr) <- runForge "test/contracts/fail/keccak-wrong-preimage.sol" []
         stderr `shouldNotContain` "CallStack"
@@ -337,7 +343,7 @@ main = do
               Just c <- runApp $ solcRuntime (T.pack "C") (T.pack ("contract C { function stuff(uint x, uint y) public { " <> body <> " } }"))
               readProcessWithExitCode "cabal"
                 ["run", "exe:hevm", "--", "symbolic", "--code", Types.bsToHex c, "--verb", "2"] ""
-        (passCode, passOut, _) <- summarised "unchecked { require(x < 100 && y < 100); assert(x + y < 200); }"
+        (passCode, passOut, _) <- summarised "unchecked { require(x < y); assert(x ^ y != 0); }"
         passCode `shouldBe` ExitSuccess
         passOut `shouldContain` "Queries answered:"
         (failCode, failOut, _) <- summarised "unchecked { assert(x + y != 5); }"

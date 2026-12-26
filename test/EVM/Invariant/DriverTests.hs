@@ -3,8 +3,9 @@ module EVM.Invariant.DriverTests (tests) where
 import Control.Monad (forM_)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.List (sort)
 import Data.Map qualified as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (isNothing, listToMaybe)
 import Data.Text qualified as T
 import Test.Tasty (TestTree, testGroup)
 import Optics.Core
@@ -168,6 +169,23 @@ tests = testGroup "framework-independent driver"
           (_, outcome) <- replayCall Fetch.noRpcConcreteFetcher maxBound setup finalCall
           assertBoolM "assertion failure replays" (case outcome of Left (Revert _) -> True; _ -> False)
         _ -> internalError "expected three concrete transactions"
+  , test "all failing paths from the first failing state are available" $ withDefaultSolver $ \solvers -> do
+      initial <- fixture
+      let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
+          calls = (defaultCallConfig maxBound)
+            { maxTimeDelay = Just 2, maxBlockDelay = Just 0, allowNoCalls = True }
+          options = ExplorationConfig [] (OneOf []) calls (\_ _ -> PBool True) False
+          delays Counterexample{model, state} = do
+            concrete <- concretizeCalls initial.block model state.calls >>= either internalError pure
+            pure $ map (.delay) concrete
+      cache <- newExploration options (symbolify initial)
+      result <- searchInvariant solvers fetcher defaultVeriOpts cache (0, 2) (property initial "deadlines")
+      found <- traverse delays result.counterexamples
+      assertEqualM "both models materialize" [[(1, 0)], [(2, 0)]] (sort found)
+      first <- traverse delays result.counterexample
+      assertEqualM "the first model is unchanged" (listToMaybe found) first
+      (sizes, _) <- explorationStatus cache
+      assertEqualM "no further depth explored" [1, 1] sizes
   , test "context-only steps preserve accounts and support optional property checks" $ withDefaultSolver $ \solvers -> do
       initial <- fixture
       let fetcher = Fetch.oracle solvers Nothing Fetch.noRpc
@@ -382,6 +400,7 @@ fixture = do
     , "  function context() public view returns (bool) { return msg.sender == address(0xcafe) && tx.origin == msg.sender; }"
     , "  function noop() public {}"
     , "  function beforeDeadline() public view returns (bool) { return block.timestamp < 2 || block.number < 2; }"
+    , "  function deadlines() public view returns (bool) { if (block.timestamp == 1) revert(); return block.timestamp != 2; }"
     , "  function timedAssert() public view { require(block.timestamp >= 2 && block.number >= 2); assert(false); }"
     , "  function jump() public {"
     , "    Vm vm = Vm(address(uint160(uint256(keccak256('hevm cheat code')))));"

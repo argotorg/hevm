@@ -87,6 +87,10 @@ module EVM.Expr
 
     -- * Storage
   , readStorage'
+  , readStorageWithin
+  , readStorageWithin'
+  , SlotLimits(..)
+  , slotLimits
   , readStorage
   , filterStoreByReadSlot
   , writeStorage
@@ -108,6 +112,7 @@ module EVM.Expr
   , safeToDecomposeProp
   , decomposeStorage
   , decomposeStorageProps
+  , decomposeStoragePropsWithin
   , accessedLogicalStores
 
     -- * Simplification
@@ -136,9 +141,14 @@ module EVM.Expr
   , containsNode
   , inRange
   , constPropagate
+  , bitFieldForm
+  , bitFieldFormWith
+  , knownZeroBits
+  , asWordRefl
   , concKeccakSimpExpr
   , concKeccakProps
   , concKeccakSimpProps
+  , hashConsProp
   , concKeccakOnePass
   , checkLHSConstProp
   , checkLHSConst
@@ -154,7 +164,7 @@ import Prelude hiding (LT, GT, exp, drop, take, not, and, or, div, mod, min, max
 import Prelude qualified (div, mod, not, take, min, max)
 import Control.Monad (guard, unless, when)
 import Control.Monad.ST (ST)
-import Control.Monad.State (put, get, execState, State)
+import Control.Monad.State (put, get, gets, modify', evalState, execState, State)
 import Data.Bits hiding (And, Xor, xor)
 import Data.Bits qualified (xor)
 import Data.ByteString (ByteString)
@@ -178,9 +188,9 @@ import Witch (unsafeInto, into, tryInto)
 import Data.Containers.ListUtils (nubOrd)
 
 import EVM.HashCons qualified as HC
-import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax)
+import EVM.Keccak.Preimages (Preimage(..), Table, fromBytes, lookupSlot, smallArrays, keccakMin, keccakMax, fieldOffsetWindow)
 import EVM.Traversals
-import EVM.Traversals.Children (mapPropChildrenM)
+import EVM.Traversals.Children (mapChildrenM, mapPropChildrenM)
 import Data.Functor.Identity (Identity(..))
 import Data.Functor ((<&>))
 import EVM.Types
@@ -489,6 +499,11 @@ readByte i@(Lit x) (CopySlice (Lit srcOffset) (Lit dstOffset) (Lit size) src dst
   = if x - dstOffset < size
     then readByte (Lit $ x - (dstOffset - srcOffset)) src
     else readByte i dst
+-- inside the copied region, from a symbolic source offset: SMT reads the source at the wrapped
+-- sum too
+readByte (Lit x) (CopySlice srcOffset (Lit dstOffset) (Lit size) src _)
+  | x - dstOffset < size
+  = readByte (add srcOffset (Lit $ x - dstOffset)) src
 readByte i@(Lit x) buf@(CopySlice _ (Lit dstOffset) (Lit size) _ dst)
   -- the byte we are trying to read is completely outside of the sliced region
   = if x - dstOffset >= size
@@ -1033,8 +1048,27 @@ writeWord idx val b@(WriteWord idx' val' buf)
   -- push the write below a lower one it can't overlap; only for i > i', so this terminates
   | Lit i <- idx, Lit i' <- idx', i > i', i - i' >= 32, i <= maxWord256 - 31
   = WriteWord idx' val' (writeWord idx val buf)
-  | otherwise = WriteWord idx val b
-writeWord offset val src = WriteWord offset val src
+  | otherwise = WriteWord idx val (hideBase idx b)
+writeWord offset val src = WriteWord offset val (hideBase offset src)
+
+-- | Zeroes the bytes a word written at the offset hides in the concrete buffer a few writes below,
+-- keeping its length, so that two buffers differing only there become the same term
+hideBase :: Expr EWord -> Expr Buf -> Expr Buf
+hideBase (Lit off) buf = fromMaybe buf (go (8 :: Int) buf)
+  where
+    go 0 _ = Nothing
+    go _ (ConcreteBuf bs)
+      | off < len, BS.any (/= 0) (BS.take 32 (BS.drop o bs))
+      = Just $ ConcreteBuf (BS.take o bs <> BS.replicate (Prelude.min 32 (BS.length bs - o)) 0 <> BS.drop (o + 32) bs)
+      | otherwise = Nothing
+      where
+        len = unsafeInto (BS.length bs) :: W256
+        o = unsafeInto off :: Int
+    go d (WriteWord i v b) = WriteWord i v <$> go (d - 1) b
+    go d (WriteByte i v b) = WriteByte i v <$> go (d - 1) b
+    go d (CopySlice so dof sz src dst) = CopySlice so dof sz src <$> go (d - 1) dst
+    go _ _ = Nothing
+hideBase _ buf = buf
 
 
 -- | Returns the length of a given buffer
@@ -1195,7 +1229,10 @@ simplifyReads = \case
 
 
 readStorage' :: Expr EWord -> Expr Storage -> Expr EWord
-readStorage' loc store = case readStorage loc store of
+readStorage' = readStorageWithin' (slotLimits fieldOffsetWindow [])
+
+readStorageWithin' :: SlotLimits -> Expr EWord -> Expr Storage -> Expr EWord
+readStorageWithin' limits loc store = case readStorageWithin limits loc store of
                            -- an empty ConcreteStore is total: every slot, even a symbolic one,
                            -- reads 0. Not in readStorage: accessStorage needs the Nothing/SLoad
                            -- results there to drive lazy RPC slot fetching (partial caches).
@@ -1234,10 +1271,14 @@ data Aliasing = SameSlot | DistinctSlot | MayAlias
 -- When a write blocks the read, the writes below it that cannot alias the slot, or are
 -- overwritten by a write above them, are dropped from the returned SLoad.
 readStorage :: Expr EWord -> Expr Storage -> Maybe (Expr EWord)
-readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
+readStorage = readStorageWithin (slotLimits fieldOffsetWindow [])
+
+-- | 'readStorage', whose result is only valid where the props of the limits hold
+readStorageWithin :: SlotLimits -> Expr EWord -> Expr Storage -> Maybe (Expr EWord)
+readStorageWithin limits w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
   where
     go :: Expr EWord -> Expr Storage -> Maybe (Expr EWord)
-    go _ (GVar _) = internalError "Can't read from a GVar"
+    go slot s@(GVar _) = Just $ SLoad slot s
     go slot s@(AbstractStore _ _) = Just $ SLoad slot s
     go slot (ConcreteStore s) | Just l <- concreteSlot slot = Lit <$> Map.lookup l s
     go slot store@(ConcreteStore _) = Just $ SLoad slot store
@@ -1262,8 +1303,8 @@ readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
       (Lit _, Lit _) -> DistinctSlot
       (a, b) | Just x <- concreteSlot a, Just y <- concreteSlot b ->
         if x == y then SameSlot else DistinctSlot
-      -- DistinctSlot keccaks are at least 256 apart under keccakAssumptions.
-      (keccakBase -> Just a, keccakBase -> Just b)
+      -- Distinct hashes are separated by at least the window.
+      (boundedKeccakSlot limits -> Just (a, _), boundedKeccakSlot limits -> Just (b, _))
         | keccakInputsDiffer a b -> DistinctSlot
       (a, b) | surelyEqual a b -> SameSlot
       (a, b) | surelyNotEqual a b -> DistinctSlot
@@ -1272,28 +1313,8 @@ readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
       (MappingSlot idA _, MappingSlot idB _)       | isMap' idB, isMap' idA, idsDontMatch idA idB  -> DistinctSlot
       (MappingSlot idA keyA, MappingSlot idB keyB) | isMap' idB, isMap' idA, surelyNotEqual keyA keyB -> DistinctSlot
 
-      -- special case of array + map -> skip write
-      (ArraySlotWithOffs idA _, Keccak k)          | isMap k, isArray idA -> DistinctSlot
-      (ArraySlotWithOffs2 idA _ _, Keccak k)       | isMap k, isArray idA -> DistinctSlot
-      (ArraySlotZero idA, Keccak k)                | isMap k, isArray idA -> DistinctSlot
-
-      -- special case of map + array -> skip write
-      (Keccak k, ArraySlotWithOffs idA _)          | isMap k, isArray idA -> DistinctSlot
-      (Keccak k, ArraySlotWithOffs2 idA _ _)       | isMap k, isArray idA -> DistinctSlot
-      (ArraySlotWithOffs idA _, Keccak k)          | isMap k, isArray idA -> DistinctSlot
-      (ArraySlotWithOffs2 idA _ _, Keccak k)       | isMap k, isArray idA -> DistinctSlot
-
-      -- Fixed SMALL value will never match Keccak (well, it might, but that's VERY low chance)
-      (Lit a, Keccak _) | a < 256 -> DistinctSlot
-      (Keccak _, Lit a) | a < 256 -> DistinctSlot
-
-      -- the chance of adding a value <= 2^32 to any given keccack output
-      -- leading to an overflow is effectively zero. the chance of an overflow
-      -- occurring here is 2^32/2^256 = 2^-224, which is close enough to zero
-      -- for our purposes. This lets us completely simplify reads from write
-      -- chains involving writes to arrays at literal offsets.
-      (Lit a, Add (Lit b) (Keccak _)) | a < 256, b < maxW32 -> DistinctSlot
-      (Add (Lit a) (Keccak _) ,Lit b) | b < 256, a < maxW32 -> DistinctSlot
+      (Lit a, boundedKeccakSlot limits -> Just _) | a < 256 -> DistinctSlot
+      (boundedKeccakSlot limits -> Just _, Lit b) | b < 256 -> DistinctSlot
 
       -- Finding two Keccaks that are < 256 away from each other should be VERY hard
       -- This simplification allows us to deal with maps of structs
@@ -1301,22 +1322,7 @@ readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
       (Add (Lit a2) (Keccak _), (Keccak _)) | a2 > 0, a2 < 256 -> DistinctSlot
       ((Keccak _), Add (Lit b2) (Keccak _)) | b2 > 0, b2 < 256 -> DistinctSlot
 
-      -- zero offs vs zero offs
-      (ArraySlotZero idA, ArraySlotZero idB)                   | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-
-      -- zero offs vs non-zero offs
-      (ArraySlotZero idA, ArraySlotWithOffs idB _)             | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-      (ArraySlotZero idA, ArraySlotWithOffs idB (Lit offB))    | isArray idA, idA == idB, offB /= 0  -> DistinctSlot
-      (ArraySlotZero idA, ArraySlotWithOffs2 idB _ _)          | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-
-      -- non-zero offs vs zero offs
-      (ArraySlotWithOffs idA _, ArraySlotZero idB)             | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-      (ArraySlotWithOffs idA (Lit offA), ArraySlotZero idB)    | isArray idA, idA == idB, offA /= 0  -> DistinctSlot
-
-      -- non-zero offs vs non-zero offs, different ids
-      (ArraySlotWithOffs idA _, ArraySlotWithOffs idB _)       | isArray idA, isArray idB, idA /= idB -> DistinctSlot
-
-      -- non-zero offs vs non-zero offs, same ids
+      -- Within the same array only the difference of the offsets matters.
       (ArraySlotWithOffs idA a, ArraySlotWithOffs idB b)                       | isArray idA, idA == idB,
         surelyNotEqual a b -> DistinctSlot
       (ArraySlotWithOffs idB offB2, ArraySlotWithOffs2 idA offA1 offA2)        | isArray idA, idA == idB,
@@ -1349,16 +1355,8 @@ readStorage w st = go (simplifyNoLitToKeccak w) (simplifyNoLitToKeccak st)
       writeWord i . Lit <$> concreteSlot v <*> concreteBuf b
     concreteBuf _ = Nothing
 
-    maxW32 :: W256
-    maxW32 = into (maxBound :: Word32)
-    keccakBase :: Expr EWord -> Maybe (Expr Buf)
-    keccakBase (Keccak buf) = Just buf
-    keccakBase (Add (Lit off) (Keccak buf)) | off < 256 = Just buf
-    keccakBase _ = Nothing
     isArray :: ByteString -> Bool
     isArray b = BS.length b == 32
-    isMap :: Expr Buf -> Bool
-    isMap b = bufLength b == Lit 64
     isMap' :: ByteString -> Bool
     isMap' b = BS.length b == 64
     surelyNotEqual :: Expr EWord -> Expr EWord -> Bool
@@ -1394,6 +1392,30 @@ pattern ArraySlotWithOffs2 id offs1 offs2 = Add (Lit offs1) (Add offs2 (Keccak (
 -- special pattern to match the 0th element because the `Add` term gets simplified out
 pattern ArraySlotZero :: ByteString -> Expr EWord
 pattern ArraySlotZero id = Keccak (ConcreteBuf id)
+
+-- | How far apart distinct hashes are assumed to be, and the known bounds on array offsets
+data SlotLimits = SlotLimits
+  { window :: W256
+  , bounds :: Map.Map (Expr EWord) Bounds
+  }
+
+slotLimits :: W256 -> [Prop] -> SlotLimits
+slotLimits window props = SlotLimits { window, bounds = propBounds props }
+
+-- | Split a hashed storage key only when the entire offset fits within the
+-- assumed distance between distinct hashes. Larger offsets can alias other stores.
+boundedKeccakSlot :: SlotLimits -> Expr EWord -> Maybe (Expr Buf, Expr EWord)
+boundedKeccakSlot limits = \case
+  Keccak buf -> Just (buf, Lit 0)
+  Add off (Keccak buf) -> bounded buf off
+  Add c@(Lit _) (Add off (Keccak buf)) -> bounded buf (Add c off)
+  _ -> Nothing
+  where
+    bounded buf off
+      | maybe False (< limits.window) (upperBound off) = Just (buf, off)
+      | upperWithBounds limits.bounds (simplifyNoLitToKeccak off) < limits.window = Just (buf, off)
+      | otherwise = Nothing
+
 -- checks if two mapping ids match or not
 idsDontMatch :: ByteString -> ByteString -> Bool
 idsDontMatch a b = BS.length a >= 64 && BS.length b >= 64 && diff32to64Byte a b
@@ -1492,8 +1514,8 @@ safeToDecomposeProp p = isJust $ mapPropM' findPEqStore p
 
 -- | A logical sub-store of the storage of a contract
 -- | Turns a storage slot expression into a pair (logical store, index within that store)
-inferLogicalStore :: Expr EWord -> Maybe (LogicalStore, Expr EWord)
-inferLogicalStore = \case
+inferLogicalStore :: SlotLimits -> Expr EWord -> Maybe (LogicalStore, Expr EWord)
+inferLogicalStore limits = \case
   Lit a | a >= 256 -> Nothing
   Lit a -> Just (SmallSlots, Lit a)
   -- maps
@@ -1504,23 +1526,19 @@ inferLogicalStore = \case
     Just (MapStore idx, key)
   (MappingSlot idx key) | BS.length idx == 64 -> Just (MapStore $ idxToWord idx, key)
   -- arrays
-  (ArraySlotWithOffs idx offset) | BS.length idx == 32 -> Just (ArrayStore $ idxToWord64 idx, offset)
-  (ArraySlotWithOffs2 idx offs1 offs2) | BS.length idx == 32 -> Just (ArrayStore $ idxToWord64 idx, Add (Lit offs1) offs2)
-  (ArraySlotZero idx) | BS.length idx == 32 -> Just (ArrayStore $ idxToWord64 idx, Lit 0)
+  (boundedKeccakSlot limits -> Just (ConcreteBuf idx, off)) | BS.length idx == 32 ->
+    Just (ArrayStore $ idxToWord idx, off)
   _ -> Nothing
   where
     idxToWord :: ByteString -> W256
     idxToWord = W256 . word256 . (BS.takeEnd 32)
-    -- Arrays take the whole `id` and keccak it. It's supposed to be 64B
-    idxToWord64 :: ByteString -> W256
-    idxToWord64 = W256 . word256 . (BS.takeEnd 64)
 
 -- | Splits storage into logical sub-stores: the small slots (Lit < 256), and one per mapping and
 --  per array. A read then only sees the writes to its own logical store, since slots of
 --  different logical stores are assumed never to alias.
 --
 --  Returns Nothing if the key of the read, or of a write below it, is not one of
---  Lit < 256, MappingSlot, ArraySlotWithOffs, ArraySlotWithOffs2, ArraySlotZero.
+--  Lit < 256, a mapping slot, or an array slot with an offset below the window.
 --  The rewrites done by `readStorage`, which runs before this, try to get keys into that shape.
 --
 --  We do NOT rewrite stand-alone `SStore`-s (i.e. SStores that are not read), since
@@ -1529,7 +1547,10 @@ inferLogicalStore = \case
 --
 --  Only sound when applied to all the reads of a query at once: use `decomposeStorageProps`
 decomposeStorage :: Expr a -> Maybe (Expr a)
-decomposeStorage = go
+decomposeStorage = decomposeStorageWithin (slotLimits fieldOffsetWindow [])
+
+decomposeStorageWithin :: SlotLimits -> Expr a -> Maybe (Expr a)
+decomposeStorageWithin limits = go
   where
     go :: Expr a -> Maybe (Expr a)
     go (SLoad key store) = tryRewrite key store
@@ -1545,7 +1566,7 @@ decomposeStorage = go
     -- The store id is Nothing for the small slots, which keep the name of the original store
     inferLogicalIdx :: Expr EWord -> Maybe (Maybe W256, Expr EWord)
     inferLogicalIdx k = do
-      (store, key) <- inferLogicalStore k
+      (store, key) <- inferLogicalStore limits k
       pure $ case store of
         SmallSlots -> (Nothing, key)
         ArrayStore idx -> (Just idx, key)
@@ -1582,23 +1603,27 @@ decomposeStorage = go
 
 -- | Decomposes the storage of all the props, or of none of them
 decomposeStorageProps :: [Prop] -> Maybe [Prop]
-decomposeStorageProps props
-  | all safeToDecomposeProp props && noSlotClash = mapM (mapPropM decomposeStorage) props
+decomposeStorageProps = decomposeStoragePropsWithin fieldOffsetWindow
+
+decomposeStoragePropsWithin :: W256 -> [Prop] -> Maybe [Prop]
+decomposeStoragePropsWithin window props
+  | all safeToDecomposeProp props && noSlotClash = mapPropsSharedM (decomposeStorageWithin (slotLimits window props)) (map hashConsProp props)
   | otherwise = Nothing
   where
     -- A logical store is named by its slot alone, so an array and a mapping on the same slot
     -- would be merged into one. Solidity never lays storage out like that, other bytecode can
     noSlotClash = Set.disjoint (Set.fromList [i | ArrayStore i <- stores]) (Set.fromList [i | MapStore i <- stores])
-    stores = accessedLogicalStores props
+    stores = accessedLogicalStores window props
 
 -- | The logical stores that the storage reads and writes of the props access
-accessedLogicalStores :: [Prop] -> [LogicalStore]
-accessedLogicalStores = concatMap (foldPropOnce accessed [])
+accessedLogicalStores :: W256 -> [Prop] -> [LogicalStore]
+accessedLogicalStores window props = concatMap (foldPropOnce accessed []) props
   where
+    limits = slotLimits window props
     accessed :: Expr a -> [LogicalStore]
     accessed = \case
-      SLoad k _ -> fst <$> maybe [] pure (inferLogicalStore k)
-      SStore k _ _ -> fst <$> maybe [] pure (inferLogicalStore k)
+      SLoad k _ -> fst <$> maybe [] pure (inferLogicalStore limits k)
+      SStore k _ _ -> fst <$> maybe [] pure (inferLogicalStore limits k)
       _ -> []
 
 -- | Simple recursive match based AST simplification
@@ -2131,21 +2156,22 @@ simplifyNoLitToKeccak e = untilFixpoint (mapExprShared (static (HC.Rewrite go)))
 simplifyProps :: [Prop] -> [Prop]
 simplifyProps ps = if cannotBeSat then [PBool False] else simplified
   where
-    simplified = untilFixpoint goOne ps
+    simplified = untilFixpoint (map hashConsProp . goOne) (map hashConsProp ps)
     cannotBeSat = PBool False `elem` simplified || contradicts (shiftedBounds simplified)
     -- a term's bounds exclude each other, or every value its structure allows
     contradicts bs = any (\(Bounds l h _) -> l > h) bs || any (isNothing . wrapInterval bs) (Map.keys bs)
     goOne :: [Prop] -> [Prop]
-    goOne = remRedundantProps . map simplifyProp . boundedMasks . boundedScaling . boundedMulChecks . constPropagate . flattenProps
+    goOne = remRedundantProps . map simplifyProp . boundedCompares . boundedMasks . boundedScaling . boundedMulChecks . constPropagate . flattenProps
 
 
 -- | Evaluate the provided proposition down to its most concrete result
 -- Also simplifies the inner Expr, if it exists
 simplifyProp :: Prop -> Prop
-simplifyProp prop =
-  let new = mapProp' go (simpInnerExpr prop)
-  in if (new == prop) then prop else simplifyProp new
+simplifyProp = fixp . hashConsProp
   where
+    fixp prop =
+      let new = hashConsProp (mapProp' go (simpInnerExpr prop))
+      in if new == prop then prop else fixp new
     isBoolLike :: Expr EWord -> Bool
     isBoolLike = \case
       LT{} -> True
@@ -2437,35 +2463,24 @@ indexWord :: Expr EWord -> Expr EWord -> Expr Byte
 --                    indexWord 31 reads from the LSB
 --
 indexWord i@(Lit idx) e@(And (Lit mask) w)
-  -- if the mask is all 1s then read from the underlying word
-  -- we need this case to avoid overflow
-  | mask == fullWordMask = indexWord (Lit idx) w
-  -- if the index is a read from the masked region then read from the underlying word
-  | idx <= 31
-  , isPower2 (mask + 1)
-  , isByteAligned mask
-  , idx >= unmaskedBytes
-    = indexWord (Lit idx) w
-  -- if the read is outside of the masked region return 0
-  | idx <= 31
-  , isPower2 (mask + 1)
-  , isByteAligned mask
-  , idx < unmaskedBytes
-    = LitByte 0
-  -- if the mask is not a power of 2, or it does not align with a byte boundary return an abstract expression
+  -- a byte of the mask that keeps all or nothing of the word's byte
+  | idx <= 31, maskByte == 0 = LitByte 0
+  | idx <= 31, maskByte == 0xff = indexWord (Lit idx) w
   | idx <= 31 = IndexWord i e
   -- reads outside the range of the source word return 0
   | otherwise = LitByte 0
   where
-    isPower2 n = n .&. (n-1) == 0
-    fullWordMask = (2 ^ (256 :: W256)) - 1
-    unmaskedBytes = fromIntegral $ (countLeadingZeros mask) `Prelude.div` 8
-    isByteAligned m = (countLeadingZeros m) `Prelude.mod` 8 == 0
--- This pattern happens in Solidity for function selectors. Since Lit 0xfff... (28 bytes of 0xff)
--- is masking the function selector, it can be simplified to just the function selector bytes. Remember,
--- indexWord takes the MSB i-th byte when called with (indexWord i).
-indexWord (Lit a) (Or funSel (And (Lit 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffff) _)) | a < 4 =
-  indexWord (Lit a) funSel
+    maskByte = shiftR mask (248 - unsafeInto idx * 8) .&. 0xff
+-- a byte that one side of an or leaves zero comes from the other side
+indexWord i@(Lit idx) (Or a b)
+  | idx <= 31, zeroByte a = indexWord i b
+  | idx <= 31, zeroByte b = indexWord i a
+  where
+    byteOf w = shiftR w (248 - unsafeInto idx * 8) .&. 0xff
+    zeroByte = \case
+      Lit w -> byteOf w == 0
+      And (Lit m) _ -> byteOf m == 0
+      _ -> False
 -- Read a byte directly from the source of a non-wrapping word read.
 indexWord (Lit idx) (ReadWord (Lit off) buf)
   | idx <= 31, off <= maxBound - 31 = readByte (Lit (off + idx)) buf
@@ -2585,9 +2600,14 @@ constPropagate ps =
  in if consts.canBeSat then substitute consts ps ++ fixVals consts
     else [PBool False]
   where
-    -- Fixes the values of the constants
+    -- Fixes the values of the constants. Their props were substituted away, so a pinned term's
+    -- own subterms are substituted here. Not with a keccak in it: made concrete, it would drop out,
+    -- and with it what the solver knows of that hash's preimage
     fixVals :: ConstState -> [Prop]
-    fixVals cs = Map.foldrWithKey (\k v acc -> peq (Lit v) k : acc) [] cs.values
+    fixVals cs = Map.foldrWithKey (\k v acc -> peq (Lit v) (inner cs k) : acc) [] cs.values
+    inner cs k
+      | all isVar (Map.keys cs.values) || containsNode (\case Keccak _ -> True; _ -> False) k = k
+      | otherwise = runIdentity (mapChildrenM (Identity . mapExpr (subsTerm cs)) k)
 
     -- Substitutes the constants in the props.
     -- NOTE: will create PEq (Lit x) (Lit x) if x is a constant
@@ -2721,11 +2741,16 @@ concKeccakSimpExpr orig = untilFixpoint (simplifyNoLitToKeccak . (mapExprShared 
 -- Needed because if it also simplified, we may not find some simplification errors, as
 -- simplification would always be ON
 concKeccakProps :: [Prop] -> [Prop]
-concKeccakProps orig = untilFixpoint (map (mapProp concKeccakOnePass)) orig
+concKeccakProps orig = untilFixpoint (map (hashConsProp . mapPropShared (static (HC.Rewrite concKeccakOnePass)))) (map hashConsProp orig)
 
 -- As above, but also simplify, to fixedpoint
 concKeccakSimpProps :: [Prop] -> [Prop]
-concKeccakSimpProps orig = untilFixpoint (simplifyProps . map (mapProp concKeccakOnePass)) orig
+concKeccakSimpProps orig = untilFixpoint (map hashConsProp . simplifyProps . map (mapPropShared (static (HC.Rewrite concKeccakOnePass)))) (map hashConsProp orig)
+
+-- | Canonical props converge by pointer equality in 'untilFixpoint'; a structural '==' on
+-- equal but separately built DAGs walks them as trees
+hashConsProp :: Prop -> Prop
+hashConsProp = runIdentity . mapPropChildrenM (Identity . HC.hashConsExpr)
 
 -- Simplifies in case the input to the Keccak is of specific array/map format and
 --            can be simplified into a concrete value
@@ -2931,6 +2956,29 @@ boundedMasks ps
     -- the bits a value at most ub can have set
     lowMask ub = if ub == 0 then 0 else maxLit `shiftR` countLeadingZeros ub
 
+-- | Decides a comparison of a word with a literal that the bounds of the other props settle, e.g.
+-- hevm's own clamp of a copy's source offset, which bounded calldata offsets never reach. One prop at
+-- a time, as in 'boundedScaling'.
+boundedCompares :: [Prop] -> [Prop]
+boundedCompares ps
+  | Prelude.not (any (getAny . foldPropOnce (Any . isSite) mempty) ps) = ps
+  | otherwise = go [] ps
+  where
+    go done [] = reverse done
+    go done (p : rest)
+      | getAny (foldPropOnce (Any . isSite) mempty p) = go (mapProp (rewrite (chainedBounds (done <> rest))) p : done) rest
+      | otherwise = go (p : done) rest
+    isSite :: Expr a -> Bool
+    isSite = \case
+      LT (Lit _) x -> Prelude.not (isLitWord x)
+      LT x (Lit _) -> Prelude.not (isLitWord x)
+      _ -> False
+    rewrite :: Map.Map (Expr EWord) Bounds -> Expr a -> Expr a
+    rewrite bs = \case
+      LT (Lit c) x | Prelude.not (isLitWord x), upperWithBounds bs x <= c -> Lit 0
+      LT x (Lit c) | Prelude.not (isLitWord x), upperWithBounds bs x < c -> Lit 1
+      e -> e
+
 -- | 'propBounds', also through @t <= u@, a few steps deep
 chainedBounds :: [Prop] -> Map.Map (Expr EWord) Bounds
 chainedBounds ps = iterate (\m -> foldl through m chains) (shiftedBounds ps) !! 3
@@ -2987,6 +3035,9 @@ wrapInterval bs = go (6 :: Int)
       Sub (Lit c) x -> go (d - 1) x <&> \case
         i | i == full -> full
         (a, b) -> (c - b, c - a)
+      Sub x (Lit c) -> go (d - 1) x <&> \case
+        i | i == full -> full
+        (a, b) -> (a - c, b - c)
       SEx (Lit k) x | k < 31 -> go (d - 1) x <&> \case
         i@(a, b) | fitsSigned k a b -> i
         _ -> let half = signedHalf k in (negate half, half - 1)
@@ -3071,6 +3122,114 @@ substWord :: Expr EWord -> Expr EWord -> Expr a -> Expr a
 substWord t r = mapExpr $ \e -> case asWordRefl e of
   Just Refl | e == t -> r
   _ -> e
+
+-- | The bits that props of the form @0 == e@ force to zero, per word: from a mask, a left shift
+-- and an or of such terms. Rewritten with what it states, such a prop would state nothing.
+knownZeroBits :: [Prop] -> Map.Map (Expr EWord) W256
+knownZeroBits = Map.fromListWith (.|.) . concatMap fromProp
+  where
+    fromProp :: Prop -> [(Expr EWord, W256)]
+    fromProp = \case
+      PEq (Lit 0) x -> zero maxBound x
+      PEq x (Lit 0) -> zero maxBound x
+      _ -> []
+    -- the bits of mask m of x are zero
+    zero :: W256 -> Expr EWord -> [(Expr EWord, W256)]
+    zero m = \case
+      Or a b -> zero m a <> zero m b
+      And (Lit k) x -> zero (m .&. k) x
+      SHL (Lit n) x | n < 256 -> zero (shiftR m (unsafeInto n)) x
+      Lit _ -> []
+      x -> [(x, m) | m /= 0]
+
+-- | The bytes of a JoinBytes, most significant first
+joinedBytes :: Expr EWord -> Maybe [Expr Byte]
+joinedBytes (JoinBytes b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15
+                       b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31) =
+  Just [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
+        b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31]
+joinedBytes _ = Nothing
+
+-- | Where a bit of a word comes from: a constant, a bit of another word, or more than one word
+data BitSrc = BitConst Bool | BitOf (Expr EWord) Int | BitMixed
+  deriving (Eq, Ord)
+
+-- | A word built of masks, shifts by constants, ors, and adds, as an or of masked shifts of the
+-- words its bits come from, sorted. Two such words with the same bits become the same term,
+-- however each was built. A bit from more than one word is fine as long as a mask clears it.
+bitFieldForm :: Expr EWord -> Expr EWord
+bitFieldForm = bitFieldFormWith mempty
+
+-- | 'bitFieldForm', with the bits of some words known to be zero, see 'knownZeroBits'
+bitFieldFormWith :: Map.Map (Expr EWord) W256 -> Expr EWord -> Expr EWord
+bitFieldFormWith zeros e
+  | isBitOp e, srcs <- evalState (bitSources (8 :: Int) e) mempty, BitMixed `V.notElem` srcs, srcs /= atom e = rebuild srcs
+  | otherwise = e
+  where
+    isBitOp = \case
+      And {} -> True; Or {} -> True; Add {} -> True; SHL (Lit _) _ -> True; SHR (Lit _) _ -> True
+      JoinBytes {} -> True
+      _ -> False
+    atom x = case Map.lookup x zeros of
+      Just m -> V.generate 256 (\i -> if testBit m i then BitConst False else BitOf x i)
+      Nothing -> V.generate 256 (BitOf x)
+    -- memoized: each of a JoinBytes' 32 bytes can come from the same word
+    bitSources :: Int -> Expr EWord -> State (Map.Map (Int, Expr EWord) (Vector BitSrc)) (Vector BitSrc)
+    bitSources depth x
+      | depth == 0 = pure (atom x)
+      | otherwise = gets (Map.lookup (depth, x)) >>= \case
+          Just v -> pure v
+          Nothing -> do
+            v <- sources
+            modify' (Map.insert (depth, x) v)
+            pure v
+      where
+        sources = case x of
+          Lit w -> pure $ V.generate 256 (BitConst . testBit w)
+          And a b -> V.zipWith andBit <$> inner a <*> inner b
+          Or a b -> V.zipWith orBit <$> inner a <*> inner b
+          Add a b -> addBits <$> inner a <*> inner b
+          SHL (Lit n) a -> inner a <&> \v -> V.generate 256 (\i -> if unsafeInto i < n then BitConst False else v V.! (i - unsafeInto n))
+          SHR (Lit n) a -> inner a <&> \v -> V.generate 256 (\i -> if n >= 256 || unsafeInto i + n > 255 then BitConst False else v V.! (i + unsafeInto n))
+          -- its first byte is the most significant
+          _ | Just bytes <- joinedBytes x, Just bs <- mapM byteBits bytes -> V.concat . reverse <$> sequence bs
+            | otherwise -> pure (atom x)
+        inner = bitSources (depth - 1)
+        -- the 8 bits of a byte, least significant first
+        byteBits = \case
+          LitByte b -> Just . pure $ V.generate 8 (BitConst . testBit b)
+          IndexWord (Lit k) w | k <= 31 -> Just $ V.slice (248 - 8 * unsafeInto k) 8 <$> inner w
+          _ -> Nothing
+    andBit (BitConst False) _ = BitConst False
+    andBit _ (BitConst False) = BitConst False
+    andBit (BitConst True) y = y
+    andBit y (BitConst True) = y
+    andBit y z = if y == z then y else BitMixed
+    orBit (BitConst True) _ = BitConst True
+    orBit _ (BitConst True) = BitConst True
+    orBit (BitConst False) y = y
+    orBit y (BitConst False) = y
+    orBit y z = if y == z then y else BitMixed
+    -- below the lowest bit both sides may set, no carry: an or. From there on, anything
+    addBits a b = case V.findIndex id (V.zipWith (\y z -> y /= BitConst False && z /= BitConst False) a b) of
+      Nothing -> V.zipWith orBit a b
+      Just k -> V.imap (\i y -> if i < k then y else BitMixed) (V.zipWith orBit a b)
+    rebuild :: Vector BitSrc -> Expr EWord
+    rebuild srcs = case consts <> fields of
+        [] -> Lit 0
+        ts -> foldr1 Or ts
+      where
+        c = foldl' (\acc i -> if srcs V.! i == BitConst True then setBit acc i else acc) (0 :: W256) [0 .. 255]
+        consts = [Lit c | c /= 0]
+        groups = Map.fromListWith (flip (<>)) [((src, i - j), [i]) | (i, BitOf src j) <- zip [0 ..] (V.toList srcs)]
+        fields = [field src sh (foldl' setBit (0 :: W256) is) | ((src, sh), is) <- Map.toList groups]
+        field src sh mask
+          | sh == 0, mask == maxBound = src
+          | otherwise = And (Lit mask) (shifted src sh)
+        shifted src sh
+          | sh == 0 = src
+          | sh > 0 = SHL (Lit (unsafeInto sh)) src
+          | otherwise = SHR (Lit (unsafeInto (negate sh))) src
 
 asWordRefl :: Expr a -> Maybe (a :~: EWord)
 asWordRefl e = case exprType e of

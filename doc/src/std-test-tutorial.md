@@ -236,6 +236,18 @@ Checking 1 function(s) in contract src/contract-allrevert-expected.sol:MyContrac
 
 Which is now the expected outcome.
 
+## Expecting internal reverts
+
+By default, `vm.expectRevert` requires a call to a deeper frame. To test an
+internal function, set `allow_internal_expect_revert = true` in the active
+profile in `foundry.toml`. `hevm test` reads this setting through
+`forge config`. You can also pass `hevm test --allow-internal-expect-revert`
+when working with prebuilt artifacts without Forge.
+
+A matching internal revert rolls back the frame and ends its execution.
+Put each expected internal revert in a separate test. A missing revert or
+one with the wrong reason still fails the test.
+
 ## Panic Codes
 Solidity generates [different panic
 codes](https://docs.soliditylang.org/en/latest/control-structures.html#panic-via-assert-and-error-via-require)

@@ -228,6 +228,9 @@ data Counterexample = Counterexample
 
 data CheckResult = CheckResult
   { counterexample :: Maybe Counterexample
+  -- | All models already returned for this check, including the first one.
+  -- Search still stops at the first state with a counterexample.
+  , counterexamples :: [Counterexample]
   , partials :: [Expr End]
   -- | the partials described with the source locations and contracts of the checked state
   , partialMessages :: [Text]
@@ -235,7 +238,7 @@ data CheckResult = CheckResult
   }
 
 noCheckResult :: CheckResult
-noCheckResult = CheckResult Nothing [] [] []
+noCheckResult = CheckResult Nothing [] [] [] []
 
 checkInvariant :: App m => SolverGroup -> Fetcher Symbolic m -> VeriOpts -> Check -> InvState -> m CheckResult
 checkInvariant _ _ _ check st
@@ -248,8 +251,10 @@ checkInvariant solvers fetcher opts check st = Progress.withActivity "invariant-
   vm <- liftIO $ stToIO $ execStateT
     (startCall check.target.addr check.caller check.gas (callSig check.target.sig) check.calldata) initial
   (ends, results) <- verify solvers fetcher opts vm check.postcondition Nothing
+  let examples = [Counterexample st call leaf model | Cex (leaf, model) <- results]
   pure CheckResult
-    { counterexample = listToMaybe [Counterexample st call leaf model | Cex (leaf, model) <- results]
+    { counterexample = listToMaybe examples
+    , counterexamples = examples
     , partials = [p | p@Partial {} <- ends]
     , partialMessages = [T.pack str | (_, str) <- groupPartials vm.srcLookup vm.env.contracts ends]
     , issues = [T.pack (getUnknownStr u) | Unknown u <- results] <> [T.pack e | Error e <- results]
@@ -281,8 +286,11 @@ searchInvariant solvers fetcher opts exploration (first, lastDepth) check =
         then during exploration (CheckingInvariant depth index total (callTargets st) check.target) $
           checkInvariant solvers fetcher opts check st
         else pure noCheckResult
-      let merged = CheckResult result.counterexample (acc.partials <> result.partials)
-            (acc.partialMessages <> result.partialMessages) (acc.issues <> result.issues)
+      let merged = (result :: CheckResult)
+            { partials = acc.partials <> result.partials
+            , partialMessages = acc.partialMessages <> result.partialMessages
+            , issues = acc.issues <> result.issues
+            }
       case merged.counterexample of
         Just _ -> pure merged
         Nothing -> visit depth total (index + 1) merged rest

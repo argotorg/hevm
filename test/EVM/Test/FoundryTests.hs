@@ -29,6 +29,7 @@ import EVM.Fetch qualified as Fetch
 import EVM.Solidity (BuildOutput(..), Contracts(..), ProjectType(..), SolcContract(..), SourceCache(..), SrcMap(..), readBuildOutput)
 import EVM.Test.Utils (WithOutput, assertRun, runForgeTest, runForgeTestResults, runForgeTestResultsCustom, runForgeTestResultsWith)
 import EVM.Types (regexMatches)
+import EVM.UnitTest (UnitTestOptions(allowInternalExpectRevert))
 
 foundryTestConfig :: Config
 foundryTestConfig = defaultConfig
@@ -195,6 +196,19 @@ tests = testGroup "Foundry tests"
     , test "Expect-Revert-Fail" $ do
         let testFile = "test/contracts/fail/expectRevert.sol"
         assertAllMethodsWithPrefix testFile "prove" (False, True)
+    , test "Expect-Revert-Internal" $ do
+        (methods, output) <- runForgeTestResultsWith (\opts -> opts { allowInternalExpectRevert = True })
+          "test/contracts/fail/internalExpectRevert.sol" (\(TestMethodInfo _ (Sig name _)) -> "prove_" `isPrefixOf` name)
+          Nothing Nothing False Fetch.noRpc
+        let expected = Map.fromList
+              [ ("prove_match", (True, True)), ("prove_rollback", (True, True))
+              , ("prove_mismatch", (False, True))
+              -- These unconditional failures also warn that all branches reverted.
+              , ("prove_missing", (False, False)), ("prove_wrongReverter", (False, False))
+              , ("prove_resume", (False, False)) ]
+        assertRun "same-frame reverts" expected (Map.fromList [(name, r) | ((_, name), r) <- methods], output)
+        liftIO $ assertEqual (unpack output) 4 (count "[validated]" output)
+        liftIO $ assertEqual (unpack output) 1 (count "prove_mismatch(42)" output)
     , test "Precompile-Cheats-Fail" $ do
         let testFile = "test/contracts/fail/precompileCheats.sol"
         executeSingleMethod testFile "prove_prank_not_kept_past_precompile" >>= assertRun "prank must be used up by the precompile call" (False, False)
@@ -246,6 +260,19 @@ tests = testGroup "Foundry tests"
     , test "Array-Mapping-Same-Slot-Fail" $ do
         let testFile = "test/contracts/fail/arrayMappingSameSlot.sol"
         executeSingleMethod testFile "prove_array_write_read" >>= assertRun "unwritten mapping read must falsify" (False, True)
+    , test "Array-Bounded-Index" $ do
+        let testFile = "test/contracts/pass/arrayBoundedIndex.sol"
+        executeSingleMethod testFile "prove_owner_unchanged" >>= assertRun "an in-bounds array write cannot reach slot 0" (True, True)
+    , testCase "Array-Long-Keccak-Distance" $ do
+        let testFile = "test/contracts/pass/arrayLong.sol"
+            run distance = runEnv (Env foundryTestConfig { keccakDistance = distance }) $ executeSingleMethod testFile "prove_mapping_unchanged"
+        run 256 >>= assertBool "keccaks 256 apart let the array reach the mapping" . not . fst . fst
+        run 1024 >>= assertEqual "keccaks 1024 apart do not" (True, True) . fst
+    , test "Array-Unbounded-Index-Fail" $ do
+        let testFile = "test/contracts/fail/arrayUnboundedIndex.sol"
+        run@(_, output) <- executeSingleMethod testFile "prove_owner_unchanged"
+        assertRun "an unbounded array write can reach slot 0" (False, True) run
+        liftIO $ assertEqual (unpack output) 1 (count "[validated]" output)
     , test "Keccak-Literal-Slot" $ do
         let testFile = "test/contracts/pass/keccakLiteralSlot.sol"
         executeSingleMethod testFile "prove_other_mapping" >>= assertRun "folded slot literal must not alias another mapping" (True, True)
