@@ -1,16 +1,24 @@
--- | Ethereum execution trie commitments for concrete blocks.
+-- | Ethereum trie commitments, receipts and log blooms for concrete blocks.
 module EVM.Commitments
   ( orderedTrieRoot
   , stateRoot
+  , ConcreteLog(..)
+  , concreteLog
+  , logsBloom
+  , encodeReceipt
   ) where
 
 import Data.Bifunctor (first)
+import Data.Bits ((.&.), (.|.), bit, toIntegralSized)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Vector.Unboxed qualified as V
+import Data.Word (Word8, Word64)
 
+import EVM.Expr (maybeLitWordSimp)
 import EVM.RLP
 import EVM.Types
 
@@ -91,3 +99,47 @@ child entries
   where
     n = node entries
     encoded = rlpencode n
+
+-- | Emitter, ordered topics and raw event data, in receipt field order.
+data ConcreteLog = ConcreteLog Addr [W256] ByteString
+  deriving (Eq, Show)
+
+concreteLog :: Expr Log -> Either String ConcreteLog
+concreteLog (LogEntry emitter payload topics) = do
+  addr <- maybe (Left "expected concrete log address") Right (maybeLitWordSimp emitter >>= toIntegralSized)
+  bytes <- case payload of
+    ConcreteBuf bs -> Right bs
+    _ -> Left "symbolic log data"
+  topicValues <- maybe (Left "symbolic log topic") Right (traverse maybeLitWordSimp topics)
+  pure (ConcreteLog addr topicValues bytes)
+concreteLog _ = Left "expected a concrete log entry"
+
+-- | Each address or topic selects three bits, numbered from the low bit
+-- of the last byte of the 2048-bit bloom. Log data is not included.
+logsBloom :: [ConcreteLog] -> ByteString
+logsBloom [] = BS.replicate 256 0
+logsBloom logs = BS.pack . V.toList $ V.accum (.|.) (V.replicate 256 0) (concatMap entries logs)
+  where
+    entries (ConcreteLog addr topics _) =
+      positions (word160Bytes addr) <> concatMap (positions . word256Bytes) topics
+    positions bytes =
+      [ (255 - i `div` 8, bit (i `mod` 8))
+      | offset <- [0, 2, 4]
+      , let i = fromBE (BS.take 2 (BS.drop offset digest)) .&. 0x7ff
+      ]
+      where digest = keccakBytes bytes
+
+-- | Encode logs in chronological order (reverse the VM's newest-first
+-- list before calling). Type zero denotes a legacy receipt with no prefix.
+encodeReceipt :: Word8 -> Bool -> Word64 -> [ConcreteLog] -> ByteString
+encodeReceipt txType succeeded cumulativeGas logs =
+  if txType == 0 then payload else BS.cons txType payload
+  where
+    payload = rlpList
+      [ rlpWord256 (if succeeded then 1 else 0)
+      , BS (asBE cumulativeGas)
+      , BS (logsBloom logs)
+      , List (map encodeLog logs)
+      ]
+    encodeLog (ConcreteLog addr topics bytes) = List
+      [ BS (word160Bytes addr), List (map (BS . word256Bytes) topics), BS bytes ]

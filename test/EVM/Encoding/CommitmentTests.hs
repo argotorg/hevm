@@ -3,6 +3,7 @@ module EVM.Encoding.CommitmentTests (tests) where
 import Data.Aeson ((.:), eitherDecodeFileStrict', parseJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (Object, Parser, parseEither)
+import Data.ByteString qualified as BS
 import Data.Either (isLeft)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -17,7 +18,8 @@ import EVM.RLP
 import EVM.Test.Helpers (hex)
 import EVM.Types
   ( ByteStringS(..), Contract(..), ContractCode(RuntimeCode), RuntimeCode(ConcreteRuntimeCode)
-  , EType(EAddr), Expr(ConcreteStore, Lit, LitAddr, Var)
+  , EType(EAddr), Expr(AbstractBuf, ConcreteBuf, ConcreteStore, Lit, LitAddr, LogEntry, Var, WAddr)
+  , word256Bytes
   )
 
 tests :: TestTree
@@ -40,6 +42,8 @@ tests = testGroup "Commitments"
       assertBool "partial RPC storage" (isLeft (root emptyContract { chainStorage = True }))
       assertBool "symbolic balance" (isLeft (root emptyContract { balance = Var "amount" }))
   , testCase "Osaka transaction_sending_to_zero" transfer
+  , indexedReceipts
+  , receiptTests
   , testCase "Osaka single_small_withdrawal_root_is_hashed" $
       orderedTrieRoot [withdrawal 0 0 recipientA 100]
         @?= 0x111f82fececb123666f35bf3d6e437e5e7f992ac5db348579ca2d9f6cc7d9eec
@@ -75,6 +79,8 @@ transfer = do
               <> "a02d4fc79a7643488cfa978149494f21cfa0ea50d2bd9814a2e78088aa23b8df42"
               <> "a07399e156c6aec793ecf205efe0460e843dbbce45f93530faeda247ead212f91e"
   orderedTrieRoot [tx] @?= 0x90138cdb90e8b9ca0df676b8e4d6e15d9d0ea87648833ab403caa3ea7e45ec07
+  orderedTrieRoot [encodeReceipt 0 True 21000 []]
+    @?= 0x056b23fbba480696b65fe5a59b8f2148a1299103c4f57df839233af2cf4ca2d2
   where
     postState :: Object -> Parser (Map (Expr EAddr) Contract)
     postState fixture = do
@@ -89,3 +95,56 @@ transfer = do
       storage <- obj .: "storage"
       pure (initialContract (RuntimeCode (ConcreteRuntimeCode code)))
         { nonce = Just nonce, balance = Lit balance, storage = ConcreteStore storage }
+
+-- The index keys grow at 128 and 256. The vectors include both odd and
+-- even extension paths and branches with empty-path leaves.
+indexedReceipts :: TestTree
+indexedReceipts = testGroup "Osaka index_trie_shapes"
+  [ testCase ("txs_" <> show n) $
+      orderedTrieRoot [encodeReceipt 0 True (21000 * i) [] | i <- [1..n]] @?= expected
+  | (n, expected) <-
+      [ (17,  0xd3aea88a6bd0ea6ea4a5d024ef610cf722474e7719ce2397e5285c68e6221d0f)
+      , (129, 0xe85fe9172e4db0df82865ac055bad84ce48bc90d0bc095632676277b1ebed0a7)
+      , (130, 0xcd04375e5321aae8c188ebaaf8806acf92c85ef34b8e159c87da2d6cb17de9f3)
+      , (145, 0x4888c55f7b3d63a4e304e3808a4664c58b5950cefbfe918cc9bab8249f54cbda)
+      , (257, 0x45a8ea702972bf053785b3e2943feec7a4c7fb07507fb49a203aa5bd1e41a341)
+      , (258, 0xf0ebd796b353b702be220e1c905930603c160547f68ccd3fa19deb155a3fd1ab)
+      , (273, 0x00cb49214e9564beef671fdaf0ac7cd71315a3a10c53060aeb9b3834ca8ef6da)
+      ]
+  ]
+
+receiptTests :: TestTree
+receiptTests = testGroup "Receipts"
+  [ testCase "Osaka set_code_to_log LOG3" $ do
+      let addr = 0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff
+          bytes = word256Bytes 0x1234
+          event = ConcreteLog addr [1,2,3] bytes
+          bloom = logsBloom [event]
+      concreteLog (LogEntry (WAddr (LitAddr addr)) (ConcreteBuf bytes) (map Lit [1,2,3])) @?= Right event
+      BS.length bloom @?= 256
+      filter ((/= 0) . snd) (zip [0 :: Int ..] (BS.unpack bloom)) @?=
+        [(0,4), (52,0x12), (61,4), (85,4), (107,1), (170,1), (181,0x80), (190,0x40), (220,1), (222,0x40), (245,0x80)]
+      orderedTrieRoot [encodeReceipt 4 True 0x9553 [event]]
+        @?= 0x81deb5b968c9fe77341af2a641a9e1ab004e0915439f1cdb483e96d81429880d
+  , testCase "Osaka vmLogTest logTwice in chronological order" $ do
+      let event = ConcreteLog 0xcccccccccccccccccccccccccccccccccccccccc []
+          a = event (hex "aabbffffffffffffffffffffffffffffffffffffffffffffffffffffffffccdd")
+          b = event (BS.replicate 16 0xff)
+      logsBloom [a, b] @?= logsBloom [a]
+      orderedTrieRoot [encodeReceipt 0 True 0x752a [a, b]]
+        @?= 0xe7cd2720d044055ca2f4e15cdf7afee90bf12b38ba675f1916d8d4946a486cce
+  , testCase "Osaka point_evaluation tx_entry_point insufficient_gas" $
+      orderedTrieRoot [encodeReceipt 1 False 0x16fc3 []]
+        @?= 0x2025e31497efabae9ff1ed0f93e9fb04819d22b8f96d8f53bc7eeae409a5d34d
+  , testCase "type prefix, failed status and maximum cumulative gas" $ do
+      logsBloom [] @?= BS.replicate 256 0
+      encodeReceipt 3 False maxBound [] @?=
+        hex "03f9010e8088ffffffffffffffffb90100" <> BS.replicate 256 0 <> hex "c0"
+  , testCase "log conversion rejects nonconcrete fields and invalid emitters" $ do
+      let event a d ts = concreteLog (LogEntry a d ts)
+      event (Lit 1) (ConcreteBuf "") [] @?= Right (ConcreteLog 1 [] "")
+      assertBool "address overflow" (isLeft (event (Lit maxBound) (ConcreteBuf "") []))
+      assertBool "address" (isLeft (event (Var "addr") (ConcreteBuf "") []))
+      assertBool "data" (isLeft (event (Lit 1) (AbstractBuf "data") []))
+      assertBool "topic" (isLeft (event (Lit 1) (ConcreteBuf "") [Var "topic"]))
+  ]
