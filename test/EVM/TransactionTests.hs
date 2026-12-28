@@ -1,13 +1,20 @@
 module EVM.TransactionTests (tests) where
 
 import Control.Monad (forM_)
+import Control.Monad.ST (stToIO)
 import Data.Bits (bit)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
+import Data.Set qualified as Set
 import Test.Tasty
 import Test.Tasty.HUnit
 
+import EVM qualified
 import EVM.Blob (gasPerBlob)
+import EVM.Effects qualified as Effects
+import EVM.Fetch qualified as Fetch
+import EVM.RLP (rlpList)
+import EVM.Stepper qualified as Stepper
 import EVM.FeeSchedule
 import EVM.Sign qualified as Sign
 import EVM.Transaction
@@ -64,12 +71,74 @@ tests = testGroup "Transaction admission"
       check context maxBound transfer{chainId = 2} @?= Left WrongChain
       check context maxBound transfer{txtype = EIP1559Transaction (FeeCaps 11 10)} @?= Left PriorityAboveMax
       check context maxBound transfer{txtype = LegacyTransaction 6} @?= Left FeeBelowBase
+  , testCase "revert preserves authorization, nonce and capped refund but not value or logs" $ do
+      let auth = authorize 2 1 0 42
+          tx = transfer{txtype = EIP7702Transaction caps [auth], gasLimit = 100000,
+                        toAddr = Just signer, value = 99}
+          -- LOG0 followed by REVERT.
+          accounts = Map.fromList [(LitAddr signer, funded 1), (LitAddr 42, runtime "\x5f\x5f\xa0\x5f\x5f\xfd")]
+      vm <- begin accounts tx
+      vm.state.callEnv.contract @?= LitAddr signer
+      vm.state.callEnv.codeContract @?= LitAddr 42
+      assertBool "implementation warm" $ Set.member (LitAddr 42) vm.tx.subState.accessedAddresses
+      result <- execute vm
+      case result.result of
+        Just (VMFailure Revert{}) -> pure ()
+        other -> assertFailure (show other)
+      let updated = result.env.contracts Map.! LitAddr signer
+          spent = 46000 + 4 * 2 + 375
+          billed = spent - spent `div` 5
+      delegationTarget updated @?= Just 42
+      updated.nonce @?= Just 1
+      updated.balance @?= Lit 1
+      result.logs @?= []
+      result.tx.authorizationRefund @?= 12500
+      EVM.chargedGas result.tx result.state.gas @?= billed
+      (result.env.contracts Map.! payer).balance @?= Lit (funds - 8 * fromIntegral billed)
+  , testCase "self-sponsored tuples run in order after paying for the transaction" $ do
+      let auths = [authorize 1 0 0 42, authorize 1 0 1 43, authorize 1 1 2 0]
+          tx = transfer{txtype = EIP7702Transaction caps auths, gasLimit = 100000}
+      vm <- begin mempty tx
+      let updated = vm.env.contracts Map.! payer
+      updated.nonce @?= Just 3
+      delegationTarget updated @?= Nothing
+      assertBool "cleared" $ EVM.codeEmpty updated
+      vm.tx.authorizationRefund @?= 25000
+  , testCase "warm on recovery, even when nonce or code disqualifies the authority" $ do
+      let auths = [authorize 2 1 2 42, authorize 3 1 0 43, authorize 4 2 0 44, authorize 5 0 maxBound 45]
+          tx = transfer{txtype = EIP7702Transaction caps auths, gasLimit = 125000}
+      vm <- begin (Map.singleton (address 3) (runtime "\x00")) tx
+      let warm k = Set.member (address k) vm.tx.subState.accessedAddresses
+      map warm [2..5] @?= [True, True, False, False]
+      vm.tx.authorizationRefund @?= 0
+      assertBool "skipped authority not created" $ Map.notMember (address 2) vm.env.contracts
+  , testCase "blob fee is not refunded on revert" $ do
+      let tx = transfer{txtype = EIP4844Transaction caps 5 [bit 248], gasLimit = 30000, value = 1}
+      vm <- begin (Map.singleton (LitAddr 42) (runtime "\x5f\x5f\xfd")) tx
+      result <- execute vm
+      let expected = funds - 21004 * 8 - 2 * fromIntegral gasPerBlob
+      (result.env.contracts Map.! payer).balance @?= Lit expected
+      (result.env.contracts Map.! LitAddr 42).balance @?= Lit 0
   ]
   where
+    funds = 10000000
+    address k = LitAddr (fromJust (Sign.deriveAddr k))
+    payer = address 1
+    signer = fromJust (Sign.deriveAddr 2)
+    runtime = EVM.initialContract . RuntimeCode . ConcreteRuntimeCode
+    funded amount = (newAccount :: Contract){balance = Lit amount}
+    authorize k chain n target =
+      let tuple = Authorization chain target n 0 0 0
+          msg = "\x05" <> rlpList (authorizationFields tuple)
+          (v,r,s) = Sign.sign (keccak' msg) k
+      in Authorization chain target n (v - 27) r s
+    begin extra tx = do
+      let accounts = Map.insert payer (funded funds) extra
+      checked <- either (assertFailure . show) pure (validateTransaction context accounts (sign 1 tx))
+      vm <- stToIO (EVM.makeVm (transactionOptions checked accounts EVM.defaultVMOpts))
+      pure $ initCheckedTx checked vm{env = vm.env{contracts = accounts}}
+    execute vm = Effects.runApp $ Stepper.interpret Fetch.noRpcConcreteFetcher vm Stepper.runFully
     caps = FeeCaps 1 10
     transfer = emptyTransaction{gasLimit = 21000, txtype = EIP1559Transaction caps, toAddr = Just 42}
     check :: TxContext -> W256 -> Transaction -> Either TxError CheckedTx
-    check ctx funds tx =
-      let address = LitAddr (fromJust (Sign.deriveAddr 1))
-          state = Map.singleton address (newAccount :: Contract){balance = Lit funds}
-      in validateTransaction ctx state (sign 1 tx)
+    check ctx balance tx = validateTransaction ctx (Map.singleton payer (funded balance)) (sign 1 tx)

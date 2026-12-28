@@ -480,6 +480,7 @@ prettyError = \case
   MaxCodeSizeExceeded a b -> "Max code size exceeded: max: " <> show a <> " actual: " <> show b
   MaxInitCodeSizeExceeded a b -> "Max init code size exceeded: max: " <> show a <> " actual: " <> show b
   InvalidFormat -> "Invalid Format"
+  AddressCollision -> "Contract address collision"
   PrecompileFailure -> "Precompile failure"
   NonexistentPrecompile a -> "Precompile at address " <> show a <> " does not exist"
   ReturnDataOutOfBounds -> "Return data out of bounds"

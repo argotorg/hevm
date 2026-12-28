@@ -177,6 +177,7 @@ makeVm o = do
       , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
       , isCreate = o.create
       , txBlobHashes = o.txBlobHashes
+      , authorizationRefund = 0
       , txReversion = Map.fromList ((o.address,o.contract):o.otherContracts)
       , txdataFloorGas = o.txdataFloorGas
       }
@@ -1809,7 +1810,9 @@ finalize :: VMOps t => EVM t ()
 finalize = do
   let
     revertContracts  = use (#tx % #txReversion) >>= assign (#env % #contracts)
-    revertSubstate   = assign (#tx % #subState) (SubState mempty mempty mempty mempty mempty mempty)
+    revertSubstate   = do
+      assign #logs []
+      assign (#tx % #subState) (SubState mempty mempty mempty mempty mempty mempty)
 
   addAliasConstraints
   use #result >>= \case
@@ -1834,7 +1837,11 @@ finalize = do
               UnknownCode _ -> internalError "cannot determine collision with unknown code"
             Nothing -> internalError "create transaction but no code found"
       -- For collision: burn all gas (failed CREATE consumes all gas)
-      when isCollision burnRemainingGas
+      when isCollision $ do
+        assign #result (Just (VMFailure AddressCollision))
+        burnRemainingGas
+        revertContracts
+        revertSubstate
       -- Only replace code if this is a creation tx, the contract exists,
       -- and it has InitCode (not RuntimeCode from a collision)
       let shouldReplaceCode = creation && not isCollision
@@ -4290,6 +4297,15 @@ concreteFrameMemory :: EVM Concrete MutableMemory
 concreteFrameMemory = gets $ \vm -> case vm.state.memory of
   ConcreteMemory mem -> mem
 
+-- | The Osaka receipt and user charge include the calldata floor. Apply
+-- the refund cap before the floor, and subtract the final charge from
+-- the deposit rather than representing a negative refund as a Word64.
+chargedGas :: TxState -> Word64 -> Word64
+chargedGas tx gasRemaining =
+  let spent = tx.gaslimit - gasRemaining
+      refunds = tx.authorizationRefund + sum (snd <$> tx.subState.refunds)
+  in max tx.txdataFloorGas (spent - min (spent `quot` 5) refunds)
+
 instance VMOps Concrete where
   accessStackMemory offset size = accessLiteralMemoryRange offset (into size)
 
@@ -4424,17 +4440,8 @@ instance VMOps Concrete where
     gasRemaining <- use (#state % #gas)
 
     let
-      gasUsedBeforeRefund = tx.gaslimit - gasRemaining
-      sumRefunds          = sum (snd <$> tx.subState.refunds)
-      cappedRefund        = min (quot gasUsedBeforeRefund 5) sumRefunds
-      gasUsedAfterRefund  = gasUsedBeforeRefund - cappedRefund
-      -- EIP-7623: Apply floor cost based on calldata tokens
-      gasUsed             = max gasUsedAfterRefund tx.txdataFloorGas
-      -- Adjust refund if floor kicks in
-      actualRefund        = if gasUsed > gasUsedAfterRefund
-                            then cappedRefund - (gasUsed - gasUsedAfterRefund)
-                            else cappedRefund
-      originPay    = (into $ gasRemaining + actualRefund) * tx.gasprice
+      gasUsed      = chargedGas tx gasRemaining
+      originPay    = into (tx.gaslimit - gasUsed) * tx.gasprice
       minerPay     = tx.priorityFee * (into gasUsed)
 
     modifying (#env % #contracts)

@@ -1,6 +1,6 @@
 module EVM.Transaction where
 
-import EVM (initialContract, ceilDiv, codeEmpty, collision)
+import EVM (accountEmpty, initialContract, ceilDiv, codeEmpty, collision)
 import EVM.Blob (gasPerBlob, maxBlobsPerTx)
 import EVM.Concrete qualified as Concrete
 import EVM.Expr qualified as Expr
@@ -20,6 +20,7 @@ import Data.ByteString qualified as BS
 import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Control.Monad (guard, mfilter, unless)
 import Data.Word (Word8, Word64)
@@ -462,29 +463,80 @@ touchAccount a = Map.insertWith (flip const) a newAccount
 newAccount :: Contract
 newAccount = initialContract (RuntimeCode (ConcreteRuntimeCode ""))
 
--- | Increments origin nonce and pays gas deposit
-setupTx :: Expr EAddr -> Expr EAddr -> W256 -> Word64 -> Map (Expr EAddr) Contract -> Map (Expr EAddr) Contract
-setupTx origin coinbase gasPrice gasLimit prestate =
-  let gasCost = gasPrice * (into gasLimit)
-  in (Map.adjust ((over #nonce   (fmap ((+) 1)))
-               . (over #balance (`Expr.sub` (Lit gasCost)))) origin)
-    . touchAccount origin
-    . touchAccount coinbase $ prestate
+-- | EIP-7702 tuples are evaluated in order, after incrementing the
+-- sender's nonce. Failed tuples do not invalidate the transaction. Once
+-- recovered, an authority stays warm even if a later check fails.
+applyAuthorization :: VM t -> Authorization -> VM t
+applyAuthorization vm auth
+  | auth.chainId /= 0 && auth.chainId /= vm.env.chainId = vm
+  | auth.nonce == maxBound = vm
+  | Just signer <- authority auth =
+      let addr = LitAddr signer
+          old = Map.findWithDefault newAccount addr vm.env.contracts
+          warmed = vm & #tx % #subState % #accessedAddresses %~ Set.insert addr
+          refund = if accountEmpty old then 0 else vm.block.schedule.r_txauth
+          bytes = if auth.address == 0 then "" else "\xef\x01\x00" <> word160Bytes auth.address
+          updated = (initialContract (RuntimeCode (ConcreteRuntimeCode bytes)))
+            { nonce = Just (fromIntegral auth.nonce + 1)
+            , balance = old.balance
+            , storage = old.storage
+            , origStorage = old.origStorage
+            , tStorage = old.tStorage
+            , external = old.external
+            , chainStorage = old.chainStorage
+            } :: Contract
+      in if old.nonce /= Just (fromIntegral auth.nonce) || not (codeEmpty old || isJust (delegationTarget old))
+         then warmed
+         else warmed
+              & #env % #contracts %~ Map.insert addr updated
+              & #tx % #authorizationRefund %~ (+ refund)
+  | otherwise = vm
 
--- | Given a valid tx loaded into the vm state,
--- subtract gas payment from the origin, increment the nonce
--- and pay receiving address
+-- | Resolve the destination *after* processing all authorizations. The
+-- authority provides ADDRESS, storage and balance; only code comes from
+-- the implementation. A second designation is executed, not followed.
+loadDestination :: VM Concrete -> VM Concrete
+loadDestination vm
+  | vm.tx.isCreate = vm
+  | otherwise = case delegationTarget destination of
+      Nothing -> vm & #state % #code .~ destination.code
+      Just addr ->
+        let target = LitAddr addr
+            implementation = Map.findWithDefault newAccount target vm.env.contracts
+        in vm & #state % #code .~ implementation.code
+              & #state % #callEnv % #codeContract .~ target
+              & #tx % #subState % #accessedAddresses %~ Set.insert target
+  where
+    destination = Map.findWithDefault newAccount vm.tx.toAddr vm.env.contracts
+
+-- | The blob payment and authorizations are not part of EVM rollback.
+initCheckedTx :: CheckedTx -> VM Concrete -> VM Concrete
+initCheckedTx checked vm =
+  let charged = chargeTx checked.blobCharge vm
+      authorized = foldl' applyAuthorization charged (authorizations checked.transaction.txtype)
+  in startExecution (loadDestination authorized)
+
+-- | An already configured VM without a signed transaction envelope.
 initTx :: VM t -> VM t
-initTx vm =
+initTx = startExecution . chargeTx 0
+
+chargeTx :: W256 -> VM t -> VM t
+chargeTx blobCharge vm =
+  let deposit = vm.tx.gasprice * into vm.tx.gaslimit + blobCharge
+      pay = over #nonce (fmap (+ 1)) . over #balance (`Expr.sub` Lit deposit)
+  in vm & #env % #contracts %~
+       (Map.adjust pay vm.tx.origin . touchAccount vm.tx.origin . touchAccount vm.block.coinbase)
+
+-- | Take the rollback snapshot before transferring value or creating
+-- the recipient, but after paying the deposit and advancing the nonce.
+startExecution :: VM t -> VM t
+startExecution vm =
   let
     toAddr   = vm.state.callEnv.contract
     origin   = vm.tx.origin
-    gasPrice = vm.tx.gasprice
-    gasLimit = vm.tx.gaslimit
-    coinbase = vm.block.coinbase
     value    = vm.state.callEnv.callvalue
     toContract = initialContract vm.state.code
-    preState = setupTx origin coinbase gasPrice gasLimit vm.env.contracts
+    preState = vm.env.contracts
     oldBalance = view (accountAt toAddr % #balance) preState
     creation = vm.tx.isCreate
     -- Check for collision at target address for CREATE transactions

@@ -623,6 +623,7 @@ data EvmError
   | MaxCodeSizeExceeded W256 W256
   | MaxInitCodeSizeExceeded W256 (Expr EWord)
   | InvalidFormat
+  | AddressCollision
   | PrecompileFailure
   | NonexistentPrecompile Addr
   | ReturnDataOutOfBounds
@@ -654,6 +655,7 @@ evmErrToString = \case
   InvalidMemoryAccess     -> "Write protection"
   (BadCheatCode err fun)  -> err <> " Cheatcode function selector: " <> show fun
   NonexistentFork fork    -> "Nonexistent fork: " <> show fork
+  AddressCollision        -> "Contract address collision"
   PrecompileFailure       -> "Precompile failure"
   err                     -> "hevm error: " <> show err
 
@@ -1019,6 +1021,7 @@ data TxState = TxState
   , subState    :: SubState
   , isCreate    :: Bool
   , txBlobHashes :: Maybe [W256]
+  , authorizationRefund :: Word64 -- ^ EIP-7702: survives message rollback
   , txReversion :: Map (Expr EAddr) Contract
   , txdataFloorGas :: Word64
   }

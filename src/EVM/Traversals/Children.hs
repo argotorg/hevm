@@ -160,6 +160,7 @@ mapErrorChildrenM g = \case
   e@CallDepthLimitReached -> pure e
   e@MaxCodeSizeExceeded{} -> pure e
   e@InvalidFormat -> pure e
+  e@AddressCollision -> pure e
   e@PrecompileFailure -> pure e
   e@NonexistentPrecompile{} -> pure e
   e@ReturnDataOutOfBounds -> pure e
