@@ -4,6 +4,7 @@ import Control.Monad (forM_)
 import Control.Monad.ST (stToIO)
 import Control.Monad.State.Strict (execStateT)
 import Data.Map.Strict qualified as Map
+import Data.Word (Word64)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -16,6 +17,7 @@ import EVM.Fetch (noRpcConcreteFetcher)
 import EVM.Stepper qualified as Stepper
 import EVM.Transaction (initTx)
 import EVM.Exec (run)
+import EVM.StateGas qualified as StateGas
 import EVM.Types
 
 self, recipient :: Expr EAddr
@@ -104,4 +106,67 @@ transferTests = testGroup "EIP-7708 ETH logs"
 tests :: TestTree
 tests = testGroup "Amsterdam transfers"
   [ transferTests
+  , testGroup "EIP-8246 SELFDESTRUCT"
+    [ testCase "self-beneficiary preserves balance, clearing only fresh contracts" $
+        forM_ [True, False] $ \create -> do
+          let contract = deployed [OpAddress, OpSelfdestruct] create
+          vm <- execute (defaultVMOpts @Concrete)
+            { contract, create, address = self, gas = 5002, gaslimit = 5002 }
+          success vm
+          vm.state.gas @?= 0
+          vm.logs @?= []
+          let retained = vm.env.contracts Map.! self
+          retained.balance @?= Lit 42
+          retained.code @?= if create then emptyContract.code else contract.code
+          retained.storage @?= if create then ConcreteStore mempty else contract.storage
+          retained.nonce @?= Just 0
+    , testCase "symbolic balance survives clearing without a conditional burn" $ do
+        let contract = (deployed [OpAddress, OpSelfdestruct] True :: Contract) { balance = TxValue }
+        vm <- stToIO $ makeVm @Symbolic (defaultVMOpts @Symbolic)
+          { contract, create = True, address = self } >>= execStateT (run defaultConfig)
+        success vm
+        let retained = vm.env.contracts Map.! self
+        retained.balance @?= TxValue
+        retained.storage @?= ConcreteStore mempty
+        retained.code @?= emptyContract.code
+        vm.logs @?= []
+    , testCase "cold new beneficiary pays both charges, warm existing only base" $ do
+        let fresh = (emptyContract :: Contract){balance = Lit 7}
+        forM_ [(False, 17003, 183600), (True, 5003, 0)] $ \(existing, gas, stateGas) -> do
+          vm <- execute (sweep gas stateGas)
+            { otherContracts = [(recipient, if existing then fresh else emptyContract)]
+            , txAccessList = if existing then Map.singleton recipient [] else mempty }
+          success vm
+          vm.state.gas @?= 0
+          vm.state.reservoir.left @?= 0
+          (vm.env.contracts Map.! recipient).balance @?= if existing then Lit 49 else Lit 42
+          assertBool "no remaining funds" $ Map.notMember self vm.env.contracts
+    , testCase "beneficiary read follows the independent gas check" $ do
+        vm <- execute (sweep 8002 183600)
+        case vm.result of
+          Just (VMFailure OutOfGas{}) -> pure ()
+          r -> assertFailure (show r)
+    , testCase "failed sweep restores state gas" $
+        forM_ [(17002, 183601), (17003, 183599)] $ \(gas, stateGas) -> do
+          vm <- execute (sweep gas stateGas) { otherContracts = [(recipient, emptyContract)] }
+          case vm.result of
+            Just (VMFailure OutOfGas{}) -> pure ()
+            r -> assertFailure (show r)
+          vm.state.reservoir @?= StateGas.open stateGas
+          vm.logs @?= []
+    , testCase "a coinbase tip after the sweep is not destroyed" $ do
+        vm <- execute (sweep 17003 183600)
+          { otherContracts = [(recipient, emptyContract)], coinbase = self, priorityFee = 1 }
+        success vm
+        let retained = vm.env.contracts Map.! self
+        retained.balance @?= Lit 200603
+        retained.code @?= emptyContract.code
+        retained.nonce @?= Just 0
+        retained.storage @?= ConcreteStore mempty
+    ]
   ]
+  where
+    sweep :: Word64 -> Word64 -> VMOpts Concrete
+    sweep gas stateGas = (defaultVMOpts @Concrete)
+      { contract = deployed [OpPush (Lit 0xbb), OpSelfdestruct] True
+      , create = True, address = self, gas, stateGas, gaslimit = gas + stateGas }

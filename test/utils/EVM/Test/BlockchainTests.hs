@@ -172,158 +172,35 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 3645) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 2651) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
     pending =
-      [ "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/eip_mainnet/selfdestruct_mainnet.json"
-      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/selfdestruct_then_transfer_same_block.json"
-      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/selfdestruct_to_system_address.json"
-      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/selfdestruct_with_value_emits_log.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_selfdestruct_to_coinbase.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_cross_index/bal_withdrawals_and_dequeues_net_balance_at_last_index.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip2935/bal_2935_selfdestruct_to_history_storage.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip4788/bal_4788_selfdestruct_to_beacon_root.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip4895/bal_withdrawal_and_selfdestruct.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip7702/bal_selfdestruct_to_7702_delegation.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip7708/"
+      [ "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_cross_index/bal_withdrawals_and_dequeues_net_balance_at_last_index.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip8282/bal_builder_deposits_and_exits_same_block.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip8282/bal_builder_request_dequeue.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_create2_selfdestruct_then_recreate_and_write.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_create_selfdestruct_to_self_with_call.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_create_storage_op_then_selfdestruct_same_tx.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_dirty_account_selfdestruct.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_system_call_reads/"
-      , "for_amsterdam/amsterdam/eip7997_deterministic_factory_contract/factory/factory_receives_balance_via_selfdestruct.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/call_value_to_pre_existing_selfdestructed_account.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/call_value_to_self_destructed_header_gas_used.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/call_value_to_self_destructed_same_tx_account.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/call_zero_value_to_self_destructed_same_tx_account.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/selfdestruct_in_create_tx_initcode.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_pricing/selfdestruct_new_beneficiary_scales_with_cpsb.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_existing_beneficiary_no_state_gas.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_new_beneficiary_account_write_cost.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_new_beneficiary_header_gas_used.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_new_beneficiary_state_gas.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_new_beneficiary_state_gas_boundary.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_state_gas_refilled_on_ancestor_revert.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_to_self_in_create_tx.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/eip_mainnet/selfdestruct_funds_new_account.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/same_tx_created_selfdestruct_self_burn.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/same_tx_created_selfdestruct_to_fresh_beneficiary.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/selfdestruct_account_write_receipt_pin.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/selfdestruct_alive_beneficiary_no_account_write.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/selfdestruct_codebearing_zero_balance_beneficiary_no_account_write.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/selfdestruct_new_beneficiary_execution_gas.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/selfdestruct_oog_boundary.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/selfdestruct_value_to_precompile_beneficiary.json"
-      , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/selfdestruct_gas/two_selfdestructs_to_same_beneficiary.json"
-      , "for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/eip_mainnet/"
-      , "for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/selfdestruct_no_burn/create2_redeploy_over_remnant.json"
-      , "for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/selfdestruct_no_burn/created_coinbase_initcode_selfdestruct_keeps_priority_fee.json"
-      , "for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/selfdestruct_no_burn/created_coinbase_selfdestruct_keeps_priority_fee.json"
-      , "for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/selfdestruct_no_burn/deployed_code_selfdestruct_clears_code.json"
-      , "for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/selfdestruct_no_burn/deterministic_factory_redeploy_takes_balance.json"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposit_disable/"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposits/builder_deposit_backlog_with_new_requests.json"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exit_disable/"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exits/builder_exit_backlog_with_new_requests.json"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/eip_mainnet/"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/system_contract_errors.json"
-      , "for_amsterdam/cancun/eip4788_beacon_root/beacon_root_contract/beacon_root_selfdestruct.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/call_opcode_types.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/external_vectors.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/invalid_inputs.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/valid_inputs.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile_gas/"
-      , "for_amsterdam/cancun/eip6780_selfdestruct/collision_selfdestruct/"
-      , "for_amsterdam/cancun/eip6780_selfdestruct/dynamic_create2_selfdestruct_collision/"
-      , "for_amsterdam/cancun/eip6780_selfdestruct/reentrancy_selfdestruct_revert/"
-      , "for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct_revert/"
-      , "for_amsterdam/frontier/create/create_suicide_during_init/"
-      , "for_amsterdam/frontier/opcodes/all_opcodes/all_opcodes.json"
-      , "for_amsterdam/mpt/account_trie_structure/account_deleted_and_recreated_same_block.json"
-      , "for_amsterdam/mpt/account_trie_structure/code_hash_flip_with_account_shape_change.json"
-      , "for_amsterdam/mpt/account_trie_structure/delete_and_update_survivor_same_block.json"
-      , "for_amsterdam/mpt/account_trie_structure/delete_collapses_under_controlled_parent.json"
-      , "for_amsterdam/mpt/account_trie_structure/delete_from_three_child_branch.json"
-      , "for_amsterdam/mpt/account_trie_structure/delete_resurrect_delete_across_blocks.json"
-      , "for_amsterdam/mpt/account_trie_structure/mass_delete_sixteen_to_one.json"
-      , "for_amsterdam/mpt/account_trie_structure/resurrection_via_withdrawal.json"
-      , "for_amsterdam/mpt/account_trie_structure/storage_root_flip_with_account_shape_change.json"
       , "for_amsterdam/osaka/eip7951_p256verify_precompiles/"
-      , "for_amsterdam/paris/"
-      , "for_amsterdam/ported_static/stCallCreateCallCodeTest/create_init_fail_bad_jump_destination/"
-      , "for_amsterdam/ported_static/stCallCreateCallCodeTest/create_init_fail_bad_jump_destination2/"
-      , "for_amsterdam/ported_static/stCallCreateCallCodeTest/create_init_fail_stack_size_larger_than1024/"
-      , "for_amsterdam/ported_static/stCallCreateCallCodeTest/create_init_fail_stack_underflow/"
-      , "for_amsterdam/ported_static/stCallCreateCallCodeTest/create_init_fail_undefined_instruction2/"
-      , "for_amsterdam/ported_static/stCreate2/create2_contract_suicide_during_init_then_store_then_return/"
-      , "for_amsterdam/ported_static/stCreate2/create2collision_selfdestructed/"
-      , "for_amsterdam/ported_static/stCreate2/create2collision_selfdestructed2/"
-      , "for_amsterdam/ported_static/stCreate2/create2collision_selfdestructed_revert/"
-      , "for_amsterdam/ported_static/stEIP150singleCodeGasPrices/eip2929_minus_ff/"
-      , "for_amsterdam/ported_static/stEIP158Specific/call_one_v_call_suicide/"
-      , "for_amsterdam/ported_static/stEIP158Specific/call_one_v_call_suicide2/"
-      , "for_amsterdam/ported_static/stInitCodeTest/transaction_create_auto_suicide_contract/"
-      , "for_amsterdam/ported_static/stInitCodeTest/transaction_create_suicide_in_initcode/"
-      , "for_amsterdam/ported_static/stNonZeroCallsTest/non_zero_value_suicide/"
-      , "for_amsterdam/ported_static/stNonZeroCallsTest/non_zero_value_suicide_to_empty_paris/"
-      , "for_amsterdam/ported_static/stNonZeroCallsTest/non_zero_value_suicide_to_non_non_zero_balance/"
-      , "for_amsterdam/ported_static/stNonZeroCallsTest/non_zero_value_suicide_to_one_storage_key_paris/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest14/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest147/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest173/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest198/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest201/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest212/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest22/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest232/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest273/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest282/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest287/"
-      , "for_amsterdam/ported_static/stRandom/random_statetest376/"
-      , "for_amsterdam/ported_static/stRandom2/random_statetest401/"
-      , "for_amsterdam/ported_static/stRandom2/random_statetest409/"
-      , "for_amsterdam/ported_static/stRandom2/random_statetest487/"
-      , "for_amsterdam/ported_static/stRandom2/random_statetest495/"
-      , "for_amsterdam/ported_static/stRandom2/random_statetest559/"
-      , "for_amsterdam/ported_static/stRandom2/random_statetest581/"
-      , "for_amsterdam/ported_static/stRandom2/random_statetest635/"
-      , "for_amsterdam/ported_static/stRefundTest/refund_tx_to_suicide/"
       , "for_amsterdam/ported_static/stSpecialTest/failed_tx_xcf416c53_paris/"
-      , "for_amsterdam/ported_static/stStaticCall/static_ab_acalls_suicide0/"
-      , "for_amsterdam/ported_static/stStaticCall/static_callcodecallcodecall_110_suicide_end/"
-      , "for_amsterdam/ported_static/stStaticCall/static_callcodecallcodecall_110_suicide_end2/"
-      , "for_amsterdam/ported_static/stStaticCall/static_create_contract_suicide_during_init_then_store_then_return/"
-      , "for_amsterdam/ported_static/stStaticCall/static_create_contract_suicide_during_init_with_value/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/ab_acalls_suicide0/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/double_selfdestruct_test/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/extcodecopy/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/multi_selfdestruct/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/suicide_caller/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/suicide_caller_addres_too_big_left/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/suicide_caller_addres_too_big_right/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/suicide_not_existing_account/"
-      , "for_amsterdam/ported_static/stSystemOperationsTest/suicide_origin/"
-      , "for_amsterdam/ported_static/stTransactionTest/suicides_and_internal_call_suicides_bonus_gas_at_call/"
-      , "for_amsterdam/ported_static/stTransactionTest/suicides_and_internal_call_suicides_bonus_gas_at_call_failed/"
-      , "for_amsterdam/ported_static/stTransactionTest/suicides_and_internal_call_suicides_success/"
-      , "for_amsterdam/ported_static/stTransactionTest/suicides_stop_after_suicide/"
-      , "for_amsterdam/ported_static/stWalletTest/wallet_kill/"
       , "for_amsterdam/prague/eip2537_bls_12_381_precompiles/"
-      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs_2/pointer_resets_an_empty_code_account_with_storage.json"
-      , "for_amsterdam/shanghai/eip4895_withdrawals/withdrawals/self_destructing_account.json"
-      , "for_amsterdam/spurious_dragon/eip161_state_trie_clearing/touched_account_emptiness/selfdestruct_beneficiary_charge_after_precompile_touch.json"
       , "for_bpo2toamsterdamattime15k/amsterdam/eip8282_builder_execution_requests/"
       ]
     pendingVariants :: Map FilePath [Text]
     pendingVariants = Map.fromList
-      [ ("for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/top_frame_charges/initcode_selfdestruct_keeps_top_frame_state_charge.json",
-        [ "non" ])
-      , ("for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/value_moving_transactions/value_move_to_precompiles.json",
+      [ ("for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/value_moving_transactions/value_move_to_precompiles.json",
         [ "precompile_0x000000000000000000000000000000000000000a"
         , "precompile_0x000000000000000000000000000000000000000b"
         , "precompile_0x000000000000000000000000000000000000000c"
@@ -333,8 +210,6 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000010"
         , "precompile_0x0000000000000000000000000000000000000011"
         , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_cross_tx_balance_dependency.json",
-        [ "funding_method_selfdestruct" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_gas_limit_boundary.json",
         [ "below_boundary" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_gas_limit_boundary_storage_keys.json",
@@ -359,191 +234,12 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000010"
         , "precompile_0x0000000000000000000000000000000000000011"
         , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_create2_selfdestruct_then_recreate_same_block.json",
-        [ "with_balance" ])
-      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_delegation_pointer/account_state_gas_via_delegation_pointer.json",
-        [ "state_op_SELFDESTRUCT" ])
-      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_ordering/state_charge_oog_full_burn_no_state_credit.json",
-        [ "selfdestruct_beneficiary" ])
-      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/create_tx_selfdestruct_initcode_state_gas.json",
-        [ "value1_to_self", "value1_to_empty", "value1_to_existing" ])
-      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_new_beneficiary_charge_on_frame_failure.json",
-        [ "revert" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_system_calls/system_call_execution_boundary.json",
         [ "builder_exit", "builder_deposit" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_system_calls/system_call_execution_grant.json",
         [ "builder_exit", "builder_deposit" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_system_calls/system_call_reservoir_boundary.json",
         [ "builder_exit", "builder_deposit" ])
-      , ("for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/selfdestruct_no_burn/create_transaction_initcode_selfdestruct.json",
-        [ "kept" ])
-      , ("for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/selfdestruct_no_burn/selfdestructing_initcode_preserves_balance.json",
-        [ "post_send_opcode_SELFDESTRUCT-post_send_count_1"
-        , "post_send_opcode_SELFDESTRUCT-post_send_count_3"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-eoa-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_0]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALL-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-eoa-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-self-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_1-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_CALLCODE-post_send_count_3-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-no_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-revert-precompile-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE-initial_balance_1]"
-        , "[fork_Amsterdam-blockchain_test-success-precompile-with_storage-post_send_opcode_SELFDESTRUCT-post_send_count_0-create_opcode_CREATE2-initial_balance_1]" ])
       , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposits/builder_deposit_requests.json",
         [ "multiple_block_fee_increments", "single_block_single_builder_deposit_from_eoa"
         , "single_block_builder_deposit_below_raised_fee"
@@ -657,59 +353,6 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
       , ("for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/tx_entry_point.json",
         [ "-correct_proof-exact_gas]", "-correct_proof-extra_gas]" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/calling_from_new_contract_to_pre_existing_contract.json",
-        [ "selfdestruct_contract_initial_balance_1" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/calling_from_pre_existing_contract_to_new_contract.json",
-        [ "pre_existing_contract_initial_balance_1" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/create_and_destroy_multiple_contracts_same_tx.json",
-        [ "selfdestruct_contract_initial_balance_100000" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/create_multiple_contracts_destroy_one_then_destroy_other_next_tx.json",
-        [ "selfdestruct_contract_initial_balance_100000" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/create_selfdestruct_same_tx.json",
-        [ "selfdestruct_contract_initial_balance_100000"
-        , "multiple_calls_single_self_recipient", "multiple_calls_single_sendall_recipient"
-        , "multiple_calls_multiple_sendall_recipients"
-        , "multiple_calls_multiple_repeating_sendall_recipients_including_self" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/create_selfdestruct_same_tx_increased_nonce.json",
-        [ "multiple_calls_single beneficiary"
-        , "selfdestruct_contract_initial_balance_100000" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/parent_creates_child_selfdestruct_one.json",
-        [ "selfdestruct_contract_initial_balance_100000" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/recreate_self_destructed_contract_different_txs.json",
-        [ "selfdestruct_contract_initial_balance_100000" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/recursive_contract_creation_and_selfdestruct.json",
-        [ "selfdestruct_contract_initial_balance_100000" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/self_destructing_initcode.json",
-        [ "selfdestruct_contract_initial_balance_100000", "call_times_2" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/self_destructing_initcode_create_tx.json",
-        [ "tx_value_100000", "selfdestruct_contract_initial_balance_100000" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/selfdestruct_created_same_block_different_tx.json",
-        [ "call_times_10", "selfdestruct_contract_initial_balance_1" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct/selfdestruct_pre_existing.json",
-        [ "multiple_calls_single_sendall_recipient"
-        , "multiple_calls_multiple_sendall_recipients"
-        , "multiple_calls_multiple_repeating_sendall_recipients_including_self"
-        , "-selfdestruct_contract_initial_balance_100000-single_call]" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct_finalization/recreate_in_later_block.json",
-        [ "funded" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct_finalization/selfdestruct_clears_nonce_and_storage.json",
-        [ "funded" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct_finalization/selfdestruct_in_delegate_context.json",
-        [ "funded" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct_finalization/selfdestruct_sequences.json",
-        [ "funded", "case09_self_send", "case05_other_send", "case10_self_send_send"
-        , "case12_self_send_self", "case06_other_send_send", "case08_other_send_self"
-        , "case11_self_send_other", "case07_other_send_other" ])
-      , ("for_amsterdam/cancun/eip6780_selfdestruct/selfdestruct_finalization/selfdestruct_to_self_keeps_existing_balance.json",
-        [ "funded" ])
-      , ("for_amsterdam/constantinople/eip1052_extcodehash/extcodehash/extcodehash_after_selfdestruct.json",
-        [ "pre_existing" ])
-      , ("for_amsterdam/constantinople/eip1052_extcodehash/extcodehash/extcodehash_call_to_selfdestruct.json",
-        [ "-call_opcode_CALL-" ])
-      , ("for_amsterdam/constantinople/eip1052_extcodehash/extcodehash/extcodehash_empty_account_variants.json",
-        [ "selfdestruct" ])
-      , ("for_amsterdam/constantinople/eip1052_extcodehash/extcodehash/extcodehash_subcall_selfdestruct.json",
-        [ "pre_existing" ])
       , ("for_amsterdam/frontier/precompiles/precompiles/precompile_as_coinbase.json",
         [ "precompile_0x0000000000000000000000000000000000000100" ])
       , ("for_amsterdam/frontier/precompiles/precompiles/precompiles.json",
@@ -722,52 +365,8 @@ enabledCases index = do
         , "address_0x0000000000000000000000000000000000000010"
         , "address_0x0000000000000000000000000000000000000011"
         , "address_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/frontier/scenarios/scenarios/scenarios.json",
-        [ "test_program_program_SUICIDE" ])
       , ("for_amsterdam/frontier/validation/header/block_gas_limit_below_minimum.json",
         [ "minimum_minus_one" ])
-      , ("for_amsterdam/ported_static/stArgsZeroOneBalance/suicide_non_const/suicide_non_const.json",
-        [ "v1" ])
-      , ("for_amsterdam/ported_static/stBadOpcode/invalid_addr/invalid_addr.json",
-        [ "ok80", "ok81", "ok82", "ok83", "ok84" ])
-      , ("for_amsterdam/ported_static/stCallCodes/call_chain/three_level_call_chain_suicide_end.json",
-        [ "call_call_call", "callcode_call_call", "call_call_delegatecall"
-        , "callcode_callcode_call", "callcode_call_delegatecall"
-        , "callcode_delegatecall_call", "delegatecall_callcode_call"
-        , "callcode_callcode_delegatecall", "delegatecall_delegatecall_call"
-        , "callcode_delegatecall_delegatecall", "delegatecall_callcode_delegatecall"
-        , "delegatecall_delegatecall_delegatecall" ])
-      , ("for_amsterdam/ported_static/stCallCodes/call_chain/three_level_call_chain_suicide_end_with_value.json",
-        [ "call_call_call", "callcode_call_call", "call_call_delegatecall"
-        , "callcode_callcode_call", "callcode_call_delegatecall"
-        , "callcode_delegatecall_call", "delegatecall_callcode_call"
-        , "callcode_callcode_delegatecall", "delegatecall_delegatecall_call"
-        , "callcode_delegatecall_delegatecall", "delegatecall_callcode_delegatecall"
-        , "delegatecall_delegatecall_delegatecall" ])
-      , ("for_amsterdam/ported_static/stCallCodes/call_chain/three_level_call_chain_suicide_middle.json",
-        [ "call_call_call", "callcode_call_call", "-call_callcode_call]"
-        , "call_call_delegatecall", "-call_callcode_callcode]", "-call_delegatecall_call]"
-        , "callcode_call_delegatecall", "-call_callcode_delegatecall]"
-        , "-call_delegatecall_callcode]", "-call_delegatecall_delegatecall]" ])
-      , ("for_amsterdam/ported_static/stCallCodes/call_chain/two_level_call_chain_suicide_end.json",
-        [ "-call_call]", "-call_callcode]", "-call_delegatecall]" ])
-      , ("for_amsterdam/ported_static/stCallCreateCallCodeTest/create_fail_balance_too_low/create_fail_balance_too_low.json",
-        [ "v0" ])
-      , ("for_amsterdam/ported_static/stCallCreateCallCodeTest/create_init_oo_gfor_create/create_init_oo_gfor_create.json",
-        [ "g1" ])
-      , ("for_amsterdam/ported_static/stCreate2/create2_init_codes/create2_init_codes.json",
-        [ "d6" ])
-      , ("for_amsterdam/ported_static/stCreate2/create2_smart_init_code/create2_smart_init_code.json",
-        [ "d0" ])
-      , ("for_amsterdam/ported_static/stCreate2/create2_suicide/create2_suicide.json",
-        [ "d2", "d3", "d6", "d7" ])
-      , ("for_amsterdam/ported_static/stEIP1559/base_fee_diff_places_osaka/base_fee_diff_places.json",
-        [ "d23" ])
-      , ("for_amsterdam/ported_static/stEIP1559/gas_price_diff_places_osaka/gas_price_diff_places.json",
-        [ "d23" ])
-      , ("for_amsterdam/ported_static/stEIP2930/varied_context/varied_context.json",
-        [ "callReadSuicideValid", "callWriteSuicideValid", "callReadSuicideInvalid"
-        , "callWriteSuicideInvalid" ])
       , ("for_amsterdam/ported_static/stPreCompiledContracts/precomps_eip2929_cancun/precomps_eip2929_cancun.json",
         [ "yes23", "yes27", "yes38", "yes41", "yes52", "yes63", "yes74", "yes85", "yes96"
         , "yes107", "yes118", "yes129", "yes140", "yes151", "yes162", "yes173", "-yes10]"
@@ -779,24 +378,6 @@ enabledCases index = do
         , "yes_from_prague101", "yes_from_prague102", "yes_from_prague103"
         , "yes_from_prague104", "-yes_from_prague10]", "-yes_from_prague11]"
         , "-yes_from_prague12]", "-yes_from_prague13]", "all_then_yes_from_prague1" ])
-      , ("for_amsterdam/ported_static/stRefundTest/refund_call_to_suicide_no_storage/refund_call_to_suicide_no_storage.json",
-        [ "d1" ])
-      , ("for_amsterdam/ported_static/stRefundTest/refund_call_to_suicide_storage/refund_call_to_suicide_storage.json",
-        [ "d1" ])
-      , ("for_amsterdam/ported_static/stRefundTest/refund_call_to_suicide_twice/refund_call_to_suicide_twice.json",
-        [ "d1" ])
-      , ("for_amsterdam/ported_static/stRefundTest/refund_suicide50procent_cap/refund_suicide50procent_cap.json",
-        [ "full_grant" ])
-      , ("for_amsterdam/ported_static/stSpecialTest/eoa_empty_paris/origin_empty_paris.json",
-        [ "tx_value_0", "gas_limit_reduction_1" ])
-      , ("for_amsterdam/ported_static/stStaticCall/static_refund_call_to_suicide_twice/static_refund_call_to_suicide_twice.json",
-        [ "d1" ])
-      , ("for_amsterdam/ported_static/stSystemOperationsTest/double_selfdestruct_touch_paris/double_selfdestruct_touch_paris.json",
-        [ "tx_value_1", "tx_value_2" ])
-      , ("for_amsterdam/ported_static/stTransactionTest/opcodes_transaction_init/opcodes_transaction_init.json",
-        [ "selfdestruct" ])
-      , ("for_amsterdam/ported_static/vmTests/suicide/suicide.json",
-        [ "caller", "random" ])
       , ("for_amsterdam/prague/eip7685_general_purpose_el_requests/multi_type_requests/invalid_multi_type_requests.json",
         [ "single_builderexit_empty_requests_list"
         , "single_builderdeposit_empty_requests_list" ])
@@ -1164,11 +745,6 @@ enabledCases index = do
         , "withdrawal_from_contract+deposit_from_contract+consolidation_from_contract+builderexit_from_contract+builderdeposit_from_contract" ])
       , ("for_amsterdam/prague/eip7685_general_purpose_el_requests/multi_type_requests/withdrawals_credited_before_request_system_call.json",
         [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destruct.json",
-        [ "balance_1-external_sendall_recipient_True"
-        , "tx_value_1-balance_0-external_sendall_recipient_True" ])
-      , ("for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destructing_account_deployed_in_same_tx.json",
-        [ "balance_1-external_sendall_recipient_True" ])
       , ("for_amsterdam/prague/eip7702_set_code_tx/set_code_txs_2/call_to_precompile_in_pointer_context.json",
         [ "precompile_0x000000000000000000000000000000000000000a"
         , "precompile_0x000000000000000000000000000000000000000b"
@@ -1210,54 +786,6 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
         , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
         , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-funded_False-touch_zero_value_call" ])
-      , ("for_amsterdam/tangerine_whistle/eip150_operation_gas_costs/eip150_selfdestruct/initcode_selfdestruct_to_self.json",
-        [ "has_balance" ])
-      , ("for_amsterdam/tangerine_whistle/eip150_operation_gas_costs/eip150_selfdestruct/selfdestruct_send_to_sender.json",
-        [ "has_balance" ])
-      , ("for_amsterdam/tangerine_whistle/eip150_operation_gas_costs/eip150_selfdestruct/selfdestruct_state_access_boundary.json",
-        [ "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-same_tx-cold-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-same_tx-warm-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-pre_deploy-cold-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-pre_deploy-warm-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-same_tx-cold-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-same_tx-warm-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-same_tx-cold-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-same_tx-warm-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-pre_deploy-cold-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-pre_deploy-warm-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-pre_deploy-cold-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-pre_deploy-warm-contract-exact_gas]" ])
-      , ("for_amsterdam/tangerine_whistle/eip150_operation_gas_costs/eip150_selfdestruct/selfdestruct_to_account.json",
-        [ "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-same_tx-cold-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-same_tx-warm-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-same_tx-cold-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-same_tx-warm-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-pre_deploy-cold-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-pre_deploy-warm-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-pre_deploy-cold-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-pre_deploy-warm-eoa-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-same_tx-cold-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-same_tx-warm-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-same_tx-cold-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-same_tx-warm-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-pre_deploy-cold-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-pre_deploy-warm-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-same_tx-cold-eoa-exact_gas_minus_1]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-same_tx-warm-eoa-exact_gas_minus_1]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-pre_deploy-cold-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-alive_beneficiary-has_balance-pre_deploy-warm-contract-exact_gas]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-pre_deploy-cold-eoa-exact_gas_minus_1]"
-        , "[fork_Amsterdam-blockchain_test-dead_beneficiary-has_balance-pre_deploy-warm-eoa-exact_gas_minus_1]" ])
-      , ("for_amsterdam/tangerine_whistle/eip150_operation_gas_costs/eip150_selfdestruct/selfdestruct_to_precompile.json",
-        [ "dead_beneficiary-has_balance", "-has_balance-same_tx-exact_gas]"
-        , "-has_balance-pre_deploy-exact_gas]" ])
-      , ("for_amsterdam/tangerine_whistle/eip150_operation_gas_costs/eip150_selfdestruct/selfdestruct_to_precompile_state_access_boundary.json",
-        [ "-alive_beneficiary-has_balance-same_tx-exact_gas]"
-        , "-alive_beneficiary-has_balance-pre_deploy-exact_gas]" ])
-      , ("for_amsterdam/tangerine_whistle/eip150_operation_gas_costs/eip150_selfdestruct/selfdestruct_to_self.json",
-        [ "-same_tx-has_balance-exact_gas]" ])
-      , ("for_amsterdam/tangerine_whistle/eip150_operation_gas_costs/eip150_selfdestruct/selfdestruct_to_system_contract.json",
-        [ "-has_balance-same_tx-exact_gas]", "-has_balance-pre_deploy-exact_gas]" ])
       ]
 
 -- Parse cases separately so an unsupported block or malformed transaction

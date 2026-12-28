@@ -1295,31 +1295,26 @@ exec1 conf = do
           case stk of
             [] -> underrun
             (Args1 xTo' _) -> forceAddr xTo' (unexpectedSymArgW "SELFDESTRUCT") $ \case
-              -- whether the beneficiary exists may only be known on chain
-              xTo@(LitAddr _) -> fetchAccount xTo $ \_ -> do
-                cc <- gets (.tx.subState.createdContracts)
-                let createdThisTr = self `member` cc
-                acc <- accessAccountForGas xTo
-                recipientExists <- gets (accountExists xTo)
-                let cost = if acc then 0 else g_cold_account_access
-                    funds = this.balance
-                branch conf.maxDepth (Expr.iszero $ Expr.eq funds (Lit 0)) $ \hasFunds -> do
-                  let c_new = if (not recipientExists) && hasFunds
-                              then g_selfdestruct_newaccount
-                              else 0
-                  burn (g_selfdestruct + c_new + cost) $ do
-                    when (createdThisTr || isCreation this.code) $ do
-                      selfdestruct self
-                    touchAccount xTo
-
-                    if hasFunds
-                    then fetchAccount xTo $ \_ -> do
-                      when (createdThisTr || xTo /= self) $ do
-                        #env % #contracts % ix xTo % #balance %= (Expr.add funds)
-                        assign (#env % #contracts % ix self % #balance) (Lit 0)
-                      doStop
-                    else
-                      doStop
+              beneficiary@(LitAddr _) -> do
+                warm <- accessAccountForGas beneficiary
+                -- The base charge precedes any beneficiary read. A new
+                -- leaf also pays for a write before drawing state gas.
+                let cost = g_selfdestruct + if warm then 0 else g_cold_account_access
+                burn cost $ fetchAccount beneficiary $ \recipient -> do
+                  let created = member self vm.tx.subState.createdContracts || isCreation this.code
+                      sweep = do
+                        when created (selfdestruct self)
+                        touchAccount beneficiary
+                        when (self /= beneficiary) $ do
+                          modify' (recordTransfer self beneficiary this.balance)
+                          #env % #contracts % ix beneficiary % #balance %= Expr.add this.balance
+                          assign (#env % #contracts % ix self % #balance) (Lit 0)
+                        doStop
+                  if accountEmpty recipient
+                  then branch conf.maxDepth (Expr.iszero this.balance) $ \zero ->
+                    if zero then sweep else burn g_account_write $
+                      chargeStateGas StateGas.newAccountCost sweep
+                  else sweep
               a -> unexpectedSymArg "trying to self destruct to a symbolic address" [a]
 
         OpRevert -> {-# SCC "OpRevert" #-}
@@ -1905,17 +1900,16 @@ finalize = do
     payRefunds
     use (#block % #coinbase) >>= touchAccount
 
-  -- perform state trie clearing (EIP 161), of selfdestructs
-  -- and touched accounts. addresses are cleared if they have
-  --    a) selfdestructed, or
-  --    b) been touched and
-  --    c) are empty.
-  -- (see Yellow Paper "Accrued Substate")
-  --
-  -- remove any destructed addresses
-  destroyedAddresses <- use (#tx % #subState % #selfdestructs)
-  modifying (#env % #contracts)
-    (Map.filterWithKey (\k _ -> (k `notElem` destroyedAddresses)))
+  -- EIP-8246: only contracts marked for deletion lose their code,
+  -- nonce and storage. Funds still present after the fee payment (a
+  -- self-beneficiary, later transfers or a coinbase tip) survive.
+  destroyed <- use (#tx % #subState % #selfdestructs)
+  let clear :: Contract -> Maybe Contract
+      clear c
+        | maybeLitWordSimp c.balance == Just 0 = Nothing
+        | otherwise = Just (emptyContract & #balance .~ c.balance)
+  modifying (#env % #contracts) $ \world ->
+    foldl' (\acc addr -> Map.update clear addr acc) world destroyed
   -- then, clear any remaining empty and touched addresses
   touchedAddresses <- use (#tx % #subState % #touchedAccounts)
   modifying (#env % #contracts)

@@ -13,7 +13,6 @@ data FeeSchedule n = FeeSchedule
   , g_storage_write :: n
   , r_sclear :: n
   , g_selfdestruct :: n
-  , g_selfdestruct_newaccount :: n
   , r_selfdestruct :: n
   , g_create :: n
   , g_account_write :: n
@@ -66,7 +65,6 @@ feeSchedule = FeeSchedule
   , g_storage_write = 10000
   , r_sclear = 11616
   , g_selfdestruct = 5000
-  , g_selfdestruct_newaccount = 25000
   , r_selfdestruct = 24000
   , g_create = 12000
   , g_account_write = 9000
