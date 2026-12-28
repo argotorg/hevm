@@ -122,7 +122,21 @@ systemCalls = testGroup "checked system calls"
       result <- run world >>= either (assertFailure . show) pure
       result.requests @?= expected
       result.receipts @?= []
+      result.blockAccessList @?= bal
       Map.keys result.chain.accounts @?= Map.keys world
+  , testCase "header commitment is mandatory without a sidecar" $ do
+      result <- apply world Nothing 0
+      case result of
+        Left (Block.BadAccessListHash 0 actual) -> actual @?= keccak' bal
+        _ -> assertFailure "did not check the computed access-list commitment"
+  , testCase "checked access list includes both unchecked system targets" $ do
+      let missing = rlpList []
+      result <- apply world (Just missing) (keccak' missing)
+      case result of
+        Left (Block.BadAccessList supplied actual) -> do
+          supplied @?= keccak' missing
+          actual @?= keccak' bal
+        _ -> assertFailure "used the sidecar in place of the computed list"
   , testCase "no injected code, even on an otherwise empty block" $
       forM_ targets $ \addr -> run (Map.delete (LitAddr addr) world) >>= \case
         Left (Block.MissingSystemCode missing) -> missing @?= addr
@@ -147,7 +161,8 @@ systemCalls = testGroup "checked system calls"
     -- Only six account reads, including the two unchecked targets.
     bal = rlpList [List (rlpAddrFull addr : replicate 5 (List []))
                   | addr <- sort (beaconRootsAddress : historyStorageAddress : targets)]
-    run accounts = do
+    run accounts = apply accounts (Just bal) (keccak' bal)
+    apply accounts supplied hash = do
       root <- either assertFailure pure (stateRoot accounts)
       let parent = Header.Header
             { Header.parentHash = 0, Header.uncleHash = keccak' (rlpList []), Header.coinbase = 0
@@ -160,9 +175,9 @@ systemCalls = testGroup "checked system calls"
             , Header.extension = Just (Header.HeaderExtension (keccak' (rlpList [])) 0) }
           child = parent { Header.parentHash = Header.headerHash parent, Header.number = 1, Header.timestamp = 12
                          , Header.requestsHash = requestsHash expected
-                         , Header.extension = Just (Header.HeaderExtension (keccak' bal) 1) }
+                         , Header.extension = Just (Header.HeaderExtension hash 1) }
       runApp $ Block.applyBlock amsterdamBlobSchedule (Block.genesis 1 parent accounts)
-        (Block.ExecutionBlock child [] [])
+        (Block.ExecutionBlock child [] [] supplied)
 
 -- execution-specs tests@v21.0.3: test_valid_multi_type_requests
 -- [fork_Amsterdam-consolidation_from_eoa+deposit_from_eoa+withdrawal_from_eoa+

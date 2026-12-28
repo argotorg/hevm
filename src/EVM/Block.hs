@@ -16,12 +16,15 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Word (Word64)
 import Optics.Core
 
 import EVM (accountEmpty, gasSettlement, codeEmpty, defaultVMOpts, makeVm)
 import EVM.Blob qualified as Blob
 import EVM.Block.Header
+import EVM.BlockAccessList qualified as BAL
 import EVM.Commitments
 import EVM.Effects (App)
 import EVM.Fetch (noRpcConcreteFetcher)
@@ -56,12 +59,16 @@ data ExecutionBlock = ExecutionBlock
   { header :: Header
   , transactions :: [Transaction]
   , withdrawals :: [Withdrawal]
+  -- The sidecar, when supplied, is checked against execution, never
+  -- used to decide which accounts to read or how to change them.
+  , suppliedAccessList :: Maybe ByteString
   } deriving Show
 
 data BlockResult = BlockResult
   { chain :: Chain
   , receipts :: [ByteString]
   , requests :: [ByteString]
+  , blockAccessList :: ByteString
   }
 
 data BlockError
@@ -79,6 +86,10 @@ data BlockError
   | BadStateRoot W256 W256
   | BadReceiptsRoot W256 W256
   | BadBloom
+  | BadAccessListOrder
+  | BadAccessList W256 W256
+  | BadAccessListHash W256 W256
+  | AccessListLimitExceeded Word64
   | BadGasUsed Word64 Word64
   | BadBlobGasUsed Word64 Word64
   -- Not a protocol rejection. Never accept this for an invalid block.
@@ -99,7 +110,7 @@ decodeBlock bytes = do
             else Left (BadHeader InvalidHeaderFormat)
         _ -> pure ()
       first BadEncoding $ ExecutionBlock <$> decodeHeader h
-        <*> traverse decodeTransaction txs <*> traverse withdrawal ws
+        <*> traverse decodeTransaction txs <*> traverse withdrawal ws <*> pure Nothing
     _ -> Left (BadEncoding "Expected header, transactions, ommers and withdrawals")
   where
     withdrawal (List [i, v, BS a, amount]) | BS.length a == 20 =
@@ -125,6 +136,7 @@ data BlockContext = BlockContext
   { options :: VMOpts Concrete
   , ancestors :: Map W256 W256
   , admission :: TxContext
+  , expectedAccessListHash :: W256
   }
 
 blockContext :: Blob.BlobSchedule -> Chain -> Header -> Either BlockError BlockContext
@@ -154,7 +166,7 @@ blockContext schedule parent header = do
         , stateGasAvailable = header.gasLimit
         , blobGasAvailable = Blob.gasPerBlob * schedule.maxBlobs
         }
-  pure BlockContext{ancestors = parent.ancestors, ..}
+  pure BlockContext{ancestors = parent.ancestors, expectedAccessListHash = extension.blockAccessListHash, ..}
 
 type Transition m = ExceptT BlockError m
 
@@ -177,10 +189,22 @@ runMessage vm = do
   -- Neither those nor other touched empty accounts belong in the trie.
   pure $ result & #env % #contracts %~ Map.filter (not . accountEmpty)
 
+-- The final world alone cannot tell us which slots were read, or
+-- which addresses were accessed on a path that later failed.
+type Accesses = (Set (Expr EAddr), Set (Expr EAddr, W256))
+
+accesses :: VM Concrete -> Accesses
+accesses vm = (vm.tx.accountReads, vm.tx.slotReads)
+
+recordIndex :: Monad m => Word64 -> World -> World -> Accesses
+            -> BAL.Builder -> Transition m BAL.Builder
+recordIndex i before after (addresses, slots) builder =
+  liftEither $ first ExecutionFailure $ BAL.recordIndex i before after addresses slots builder
+
 data SystemCall = Checked | Unchecked deriving Eq
 
 systemCall :: App m => BlockContext -> SystemCall -> Addr -> ByteString -> World
-           -> Transition m (World, ByteString)
+           -> Transition m (World, ByteString, Accesses)
 systemCall context mode address input accounts = do
   let target = LitAddr address
       contract = Map.findWithDefault newAccount target accounts
@@ -199,9 +223,9 @@ systemCall context mode address input accounts = do
   prepared <- liftIO $ stToIO $ initSystemCall vm
   result <- runMessage prepared
   case result.result of
-    Just (VMSuccess (ConcreteBuf output)) -> pure (result.env.contracts, output)
+    Just (VMSuccess (ConcreteBuf output)) -> pure (result.env.contracts, output, accesses result)
     Just (VMFailure err)
-      | mode == Unchecked -> pure (accounts, mempty)
+      | mode == Unchecked -> pure (accounts, mempty, accesses result)
       | otherwise -> throwError (SystemCallFailed address err)
     _ -> throwError (ExecutionFailure "Incomplete system call")
 
@@ -215,6 +239,7 @@ data Body = Body
   , blobGasUsed :: !Word64
   , receipts :: [ByteString]
   , logs :: [[ConcreteLog]]
+  , builder :: !BAL.Builder
   }
 
 processTx :: App m => BlockContext -> Body -> (Int, Transaction) -> Transition m Body
@@ -241,8 +266,11 @@ processTx context body (index, tx) = do
   let settlement = gasSettlement result
       used = body.cumulativeGas + settlement.userGas
       receipt = encodeReceipt (txTypeByte tx.txtype) success used logs
+  builder <- recordIndex (fromIntegral index + 1) body.accounts result.env.contracts
+    (accesses result) body.builder
   pure Body
     { accounts = result.env.contracts
+    , builder
     , cumulativeGas = used
     , executionGas = body.executionGas + settlement.executionGas
     , stateGas = body.stateGas + settlement.stateGas
@@ -255,22 +283,31 @@ applyBlock :: App m => Blob.BlobSchedule -> Chain -> ExecutionBlock -> m (Either
 applyBlock schedule parent block = runExceptT $ do
   let header = block.header
   context <- liftEither $ blockContext schedule parent header
-  (beacons, _) <- systemCall context Unchecked beaconRootsAddress
+  (beacons, _, beaconReads) <- systemCall context Unchecked beaconRootsAddress
     (word256Bytes header.parentBeaconBlockRoot) parent.accounts
-  (start, _) <- systemCall context Unchecked historyStorageAddress
+  (start, _, historyReads) <- systemCall context Unchecked historyStorageAddress
     (word256Bytes header.parentHash) beacons
-  body <- foldM (processTx context) (Body start 0 0 0 0 [] []) (zip [0..] block.transactions)
+  initial <- recordIndex 0 parent.accounts start (beaconReads <> historyReads) BAL.empty
+  body <- foldM (processTx context) (Body start 0 0 0 0 [] [] initial) (zip [0..] block.transactions)
   let withdrawn = foldl' creditWithdrawal body.accounts block.withdrawals
       receipts = reverse body.receipts
       logs = concat (reverse body.logs)
   deposits <- liftEither $ first BadDeposit $ parseDepositRequests logs
-  (afterExits, exits) <- systemCall context Checked withdrawalRequestAddress mempty withdrawn
-  (afterConsolidations, consolidations) <- systemCall context Checked consolidationRequestAddress mempty afterExits
-  (afterDeposits, builderDeposits) <- systemCall context Checked builderDepositContractAddress mempty afterConsolidations
-  (accounts, builderExits) <- systemCall context Checked builderExitContractAddress mempty afterDeposits
+  (afterExits, exits, exitReads) <- systemCall context Checked withdrawalRequestAddress mempty withdrawn
+  (afterConsolidations, consolidations, consolidationReads) <- systemCall context Checked consolidationRequestAddress mempty afterExits
+  (afterDeposits, builderDeposits, depositReads) <- systemCall context Checked builderDepositContractAddress mempty afterConsolidations
+  (accounts, builderExits, builderExitReads) <- systemCall context Checked builderExitContractAddress mempty afterDeposits
   let requests = executionRequests deposits exits consolidations builderDeposits builderExits
       receiptRoot = orderedTrieRoot receipts
-  let gasUsed = max body.executionGas body.stateGas
+      -- All withdrawals (including zero amounts) and the four request
+      -- calls share one index. Retain their union of reads but only
+      -- the net changes from the last user transaction to the end.
+      withdrawalReads = (Set.fromList [LitAddr a | Withdrawal _ _ a _ <- block.withdrawals], mempty)
+      postReads = withdrawalReads <> exitReads <> consolidationReads <> depositReads <> builderExitReads
+      gasUsed = max body.executionGas body.stateGas
+  builder <- recordIndex (fromIntegral (length receipts) + 1) body.accounts accounts postReads body.builder
+  unless (BAL.withinLimit header.gasLimit builder) $
+    throwError (AccessListLimitExceeded (BAL.itemCount builder))
   unless (header.gasUsed == gasUsed) $ throwError (BadGasUsed header.gasUsed gasUsed)
   liftEither $ first BadHeader $ validateDeclaredBlobGas schedule header
   unless (header.blobGasUsed == body.blobGasUsed) $
@@ -284,8 +321,27 @@ applyBlock schedule parent block = runExceptT $ do
   unless (header.bloom == logsBloom logs) $ throwError BadBloom
   root <- liftEither $ first ExecutionFailure $ stateRoot accounts
   unless (header.stateRoot == root) $ throwError (BadStateRoot header.stateRoot root)
+  let blockAccessList = BAL.encode builder
+      actualHash = keccak' blockAccessList
+  case block.suppliedAccessList of
+    Just supplied | supplied /= blockAccessList -> do
+      when (sameEntries supplied blockAccessList) $ throwError BadAccessListOrder
+      throwError (BadAccessList (keccak' supplied) actualHash)
+    _ -> pure ()
+  unless (actualHash == context.expectedAccessListHash) $
+    throwError (BadAccessListHash context.expectedAccessListHash actualHash)
   let n = fromIntegral header.number
       history = Map.insert n (headerHash header) parent.ancestors
       ancestors = if n >= 256 then Map.delete (n - 256) history else history
       chain = Chain {chainId = parent.chainId, tip = header, ..}
   pure BlockResult{..}
+
+-- On a mismatch, distinguish ordering or duplication of otherwise
+-- correct account entries (block format) from different content. In
+-- particular, appending a phantom account can also break the order,
+-- but it changes the set of entries and is an invalid access list.
+sameEntries :: ByteString -> ByteString -> Bool
+sameEntries a b = case (decodeRLP a, decodeRLP b) of
+  (Right (List xs), Right (List ys)) ->
+    Set.fromList (map rlpencode xs) == Set.fromList (map rlpencode ys)
+  _ -> False

@@ -1,6 +1,6 @@
--- | Decoded JSON expectations for valid blockchain fixtures. Neither block RLP
--- nor the block access list is an input to the JSON expectations below.
-module EVM.Test.BlockExpectations (parseHeader, ExpectedBlock, checkBlock) where
+-- | Decoded JSON expectations and the separately supplied access list.
+-- Neither supplies any transaction or state to the block executor.
+module EVM.Test.BlockExpectations (parseHeader, parseAccessList, ExpectedBlock, checkBlock) where
 
 import Control.Monad (forM_, unless, when, zipWithM)
 import Data.Aeson (FromJSON(..), (.:), (.:!))
@@ -14,6 +14,7 @@ import Data.Word (Word64)
 
 import EVM.Block.Header (Header(..), HeaderExtension(..), headerHash)
 import EVM.Commitments (ConcreteLog(..), encodeReceipt, logsBloom)
+import EVM.RLP (RLP(..), rlpAddrFull, rlpList, rlpWord256)
 import EVM.Transaction (Transaction, TxType(..))
 import EVM.Transaction qualified as Tx
 import EVM.Types (Addr, ByteStringS(..), W256, fromBE, keccak', word)
@@ -56,6 +57,31 @@ uint value = do
 
 field :: JSON.Object -> JSON.Key -> (JSON.Value -> JSON.Parser a) -> JSON.Parser a
 field obj key parse = JSON.explicitParseField parse obj key
+
+-- Preserve the supplied ordering and all duplicates. This is a separate
+-- input (not in the block RLP), including in negative fixtures. Encode
+-- it directly from JSON, independently of the execution-side builder.
+parseAccessList :: JSON.Object -> JSON.Parser ByteString
+parseAccessList obj = rlpList <$> field obj "blockAccessList" (JSON.listParser entry)
+  where
+    entry = JSON.withObject "AccountChanges" $ \account ->
+      List <$> sequence
+        [ rlpAddrFull <$> field account "address" address
+        , items account "storageChanges" storageChange
+        , items account "storageReads" scalar
+        , changes account "balanceChanges" "postBalance" scalar
+        , changes account "nonceChanges" "postNonce" scalar
+        , changes account "codeChanges" "newCode" (fmap BS . bytes)
+        ]
+    storageChange = JSON.withObject "StorageChanges" $ \change ->
+      List <$> sequence
+        [ field change "slot" scalar
+        , changes change "slotChanges" "postValue" scalar
+        ]
+    scalar = fmap rlpWord256 . uint
+    items o key parser = List <$> field o key (JSON.listParser parser)
+    changes o key value parse = items o key $ JSON.withObject "Change" $ \change ->
+      List <$> sequence [field change "blockAccessIndex" scalar, field change value parse]
 
 parseHeader :: JSON.Value -> JSON.Parser Header
 parseHeader = JSON.withObject "FixtureHeader" $ \obj -> do

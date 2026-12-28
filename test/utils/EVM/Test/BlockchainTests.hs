@@ -47,15 +47,19 @@ data Case = Case
   , post :: World
   }
 
-data FixtureBlock = FixtureBlock ByteString (Either Text ExpectedBlock)
+data FixtureBlock = FixtureBlock ByteString (Maybe ByteString) (Either Text ExpectedBlock)
 
 instance FromJSON FixtureBlock where
   parseJSON = JSON.withObject "block" $ \obj -> do
     ByteStringS bytes <- obj .: "rlp"
-    expected <- obj .:? "expectException" >>= \case
-      Just reason -> pure (Left reason)
-      Nothing -> Right <$> parseJSON (JSON.Object obj)
-    pure (FixtureBlock bytes expected)
+    (sidecar, expected) <- obj .:? "expectException" >>= \case
+      Just reason -> do
+        -- Invalid RLP cases may lack a decoded object altogether. If
+        -- present, take only the sidecar, never a decoded block field.
+        sidecar <- traverse parseAccessList =<< obj .:? "rlp_decoded"
+        pure (sidecar, Left reason)
+      Nothing -> (,) <$> (Just <$> parseAccessList obj) <*> (Right <$> parseJSON (JSON.Object obj))
+    pure (FixtureBlock bytes sidecar expected)
 
 instance FromJSON Case where
   parseJSON = JSON.withObject "blockchain case" $ \obj -> do
@@ -172,14 +176,12 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 2167) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 2019) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
     pending =
-      [ "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_system_call_reads/bal_invalid_phantom_read_on_request_predeploy.json"
-      , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/call_opcode_types.json"
+      [ "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/call_opcode_types.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/external_vectors.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/invalid_inputs.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/valid_inputs.json"
@@ -200,10 +202,6 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000010"
         , "precompile_0x0000000000000000000000000000000000000011"
         , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_gas_limit_boundary.json",
-        [ "below_boundary" ])
-      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_gas_limit_boundary_storage_keys.json",
-        [ "below_boundary" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_precompile_call_opcode.json",
         [ "precompile_0x000000000000000000000000000000000000000a"
         , "precompile_0x000000000000000000000000000000000000000b"
@@ -224,6 +222,8 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000010"
         , "precompile_0x0000000000000000000000000000000000000011"
         , "precompile_0x0000000000000000000000000000000000000100" ])
+      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_account.json",
+        [ "scenario_precompile" ])
       , ("for_amsterdam/berlin/eip2929_gas_cost_increases/call/call_precompile_range_boundaries.json",
         [ "address_0x0000000000000000000000000000000000000011"
         , "address_0x0000000000000000000000000000000000000100" ])
@@ -290,8 +290,6 @@ enabledCases index = do
         , "address_0x0000000000000000000000000000000000000010"
         , "address_0x0000000000000000000000000000000000000011"
         , "address_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/frontier/validation/header/block_gas_limit_below_minimum.json",
-        [ "minimum_minus_one" ])
       , ("for_amsterdam/ported_static/stPreCompiledContracts/precomps_eip2929_cancun/precomps_eip2929_cancun.json",
         [ "yes23", "yes27", "yes38", "yes41", "yes52", "yes63", "yes74", "yes85", "yes96"
         , "yes107", "yes118", "yes129", "yes140", "yes151", "yes162", "yes173", "-yes10]"
@@ -399,14 +397,14 @@ runVMTest fixture = do
   check (headerHash chain.tip == fixture.lastHash) "Last block hash mismatch"
   liftIO $ compareWorld fixture.post chain.accounts
   where
-    step chain (FixtureBlock bytes expectation) = do
+    step chain (FixtureBlock bytes sidecar expectation) = do
       outcome <- case decodeBlock bytes of
         Left err -> pure (Left err)
         Right block -> do
           let network = scheduleAt fixture.network block.header.timestamp
           schedule <- maybe (liftIO $ assertFailure ("Missing blob schedule: " <> Text.unpack network))
                             pure (Map.lookup network fixture.blobSchedules)
-          result <- applyBlock schedule chain block
+          result <- applyBlock schedule chain block{suppliedAccessList = sidecar}
           pure ((block,) <$> result)
       case (expectation, outcome) of
         (Left reason, Left err)
@@ -483,6 +481,10 @@ matchesException reason err = any (`elem` Text.splitOn "|" reason) (names err)
       SystemCallFailed{} -> block "SYSTEM_CONTRACT_CALL_FAILED"
       BadDeposit _ -> block "INVALID_DEPOSIT_EVENT_LAYOUT"
       BadRequests _ -> block "INVALID_REQUESTS"
+      BadAccessListOrder -> block "INCORRECT_BLOCK_FORMAT"
+      BadAccessList{} -> block "INVALID_BLOCK_ACCESS_LIST"
+      BadAccessListHash{} -> block "INVALID_BAL_HASH"
+      AccessListLimitExceeded{} -> block "BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED"
       BadWithdrawalsRoot -> block "INVALID_WITHDRAWALS_ROOT"
       BadGasUsed{} -> block "INVALID_GAS_USED"
       BadBlobGasUsed{} -> block "INCORRECT_BLOB_GAS_USED"
