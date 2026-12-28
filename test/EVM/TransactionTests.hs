@@ -348,6 +348,18 @@ tests = testGroup "Transaction admission"
       blocked.state.reservoir @?= StateGas.open 2
       (blocked.env.contracts Map.! target).balance @?= Lit 0
       (blocked.env.contracts Map.! payer).nonce @?= Just 1
+  , testCase "system calls commit writes without processing transaction deletions" $ do
+      -- CREATE a child whose initcode executes ADDRESS; SELFDESTRUCT.
+      let code = runtime "\x61\x30\xff\x5f\x52\x60\x02\x60\x1e\x5f\xf0\x50\x00"
+          child = Concrete.createAddress 42 0
+      vm <- stToIO $ EVM.makeVm (EVM.defaultVMOpts @Concrete)
+        { contract = code, address = LitAddr 42, gas = 300000, gaslimit = 300000 }
+      result <- stToIO (initSystemCall vm) >>= execute
+      case result.result of
+        Just VMSuccess{} -> pure ()
+        other -> assertFailure (show other)
+      result.tx.subState.selfdestructs @?= [child]
+      (result.env.contracts Map.! child).nonce @?= Just 1
   , testCase "standalone VM setup does not charge for a fresh recipient" $ do
       vm <- stToIO $ EVM.makeVm (EVM.defaultVMOpts @Concrete)
         { origin = payer, caller = payer, address = LitAddr 42, value = Lit 1

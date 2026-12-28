@@ -1295,7 +1295,7 @@ exec1 conf = do
           case stk of
             [] -> underrun
             (Args1 xTo' _) -> forceAddr xTo' (unexpectedSymArgW "SELFDESTRUCT") $ \case
-              beneficiary@(LitAddr _) -> do
+              beneficiary | beneficiary == self || isJust (maybeLitAddrSimp beneficiary) -> do
                 warm <- accessAccountForGas beneficiary
                 -- The base charge precedes any beneficiary read. A new
                 -- leaf also pays for a write before drawing state gas.
@@ -1900,16 +1900,17 @@ finalize = do
     payRefunds
     use (#block % #coinbase) >>= touchAccount
 
-  -- EIP-8246: only contracts marked for deletion lose their code,
-  -- nonce and storage. Funds still present after the fee payment (a
-  -- self-beneficiary, later transfers or a coinbase tip) survive.
-  destroyed <- use (#tx % #subState % #selfdestructs)
-  let clear :: Contract -> Maybe Contract
-      clear c
-        | maybeLitWordSimp c.balance == Just 0 = Nothing
-        | otherwise = Just (emptyContract & #balance .~ c.balance)
-  modifying (#env % #contracts) $ \world ->
-    foldl' (\acc addr -> Map.update clear addr acc) world destroyed
+    -- EIP-8246: clear code, nonce and storage after fee payment.
+    -- A self-beneficiary, later transfers or a coinbase tip survive.
+    -- System messages commit their writes but do not process the
+    -- transaction's deletion list (EELS process_unchecked_system_transaction).
+    destroyed <- use (#tx % #subState % #selfdestructs)
+    let clear :: Contract -> Maybe Contract
+        clear c
+          | maybeLitWordSimp c.balance == Just 0 = Nothing
+          | otherwise = Just (emptyContract & #balance .~ c.balance)
+    modifying (#env % #contracts) $ \world ->
+      foldl' (\acc addr -> Map.update clear addr acc) world destroyed
   -- then, clear any remaining empty and touched addresses
   touchedAddresses <- use (#tx % #subState % #touchedAccounts)
   modifying (#env % #contracts)

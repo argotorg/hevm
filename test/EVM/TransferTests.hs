@@ -120,6 +120,16 @@ tests = testGroup "Amsterdam transfers"
           retained.code @?= if create then emptyContract.code else contract.code
           retained.storage @?= if create then ConcreteStore mempty else contract.storage
           retained.nonce @?= Just 0
+    , testCase "ADDRESS is a known self-beneficiary at a symbolic entrypoint" $ do
+        let address = SymAddr "entrypoint"
+            contract = (deployed [OpAddress, OpSelfdestruct] False :: Contract) { balance = TxValue }
+        vm <- stToIO $ makeVm @Symbolic (defaultVMOpts @Symbolic)
+          { contract, address } >>= execStateT (run defaultConfig)
+        success vm
+        let retained = vm.env.contracts Map.! address
+        retained.balance @?= TxValue
+        retained.code @?= contract.code
+        vm.logs @?= []
     , testCase "symbolic balance survives clearing without a conditional burn" $ do
         let contract = (deployed [OpAddress, OpSelfdestruct] True :: Contract) { balance = TxValue }
         vm <- stToIO $ makeVm @Symbolic (defaultVMOpts @Symbolic)
