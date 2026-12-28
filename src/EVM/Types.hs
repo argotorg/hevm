@@ -1031,6 +1031,7 @@ data TxState = TxState
 data Env = Env
   { contracts      :: Map (Expr EAddr) Contract
   , chainId        :: W256
+  , blockHashes    :: Maybe (Map W256 W256) -- ^ Ancestors for concrete block execution
   , freshAddresses :: Int
   , freshGasVals :: Int
   , callWorld :: Expr EWord -- ^ token for the state calls to unknown code have left behind, see 'PCall'
