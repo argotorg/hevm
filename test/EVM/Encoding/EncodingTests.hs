@@ -14,6 +14,7 @@ import Test.Tasty.QuickCheck hiding (Failure, Success)
 import Text.ParserCombinators.ReadP (readP_to_S)
 
 import EVM.ABI
+import EVM.Encoding.CommitmentTests qualified as CommitmentTests
 import EVM.RLP
 import EVM.Types hiding (Env)
 import EVM.Transaction qualified as Tx
@@ -133,6 +134,7 @@ tests =
     ]
   , addressLimbBoundaries
   , transactionTests
+  , CommitmentTests.tests
   , testGroup "RLP encodings"
     [ testProperty "decode-is-a-retraction-bytes" $ \(Bytes bs) ->
       rlpdecode (rlpencode (BS bs)) == Just (BS bs)

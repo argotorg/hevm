@@ -113,6 +113,7 @@ library
     EVM.ABI,
     EVM.Assembler,
     EVM.Blob,
+    EVM.Commitments,
     EVM.Concrete,
     EVM.Dapp,
     EVM.Debugger,
@@ -368,6 +369,7 @@ test-suite test
     EVM.Debugger.DebuggerFuzz
     EVM.Debugger.ProgressTests
     EVM.Test.Helpers
+    EVM.Encoding.CommitmentTests
     EVM.Encoding.EncodingTests
     EVM.TransactionTests
     EVM.Solidity.SolidityTests
