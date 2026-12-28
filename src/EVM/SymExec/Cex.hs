@@ -12,12 +12,20 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Text.IO qualified as T
 
 import EVM.ABI
+import EVM.Blob (maxBlobsPerTx)
 import EVM.Effects
 import EVM.Expr qualified as Expr
 import EVM.Format (formatExpr, showVal, indent, formatBinary)
 import EVM.SMT qualified as SMT
 import EVM.Traversals (mapExpr, mapExprM, foldTermOnce)
 import EVM.Types
+
+-- Unread hashes need not occur in the model. Fill them with a versioned
+-- hash so an observed later index still occupies the same position.
+cexBlobHashes :: SMTCex -> [W256]
+cexBlobHashes cex =
+  [ Map.findWithDefault (2 ^ (248 :: Int)) (BlobHash i) cex.txContext
+  | i <- [0 .. maxBlobsPerTx - 1], fromIntegral i < Map.findWithDefault 0 BlobCount cex.txContext ]
 
 -- | The concrete calldata of a counterexample, if it has one.
 cexCalldata :: Expr Buf -> SMTCex -> Maybe ByteString
@@ -120,6 +128,8 @@ formatCex cd sig m@(SMTCex _ addrs _ store blockContext txContext _) = T.unlines
       where
         go :: Expr EWord -> W256 -> Bool
         go (TxValue) _ = True
+        go BlobCount _ = True
+        go (BlobHash i) _ = fromIntegral i < Map.findWithDefault 0 BlobCount txContext
         go (Balance {}) _ = True
         -- gas readings are produced by the run, not part of its input
         go (Gas {}) _ = False
@@ -208,6 +218,9 @@ defaultSymbolicValues = \case
       a@GasLimit -> Map.singleton a 0
       a@ChainId -> Map.singleton a 0
       a@BaseFee -> Map.singleton a 0
+      a@BlobBaseFee -> Map.singleton a 1
+      a@BlobCount -> Map.singleton a 0
+      a@BlobHash{} -> Map.singleton a (2 ^ (248 :: Int))
       a@TxValue -> Map.singleton a 0
       a@(Balance _) -> Map.singleton a 0
       _ -> mempty
@@ -243,6 +256,9 @@ subVars model b = Map.foldlWithKey subVar b model
           v@GasLimit -> if v == var then Lit val else v
           v@ChainId -> if v == var then Lit val else v
           v@BaseFee -> if v == var then Lit val else v
+          v@BlobBaseFee -> if v == var then Lit val else v
+          v@BlobCount -> if v == var then Lit val else v
+          v@BlobHash{} -> if v == var then Lit val else v
           e -> e
 
 subAddrs :: Map (Expr EAddr) Addr -> Expr a -> Expr a

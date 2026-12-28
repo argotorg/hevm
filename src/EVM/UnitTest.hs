@@ -91,6 +91,7 @@ data TestVMParams = TestVMParams
   , gasCreate     :: Word64
   , gasCall       :: Word64
   , baseFee       :: W256
+  , blobBaseFee   :: W256
   , priorityFee   :: W256
   , balanceCreate :: W256
   , coinbase      :: Expr EAddr
@@ -705,6 +706,7 @@ initialUnitTestVm (UnitTestOptions {..}) theContract = do
            , blockGaslimit = testParams.gaslimit
            , gasprice = testParams.gasprice
            , baseFee = Lit testParams.baseFee
+           , blobBaseFee = Lit testParams.blobBaseFee
            , priorityFee = testParams.priorityFee
            , maxCodeSize = testParams.maxCodeSize
            , prevRandao = Lit testParams.prevrandao
@@ -741,8 +743,8 @@ makeSrcLookup dapp srcCache = SrcLookup $ \contracts addr pc ->
 
 paramsFromRpc :: forall m . App m => Fetch.RpcInfo -> Maybe Fetch.Session -> m TestVMParams
 paramsFromRpc rpcInfo preSess = do
-  (miner,ts,blockNum,ran,limit,base) <- case rpcInfo.blockNumURL of
-    Nothing -> pure (SymAddr "miner", Lit 0, Lit 0, Lit 0, 0, Lit 0)
+  (miner,ts,blockNum,ran,limit,base,blobFee) <- case rpcInfo.blockNumURL of
+    Nothing -> pure (SymAddr "miner", Lit 0, Lit 0, Lit 0, 0, Lit 0, Lit 1)
     Just (Fetch.Latest, url) -> fetch Fetch.Latest url
     Just (Fetch.BlockNumber block, url) -> fetch (Fetch.BlockNumber block) url
   let ts' = fromMaybe (internalError "received unexpected symbolic timestamp via rpc") (maybeLitWordSimp ts)
@@ -753,6 +755,7 @@ paramsFromRpc rpcInfo preSess = do
     , gasCreate = defaultGasForCreating
     , gasCall = defaultGasForInvoking
     , baseFee = forceLit base
+    , blobBaseFee = forceLit blobFee
     , priorityFee = 0
     , balanceCreate = defaultBalanceForTestContract
     , coinbase = miner
@@ -776,6 +779,7 @@ paramsFromRpc rpcInfo preSess = do
                                , prevRandao
                                , gaslimit
                                , baseFee
+                               , blobBaseFee
                                )
 
 

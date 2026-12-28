@@ -730,6 +730,9 @@ formatExpr = go
       e@GasLimit -> T.pack (show e)
       e@ChainId -> T.pack (show e)
       e@BaseFee -> T.pack (show e)
+      e@BlobBaseFee -> T.pack (show e)
+      e@BlobCount -> T.pack (show e)
+      e@BlobHash{} -> T.pack (show e)
       e@TxValue -> T.pack (show e)
       e@(Gas {}) -> "(" <> T.pack (show e) <> ")"
 

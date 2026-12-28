@@ -41,6 +41,7 @@ import JSONL (jsonlBuilder, jsonLine)
 
 import EVM (initialContract, abstractContract, makeVm, defaultVMOpts)
 import EVM.ABI (Sig(..))
+import EVM.Blob (maxBlobsPerTx)
 import EVM.Debugger (newSession, setSnapshotInterval, snapshotInterval)
 import EVM.Debugger.Server (serveSession, withProgressServer, announce, defaultDebuggerPort)
 import EVM.Dapp (dappInfo, DappInfo, emptyDapp, TestMethodInfo(..))
@@ -185,6 +186,8 @@ data CommonExecOptions = CommonExecOptions
   , number        ::Maybe W256
   , timestamp     ::Maybe W256
   , basefee       ::Maybe W256
+  , blobbasefee   ::Maybe W256
+  , blobHashes    ::Maybe [W256]
   , priorityFee   ::Maybe W256
   , gaslimit      ::Maybe Word64
   , gasprice      ::Maybe W256
@@ -207,6 +210,8 @@ commonExecOptions = CommonExecOptions
   <*> (optional $ option auto $ long "number"        <> help "Block: number")
   <*> (optional $ option auto $ long "timestamp"     <> help "Block: timestamp")
   <*> (optional $ option auto $ long "basefee"       <> help "Block: base fee")
+  <*> (optional $ option (eitherReader readBlobFee) $ long "blobbasefee" <> help "Block: blob base fee (overrides the RPC price derived with Osaka parameters)")
+  <*> (optional $ option (eitherReader readBlobHashes) $ long "blob-hashes" <> help "Tx: comma-separated versioned hashes, empty for no blobs (default: none for exec, unknown for symbolic)")
   <*> (optional $ option auto $ long "priority-fee"  <> help "Tx: priority fee")
   <*> (optional $ option auto $ long "gaslimit"      <> help "Tx: gas limit")
   <*> (optional $ option auto $ long "gasprice"      <> help "Tx: gas price")
@@ -215,6 +220,24 @@ commonExecOptions = CommonExecOptions
   <*> (optional $ option auto $ long "chainid"       <> help "Env: chainId")
   <*> rpcParser
   <*> (optional $ option auto $ long "block"         <> help "Block state is be fetched from")
+  where
+    readBlobFee s = case readMaybe s :: Maybe Integer of
+      Just n | n > 0 && n <= toInteger (maxBound :: W256) -> Right (fromInteger n)
+      _ -> Left "expected a positive uint256 blob base fee"
+    readBlobHashes "" = Right []
+    readBlobHashes s
+      | length hashes > maxBlobsPerTx = Left "too many blob hashes"
+      | otherwise = traverse readHash hashes
+      where
+        hashes = splitOn "," s
+        readHash h = case hexByteString (strip0x (BC.pack h)) of
+          Just bytes | BC.length bytes == 32 && BC.head bytes == '\x01' -> Right (EVM.Types.word bytes)
+          _ -> Left "expected a 32-byte hex hash with version byte 01"
+
+checkBlobCreation :: App m => CommonExecOptions -> Bool -> m ()
+checkBlobCreation opts create = when (create && maybe False (not . null) opts.blobHashes) $ liftIO $ do
+  putStrLn "Error: blob transactions cannot create contracts"
+  exitFailure
 
 data CommonFileOptions = CommonFileOptions
  { code        ::Maybe ByteString
@@ -749,8 +772,9 @@ vmFromCommand :: App m => CommonOptions -> CommonExecOptions -> CommonFileOption
 vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
   let sess = fromMaybe (internalError "vmFromCommand: RPC configured without a session") preSess
   conf <- readConfig
-  (miner,ts,baseFee,blockNum,prevRan) <- case cExecOpts.rpc of
-    Nothing -> pure (LitAddr 0,Lit 0,Lit 0,Lit 0,Lit 0)
+  checkBlobCreation cExecOpts execOpts.create
+  (miner,ts,baseFee,blobFee,blockNum,prevRan) <- case cExecOpts.rpc of
+    Nothing -> pure (LitAddr 0,Lit 0,Lit 0,Lit 1,Lit 0,Lit 0)
     Just url -> liftIO $ Fetch.fetchBlockWithSession conf sess block url >>= \case
       Nothing -> do
         putStrLn $ "Error, Could not fetch block" <> show block <> " from URL: " <> show url
@@ -758,6 +782,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
       Just Block{..} -> pure ( coinbase
                              , timestamp
                              , baseFee
+                             , blobBaseFee
                              , number
                              , prevRandao
                              )
@@ -813,7 +838,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
     putStrLn $ "Error, invalid calldata: " <> show calldata
     exitFailure
   else liftIO $ do
-    vm <- stToIO $ vm0 baseFee miner ts' blockNum prevRan contract
+    vm <- stToIO $ vm0 baseFee blobFee miner ts' blockNum prevRan contract
     pure $ EVM.Transaction.initTx vm
   where
         bsCallData = bytes (.calldata) (pure "")
@@ -830,7 +855,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
                   then addr (.address) (Concrete.createAddress (fromJust $ maybeLitAddrSimp origin) (W64 $ word64 (.nonce) 0))
                   else addr (.address) (LitAddr 0xacab)
 
-        vm0 baseFee miner ts blockNum prevRan c = makeVm $ (defaultVMOpts @Concrete)
+        vm0 baseFee blobFee miner ts blockNum prevRan c = makeVm $ (defaultVMOpts @Concrete)
           { contract       = c
           , calldata       = (calldata, [])
           , value          = Lit val
@@ -839,6 +864,8 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
           , origin         = origin
           , gas            = word64 (.gas) 0xffffffffffffffff
           , baseFee        = maybe baseFee Lit cExecOpts.basefee
+          , blobBaseFee    = maybe blobFee Lit cExecOpts.blobbasefee
+          , txBlobHashes   = Just (fromMaybe [] cExecOpts.blobHashes)
           , priorityFee    = word (.priorityFee) 0
           , gaslimit       = word64 (.gaslimit) 0xffffffffffffffff
           , coinbase       = addr (.coinbase) miner
@@ -862,8 +889,9 @@ symvmFromCommand :: App m =>
 symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
   let sess = fromMaybe (internalError "symvmFromCommand: RPC configured without a session") preSess
   conf <- readConfig
-  (miner,blockNum,baseFee,prevRan) <- case cExecOpts.rpc of
-    Nothing -> pure (SymAddr "miner",BlockNumber,BaseFee,PrevRandao)
+  checkBlobCreation cExecOpts sOpts.create
+  (miner,blockNum,baseFee,blobFee,prevRan) <- case cExecOpts.rpc of
+    Nothing -> pure (SymAddr "miner",BlockNumber,BaseFee,BlobBaseFee,PrevRandao)
     Just url -> liftIO $ Fetch.fetchBlockWithSession conf sess block url >>= \case
       Nothing -> do
         putStrLn $ "Error, Could not fetch block" <> show block <> " from URL: " <> show url
@@ -871,6 +899,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
       Just Block{..} -> pure ( coinbase
                              , number
                              , baseFee
+                             , blobBaseFee
                              , prevRandao
                              )
 
@@ -917,7 +946,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
       putStrLn "Error, must provide at least (rpc + address) or code"
       exitFailure
 
-  vm <- liftIO $ stToIO $ vm0 baseFee miner ts blockNum prevRan calldata callvalue caller contract storageBase
+  vm <- liftIO $ stToIO $ vm0 baseFee blobFee miner ts blockNum prevRan calldata callvalue caller contract storageBase
   pure $ EVM.Transaction.initTx vm
 
   where
@@ -930,7 +959,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
     address = eaddr (.address) (SymAddr "entrypoint")
     originAddr = eaddr (.origin) (SymAddr "origin")
     originContr = abstractContract (RuntimeCode (SymbolicRuntimeCode mempty)) originAddr
-    vm0 baseFee miner ts blockNum prevRan cd callvalue caller c baseState = makeVm $ defaultVMOpts
+    vm0 baseFee blobFee miner ts blockNum prevRan cd callvalue caller c baseState = makeVm $ defaultVMOpts
       { contract       = c
       , otherContracts = [(originAddr, originContr)]
       , calldata       = cd
@@ -940,6 +969,8 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
       , origin         = origin
       , gaslimit       = word64 (.gaslimit) 0xffffffffffffffff
       , baseFee        = maybe baseFee Lit cExecOpts.basefee
+      , blobBaseFee    = maybe blobFee Lit cExecOpts.blobbasefee
+      , txBlobHashes   = if sOpts.create then Just [] else cExecOpts.blobHashes
       , priorityFee    = word (.priorityFee) 0
       , coinbase       = eaddr (.coinbase) miner
       , number         = maybe blockNum Lit cExecOpts.number

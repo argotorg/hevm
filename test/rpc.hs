@@ -156,6 +156,7 @@ vmFromRpc sess blockNum calldata callvalue caller address = do
     , address        = LitAddr address
     , caller         = caller
     , baseFee        = blk.baseFee
+    , blobBaseFee    = blk.blobBaseFee
     , coinbase       = blk.coinbase
     , number         = blk.number
     , timestamp      = blk.timestamp

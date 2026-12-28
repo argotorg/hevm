@@ -66,6 +66,7 @@ import Witch (into, unsafeInto)
 import EVM.Format (formatProp)
 
 import Data.Bifunctor (first)
+import EVM.Blob (maxBlobsPerTx)
 import EVM.CSE
 import EVM.Expr (bufLengthEnv, bufLength, minLength, inRange)
 import EVM.Expr qualified as Expr
@@ -348,6 +349,8 @@ referencedFrameContext enc expr = nubOrd $ foldTermOnce go [] expr
     go :: Expr a -> [(Builder, [Prop])]
     go = \case
       o@TxValue -> [(fromRight' $ exprToSMT o, [])]
+      BlobCount -> [("blobcount", [PLEq BlobCount (Lit (fromIntegral maxBlobsPerTx))])]
+      o@BlobHash{} -> [(fromRight' $ exprToSMT o, [PEq (IndexWord (Lit 0) o) (LitByte 1)])]
       o@(Balance _) -> [(fromRight' $ exprToSMT o, [PLT o (Lit $ 2 ^ (96 :: Int))])]
       o@(Gas _ _) -> [(fromRight' $ exprToSMT o, [])]
       o@(CodeHash (LitAddr _)) -> [(fromRight' $ exprToSMT o, [])]
@@ -368,6 +371,7 @@ referencedBlockContext expr = nubOrd $ foldTermOnce go [] expr
       GasLimit -> [("gaslimit", [])]
       ChainId -> [("chainid", [])]
       BaseFee -> [("basefee", [])]
+      BlobBaseFee -> [("blobbasefee", [PGT BlobBaseFee (Lit 0)])]
       _ -> []
 
 -- | This function overapproximates the reads from the abstract
@@ -684,6 +688,9 @@ exprToSMTWith arithEnc = \case
   GasLimit -> pure "gaslimit"
   ChainId -> pure "chainid"
   BaseFee -> pure "basefee"
+  BlobBaseFee -> pure "blobbasefee"
+  BlobCount -> pure "blobcount"
+  BlobHash i -> pure $ "blobhash_" <> fromString (show i)
 
   a@(SymAddr _) -> pure $ formatEAddr a
   WAddr(a@(SymAddr _)) -> do
@@ -983,11 +990,14 @@ parseBlockCtx "prevrandao" = PrevRandao
 parseBlockCtx "gaslimit" = GasLimit
 parseBlockCtx "chainid" = ChainId
 parseBlockCtx "basefee" = BaseFee
+parseBlockCtx "blobbasefee" = BlobBaseFee
 parseBlockCtx val = internalError $ "cannot parse '" <> (TS.unpack val) <> "' into an Expr"
 
 parseTxCtx :: TS.Text -> Expr EWord
 parseTxCtx name
   | name == "txvalue" = TxValue
+  | name == "blobcount" = BlobCount
+  | Just i <- TS.stripPrefix "blobhash_" name = BlobHash (read (TS.unpack i))
   | Just a <- TS.stripPrefix "balance_" name = Balance (parseEAddr a)
   | Just a <- TS.stripPrefix "codehash_" name = CodeHash (parseEAddr a)
   | Just a <- TS.stripPrefix "gas_" name

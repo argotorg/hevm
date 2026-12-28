@@ -12,6 +12,7 @@ import Optics.State.Operators
 import Optics.Zoom
 
 import EVM.ABI
+import EVM.Blob (maxBlobsPerTx)
 import EVM.Expr (readStorage, concStoreContains, writeStorage, readByte, readWord, writeWord,
   writeByte, bufLength, indexWord, readBytes, copySlice, wordToAddr, maybeLitByteSimp, maybeLitWordSimp, maybeLitAddrSimp)
 import EVM.Expr qualified as Expr
@@ -88,6 +89,8 @@ defaultVMOpts = VMOpts
   , gas            = toGas maxBound
   , gaslimit       = maxBound
   , baseFee        = Lit 0
+  , blobBaseFee    = Lit 1
+  , txBlobHashes   = Just []
   , priorityFee    = 0
   , coinbase       = LitAddr 0
   , number         = Lit 0
@@ -173,6 +176,7 @@ makeVm o = do
       , value = o.value
       , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
       , isCreate = o.create
+      , txBlobHashes = o.txBlobHashes
       , txReversion = Map.fromList ((o.address,o.contract):o.otherContracts)
       , txdataFloorGas = o.txdataFloorGas
       }
@@ -240,6 +244,7 @@ makeVm o = do
       , maxCodeSize = o.maxCodeSize
       , gaslimit = o.blockGaslimit
       , baseFee = o.baseFee
+      , blobBaseFee = o.blobBaseFee
       , schedule = o.schedule
       }
 
@@ -835,12 +840,22 @@ exec1 conf = do
             next >> pushSym vm.block.baseFee
 
         OpBlobhash -> {-# SCC "OpBlobhash" #-}
-          stackOp1 g_verylow $ \_ -> literalWord 0
+          exprStackOp1 g_verylow $ \idx ->
+            let hashes = case (vm.tx.txBlobHashes, eqT @t @Symbolic) of
+                  (Just hs, _) -> map Lit hs
+                  (Nothing, Just Refl) ->
+                    [ ITE (Expr.lt (Lit (fromIntegral i)) BlobCount) (BlobHash i) (Lit 0)
+                    | i <- [0 .. maxBlobsPerTx - 1] ]
+                  (Nothing, Nothing) -> []
+                indexed = zip [0..] hashes
+                select (i, h) rest = ITE (Expr.eq idx (Lit i)) h rest
+            in case idx of
+              Lit i -> fromMaybe (Lit 0) (lookup i indexed)
+              _ -> foldr select (Lit 0) indexed
 
         OpBlobBaseFee -> {-# SCC "OpBlobBaseFee" #-}
-          -- the minimum blob base fee (EIP-4844), as we do not model excess blob gas
           limitStack 1 . burn g_base $
-            next >> push 1
+            next >> pushSym vm.block.blobBaseFee
 
         OpPop -> {-# SCC "OpPop" #-}
           case stk of

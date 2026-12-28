@@ -293,10 +293,13 @@ data Expr (a :: EType) where
   GasLimit       :: Expr EWord
   ChainId        :: Expr EWord
   BaseFee        :: Expr EWord
+  BlobBaseFee    :: Expr EWord
 
   -- tx context
 
   TxValue        :: Expr EWord
+  BlobCount      :: Expr EWord
+  BlobHash       :: Int -> Expr EWord
 
   -- frame context
 
@@ -462,6 +465,9 @@ exprType = \case
   GasLimit {} -> WordRep
   ChainId {} -> WordRep
   BaseFee {} -> WordRep
+  BlobBaseFee {} -> WordRep
+  BlobCount {} -> WordRep
+  BlobHash {} -> WordRep
   TxValue {} -> WordRep
   Balance {} -> WordRep
   Gas {} -> WordRep
@@ -1012,6 +1018,7 @@ data TxState = TxState
   , value       :: Expr EWord
   , subState    :: SubState
   , isCreate    :: Bool
+  , txBlobHashes :: Maybe [W256]
   , txReversion :: Map (Expr EAddr) Contract
   , txdataFloorGas :: Word64
   }
@@ -1036,6 +1043,7 @@ data Block = Block
   , prevRandao  :: Expr EWord
   , gaslimit    :: Word64
   , baseFee     :: Expr EWord
+  , blobBaseFee :: Expr EWord
   , maxCodeSize :: W256
   , schedule    :: FeeSchedule Word64
   } deriving (Show, Generic)
@@ -1232,6 +1240,8 @@ data VMOpts (t :: VMType) = VMOpts
   , blockGaslimit :: Word64
   , gasprice :: W256
   , baseFee :: Expr EWord
+  , blobBaseFee :: Expr EWord
+  , txBlobHashes :: Maybe [W256] -- ^ Nothing for an unknown symbolic transaction; Just [] for no blobs
   , schedule :: FeeSchedule Word64
   , chainId :: W256
   , create :: Bool

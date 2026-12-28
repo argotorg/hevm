@@ -738,6 +738,7 @@ prepare bc block tx = do
         }
       opts = defaultVMOpts
         { baseFee = Lit context.baseFee
+        , blobBaseFee = Lit blobPrice
         , chainId = context.chainId
         , blockGaslimit = block.gasLimit
         , number = Lit block.number

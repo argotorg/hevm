@@ -338,6 +338,7 @@ transactionOptions checked accounts opts =
     , priorityFee = checked.tip
     , txdataFloorGas = checked.dataFloor
     , create = isNothing tx.toAddr
+    , txBlobHashes = Just (blobHashes tx.txtype)
     , txAccessList = Map.mapKeys LitAddr (txAccessMap tx)
     }
   where

@@ -89,6 +89,9 @@ mapChildrenM g expr = case expr of
   GasLimit -> pure expr
   ChainId -> pure expr
   BaseFee -> pure expr
+  BlobBaseFee -> pure expr
+  BlobCount -> pure expr
+  BlobHash _ -> pure expr
   BlockHash a -> BlockHash <$> g a
   TxValue -> pure expr
 

@@ -7,6 +7,7 @@ Usage: hevm exec [--code ARG] [--code-file ARG] [--project-type ARG] [--create]
                  [--json-trace] [--address ARG] [--caller ARG] [--origin ARG]
                  [--coinbase ARG] [--value ARG] [--nonce ARG] [--gas ARG]
                  [--number ARG] [--timestamp ARG] [--basefee ARG]
+                 [--blobbasefee ARG] [--blob-hashes ARG]
                  [--priority-fee ARG] [--gaslimit ARG] [--gasprice ARG]
                  [--maxcodesize ARG] [--prev-randao ARG] [--chainid ARG]
                  [--rpc ARG] [--block ARG] [--ask-smt-iterations ARG]
@@ -47,6 +48,15 @@ hevm exec --caller $(cast tx $TXHASH from) --address $(cast tx $TXHASH to) \
     --calldata $(cast tx $TXHASH input) --rpc $ETH_RPC_URL \
     --block $(($(cast tx $TXHASH blockNumber)-1)) --gas $(cast tx $TXHASH gas)
 ```
+
+## Blob context
+
+`--blob-hashes` supplies the transaction's ordered, comma-separated list of
+up to six 32-byte hex hashes starting with `01`. The default is no blobs.
+`--blobbasefee` sets the positive price per unit of blob gas returned by
+`BLOBBASEFEE`, even for transactions without blobs. It defaults to 1, or
+with `--rpc` is computed from `excessBlobGas` using the Osaka schedule.
+For a block using other parameters, override the price explicitly.
 
 ## RPC cache
 

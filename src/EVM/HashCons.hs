@@ -173,6 +173,7 @@ shape = \case
   Lit x -> ew (PW x); Var t -> ew (PT t); Gas p i -> ew (PGas p i)
   Origin -> ew P0; Coinbase -> ew P0; Timestamp -> ew P0; BlockNumber -> ew P0
   PrevRandao -> ew P0; GasLimit -> ew P0; ChainId -> ew P0; BaseFee -> ew P0
+  BlobBaseFee -> ew P0; BlobCount -> ew P0; BlobHash i -> ew (PInt i)
   TxValue -> ew P0
   IsZero{} -> ew P0; Not{} -> ew P0; CLZ{} -> ew P0; BlockHash{} -> ew P0
   Keccak{} -> ew P0; BufLength{} -> ew P0; WAddr{} -> ew P0; Balance{} -> ew P0
