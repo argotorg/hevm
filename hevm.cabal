@@ -181,7 +181,7 @@ library
     ld-options: -Wl,-keep_dwarf_unwind
     ghc-options: -fcompact-unwind
   extra-libraries:
-    secp256k1, ff, gmp
+    secp256k1, ff, gmp, ckzg, blst
   c-sources:
     ethjet/blake2.c, ethjet/ethjet.c
   cxx-sources:

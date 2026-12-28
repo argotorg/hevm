@@ -1,0 +1,10 @@
+{
+  "blst": {
+    "url": "https://codeload.github.com/supranational/blst/tar.gz/refs/tags/v0.3.16",
+    "sha256": "e04805b7d6ef9e1d89b7f511a5b86136c57b455d97924d7324da2305a864673f"
+  },
+  "ckzg": {
+    "url": "https://codeload.github.com/ethereum/c-kzg-4844/tar.gz/refs/tags/v2.1.5",
+    "sha256": "cbe24492cadd51ab0b602856dbfe48b727dbe2cf82be3ca376bbb8a557064636"
+  }
+}

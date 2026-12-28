@@ -83,6 +83,20 @@
           pkgs.bitwuzla
         ];
 
+        # Use the target C toolchain for both regular and static builds.
+        kzg = ps: let
+          sources = builtins.fromJSON (builtins.readFile ./tools/kzg-sources.json);
+        in ps.stdenv.mkDerivation {
+          name = "hevm-kzg";
+          BLST_SRC = pkgs.fetchurl sources.blst;
+          CKZG_SRC = pkgs.fetchurl sources.ckzg;
+          nativeBuildInputs = [ pkgs.python3 pkgs.which ];
+          dontUnpack = true;
+          installPhase = ''
+            python3 ${./tools}/build-kzg.py "$out" ${pkgs.lib.optionalString (!ps.stdenv.hostPlatform.isStatic) "--shared"}
+          '';
+        };
+
         secp256k1-static = stripDylib (pkgs.secp256k1.overrideAttrs (attrs: {
           configureFlags = attrs.configureFlags ++ [ "--enable-static" ];
         }));
@@ -97,6 +111,8 @@
           ps.lib.pipe
             (((hspkgs ps).callCabal2nixWithOptions "hevm" ./. options {
               secp256k1 = ps.secp256k1;
+              ckzg = kzg ps;
+              blst = kzg ps;
             }).overrideAttrs(final: prev: {
               HEVM_SOLIDITY_REPO = solidity;
               HEVM_ETHEREUM_TESTS_REPO = "${execution-spec-tests-fixtures}/blockchain_tests";
@@ -195,6 +211,7 @@
             [
               "--extra-lib-dirs=${stripDylib (pkgs.gmp.override { withStatic = true; })}/lib"
               "--extra-lib-dirs=${stripDylib secp256k1-static}/lib"
+              "--extra-lib-dirs=${stripDylib (kzg pkgs)}/lib"
               "--extra-lib-dirs=${stripDylib (pkgs.libff.override { enableStatic = true; })}/lib"
               "--extra-lib-dirs=${pkgs.zlib.static}/lib"
               "--extra-lib-dirs=${stripDylib (pkgs.libffi.overrideAttrs (_: { dontDisableStatic = true; }))}/lib"
@@ -221,7 +238,7 @@
         # --- shell ---
 
         devShells.default = let
-          libraryPath = "${pkgs.lib.makeLibraryPath [ pkgs.libff pkgs.secp256k1 pkgs.gmp ]}";
+          libraryPath = "${pkgs.lib.makeLibraryPath [ pkgs.libff pkgs.secp256k1 pkgs.gmp (kzg pkgs) ]}";
           devPackages = (hspkgs pkgs).override {
             overrides = final: prev: {
               # Match GHC 9.12.4's Cabal for both the CLI and Hoogle's dependencies.
