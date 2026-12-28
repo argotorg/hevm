@@ -131,6 +131,7 @@ library
     EVM.Op,
     EVM.Precompiled,
     EVM.RLP,
+    EVM.Requests,
     EVM.Solidity,
     EVM.Stepper,
     EVM.Tracing,
@@ -371,6 +372,7 @@ test-suite test
     EVM.Test.Helpers
     EVM.Encoding.CommitmentTests
     EVM.Encoding.EncodingTests
+    EVM.RequestsTests
     EVM.TransactionTests
     EVM.Solidity.SolidityTests
     EVM.SymExec.ArithTests

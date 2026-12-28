@@ -30,6 +30,7 @@ import EVM.Test.FoundryTests qualified as FoundryTests
 import EVM.Invariant.InvariantTests qualified as InvariantTests
 import EVM.Invariant.DriverFuzz qualified as DriverFuzz
 import EVM.Encoding.EncodingTests qualified as EncodingTests
+import EVM.RequestsTests qualified as RequestsTests
 import EVM.TransactionTests qualified as TransactionTests
 import EVM.Solidity.SolidityTests qualified as SolidityTests
 import EVM.SymExec.ArithTests qualified as ArithTests
@@ -65,6 +66,7 @@ tests = testGroup "hevm" $
   [ FuzzSymExec.tests
   , FuzzSymExec.lockstepTests
   , BlobTests.tests
+  , RequestsTests.tests
   , TransactionTests.tests
   , ExprTests.tests
   , RewriteFuzz.tests
