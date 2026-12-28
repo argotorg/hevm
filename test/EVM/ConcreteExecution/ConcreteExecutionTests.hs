@@ -17,7 +17,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Tree (flatten)
 import Data.Vector qualified as V
-import Data.Word (Word64)
+import Data.Word (Word8, Word64)
 import Optics.Core (set, (%))
 import Witch (into)
 
@@ -271,6 +271,7 @@ tests = testGroup "Concrete execution tests"
         let encoded = ConcreteBuf $ BS.pack [0x01, 0x02]
         assertEqual "short input format" "console::log()" (formatConsoleLog encoded)
     ]
+  , delegationTests
   , testGroup "Storage fetch cache"
     [ test "accessStorage-uses-fetched-storage" $ do
         let dummyContract =
@@ -364,6 +365,112 @@ tests = testGroup "Concrete execution tests"
           ]
       ]
   ]
+
+delegationTests :: TestTree
+delegationTests = testGroup "EIP-7702 delegated calls"
+  [ testCase "only exact runtime designations delegate" $ do
+      delegationTarget (runtime indicator) @?= Just implementation
+      let literalBytes = V.fromList (map LitByte (BS.unpack indicator))
+      delegationTarget (initialContract (RuntimeCode (SymbolicRuntimeCode literalBytes))) @?= Just implementation
+      forM_ [BS.take 22 indicator, indicator <> "\0", "\xef\x01\x01" <> word160Bytes implementation] $ \bs ->
+        delegationTarget (runtime bs) @?= Nothing
+      delegationTarget (initialContract (InitCode indicator mempty)) @?= Nothing
+  , testGroup "storage, address, caller and value"
+      [ testCase name $ do
+          -- Store ADDRESS, CALLER and CALLVALUE in slots 0, 1 and 2.
+          vm <- message op args (accounts (hex "305f553360015534600255")) 100000
+          result <- finish vm
+          result.state.stack @?= [1]
+          let account a = result.env.contracts Map.! a
+          (account context).storage @?= ConcreteStore (Map.fromList [(0, contextWord), (1, caller), (2, value)])
+          (account (LitAddr implementation)).storage @?= ConcreteStore mempty
+          (account authority).balance @?= Lit received
+          (account self).balance @?= Lit (10 - received)
+      | (name, op, args, context, contextWord, caller, value, received) <-
+          [ ("CALL",         0xf1, [3], authority, 0xd0, 0xaa, 3, 3)
+          , ("CALLCODE",     0xf2, [3], self,      0xaa, 0xaa, 3, 0)
+          , ("DELEGATECALL", 0xf4, [],  self,      0xaa, 0xbb, 7, 0)
+          ]
+      ]
+  , testCase "STATICCALL uses target jumps and CODE*, authority EXTCODE*" $ do
+      -- JUMPDEST at 4 is inside PUSH data in the designation. Return
+      -- CODESIZE, EXTCODESIZE, EXTCODEHASH and both code prefixes.
+      let code = hex "600456005b385f52303b602052303f60405260015f60603960175f6080303c60a05ff3"
+      result <- finish =<< message 0xfa [] (accounts code) 100000
+      result.state.stack @?= [1]
+      result.state.returndata @?= ConcreteBuf (word256Bytes (fromIntegral (BS.length code))
+        <> word256Bytes 23 <> word256Bytes (keccak' indicator)
+        <> padRight 32 (BS.take 1 code) <> padRight 32 indicator)
+  , testCase "STATICCALL cannot write through a designation" $ do
+      result <- finish =<< message 0xfa [] (accounts (hex "60015f55")) 100000
+      result.state.stack @?= [0]
+      (result.env.contracts Map.! authority).storage @?= ConcreteStore mempty
+  , testCase "uncached DELEGATECALL charges both accesses before the 63/64 cap" $ do
+      vm <- message 0xf4 [] [] 11600
+      request <- stToIO $ execStateT (EVM.exec1 Effects.defaultConfig) vm
+      next <- supply request 0xd0 (runtime indicator)
+      child <- supply next implementation (runtime (hex "00"))
+      child.state.callEnv.codeContract @?= LitAddr implementation
+      child.state.gas @?= 6300
+      result <- finish child
+      result.state.gas @?= 6400
+      result.state.stack @?= [1]
+  , testCase "insufficient gas halts the caller before fetching delegated code" $ do
+      forM_ [2599,5199] $ \gas -> do
+        vm <- message 0xf1 [0] [(authority, runtime indicator)] gas
+        result <- stToIO $ execStateT (EVM.exec1 Effects.defaultConfig) vm
+        case result.result of
+          Just (VMFailure (OutOfGas _ _)) -> pure ()
+          other -> assertFailure ("expected OOG, got " <> show other)
+  , testCase "missing sender does not restart checks at the warm price" $ do
+      vm <- message 0xf1 [1] (accounts mempty) 20000
+      result <- finish vm { state = vm.state { prank = noPrank { overrideCaller = Just (LitAddr 0xff) } } }
+      result.state.stack @?= [0]
+      result.state.gas @?= 20000 - 5200 - 9000 + 2300
+  , testCase "revert rolls back value and writes but retains both warm accesses" $ do
+      result <- finish =<< message 0xf1 [3] (accounts (hex "60015f555f5ffd")) 100000
+      result.state.stack @?= [0]
+      let signer = result.env.contracts Map.! authority
+      signer.storage @?= ConcreteStore mempty
+      signer.balance @?= Lit 0
+      forM_ [authority, LitAddr implementation] $ \addr ->
+        assertBool "call access was rolled back" (addr `elem` result.tx.subState.accessedAddresses)
+  , testCase "a second designation is invalid code, not another hop" $ do
+      result <- finish =<< message 0xf2 [0] (accounts (designation 0x1234)) 100000
+      result.state.stack @?= [0]
+      assertBool "second target must stay cold" (LitAddr 0x1234 `notElem` result.tx.subState.accessedAddresses)
+  , testCase "delegation to a warm precompile executes empty code" $ do
+      forM_ [2, 0x100] $ \precompile -> do
+        result <- finish =<< message 0xfa [] [(authority, runtime (designation precompile))] 2700
+        result.state.stack @?= [1]
+        result.state.returndata @?= mempty
+        result.state.gas @?= 0
+  ]
+  where
+    runtime = initialContract . RuntimeCode . ConcreteRuntimeCode
+    designation addr = hex "ef0100" <> word160Bytes addr
+    self = LitAddr 0xaa
+    authority = LitAddr 0xd0
+    implementation = 0x60000000000000000000000000000000000000c0
+    indicator = designation implementation
+    accounts code = [(authority, runtime indicator), (LitAddr implementation, runtime code)]
+    message :: Word8 -> [W256] -> [(Expr EAddr, Contract)] -> Word64 -> IO (VM Concrete)
+    message op args others gas = do
+      vm <- stToIO $ makeVm (defaultVMOpts @Concrete)
+        { contract = (runtime (BS.singleton op)) { balance = Lit 10 }
+        , address = self, caller = LitAddr 0xbb, value = Lit 7, gas, otherContracts = others }
+      pure (vm { state = vm.state { stack = [100000, 0xd0] <> args <> [0,0,0,0] } } :: VM Concrete)
+    supply :: VM Concrete -> Addr -> Contract -> IO (VM Concrete)
+    supply vm expected account = case vm.result of
+      Just (HandleEffect (Query (PleaseFetchContract addr _ k))) -> do
+        addr @?= expected
+        stToIO $ execStateT (k account) vm
+      other -> assertFailure ("expected account fetch, got " <> show other)
+    finish vm = do
+      result <- Effects.runApp $ EVM.Stepper.interpret Fetch.noRpcConcreteFetcher vm EVM.Stepper.runFully
+      case result.result of
+        Just (VMSuccess _) -> pure result
+        other -> assertFailure ("expected caller success, got " <> show other)
 
 expectValue :: AbiValue -> ExecResult -> IO ()
 expectValue expectedVal res = do

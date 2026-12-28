@@ -150,7 +150,7 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 5802) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 5771) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
@@ -261,17 +261,14 @@ enabledCases index = do
       , "for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_3.json"
       , "for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_4.json"
       , "for_osaka/prague/eip7685_general_purpose_el_requests/"
-      , "for_osaka/prague/eip7702_set_code_tx/gas/account_warming.json"
       , "for_osaka/prague/eip7702_set_code_tx/gas/gas_cost.json"
       , "for_osaka/prague/eip7702_set_code_tx/gas/intrinsic_gas_cost.json"
-      , "for_osaka/prague/eip7702_set_code_tx/gas/self_set_code_cost.json"
       , "for_osaka/prague/eip7702_set_code_tx/gas/tx_gas_limit_after_existing_authority_refund.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/address_from_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/authorization_reusing_nonce.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/call_into_chain_delegating_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/call_into_self_delegating_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/contract_create.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/creating_tx_to_contract_creator.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_and_set.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_and_set_preserves_storage.json"
@@ -484,8 +481,35 @@ enabledCases index = do
         [ "insufficient_gas" ])
       , ("for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_1_type_2.json",
         [ "insufficient_gas" ])
-      , ("for_osaka/prague/eip7702_set_code_tx/calls/delegate_call_targets.json",
-        [ "delegate_True" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/gas/account_warming.json",
+        [ "single_valid_authorization_to_eoa", "single_valid_authorization_to_contract"
+        , "single_valid_authorization_eoa_authority"
+        , "single_valid_authorization_single_signer"
+        , "multiple_valid_authorizations_eoa_authority"
+        , "multiple_valid_authorizations_single_signer"
+        , "single_valid_re_authorization_eoa_authority"
+        , "multiple_valid_authorizations_multiple_signers"
+        , "single_invalid_nonce_authorization_single_signer"
+        , "multiple_authorizations_eoa_then_contract_authority"
+        , "multiple_invalid_nonce_authorizations_single_signer"
+        , "first_valid_then_single_repeated_nonce_authorization"
+        , "single_valid_authorization_invalid_contract_authority"
+        , "multiple_invalid_chain_id_authorizations_single_signer"
+        , "multiple_invalid_nonce_authorizations_multiple_signers"
+        , "single_valid_authorization_eoa_self_sponsored_authority"
+        , "single_valid_chain_specific_authorization_single_signer"
+        , "single_valid_authorization_with_authority_in_access_list"
+        , "multiple_valid_authorizations_eoa_self_sponsored_authority"
+        , "single_invalid_authorization_invalid_chain_id_single_signer"
+        , "multiple_authorizations_empty_account_then_contract_authority"
+        , "single_invalid_authorization_eoa_authority_multiple_signers_1"
+        , "single_invalid_authorization_eoa_authority_multiple_signers_2"
+        , "single_valid_authorization_with_set_code_address_in_access_list"
+        , "multiple_authorizations_eoa_self_sponsored_then_contract_authority"
+        , "multiple_invalid_nonce_authorizations_self_sponsored_multiple_signers"
+        , "single_valid_authorization_with_authority_and_set_code_address_in_access_list" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/gas/self_set_code_cost.json",
+        [ "pre_authorized_False" ])
       , ("for_osaka/shanghai/eip3860_initcode/initcode/contract_creating_tx.json",
         [ "initcode_name_over_limit_ones", "initcode_name_over_limit_zeros" ])
       , ("for_osaka/shanghai/eip3860_initcode/initcode/gas_usage.json",

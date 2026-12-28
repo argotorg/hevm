@@ -1061,6 +1061,23 @@ data Contract = Contract
   }
   deriving (Show)
 
+-- | EIP-7702 designations are exactly the marker and one address.
+-- Initcode is never an account's externally visible code.
+delegationTarget :: Contract -> Maybe Addr
+delegationTarget c = case c.code of
+  RuntimeCode (ConcreteRuntimeCode bs) -> decode bs
+  RuntimeCode (SymbolicRuntimeCode bytes) | V.length bytes == 23 ->
+    traverse literal (V.toList bytes) >>= decode . BS.pack
+  _ -> Nothing
+  where
+    decode bs
+      | BS.length bs == 23, "\xef\x01\x00" `BS.isPrefixOf` bs =
+          Just (truncateToAddr (word (BS.drop 3 bs)))
+      | otherwise = Nothing
+    literal :: Expr Byte -> Maybe Word8
+    literal (LitByte b) = Just b
+    literal _ = Nothing
+
 -- Expression evaluation builds a node for symbolic inputs. The concrete
 -- stack instantiates these same opcode definitions directly at W256.
 class StackWord w where
@@ -1100,7 +1117,7 @@ class StackWord (Operand t) => VMOps (t :: VMType) where
   costOfCreate :: FeeSchedule Word64 -> Gas t -> Expr EWord -> Bool -> (Gas t, Gas t)
 
   costOfCall
-    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> Gas t -> Expr EAddr
+    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> Gas t -> (Expr EAddr, Maybe Addr)
     -> (Word64 -> Word64 -> EVM t ()) -> EVM t ()
 
   reclaimRemainingGasAllowance :: VM t -> EVM t ()
