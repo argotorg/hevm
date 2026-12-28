@@ -151,6 +151,7 @@ library
     EVM.Merge,
     EVM.Progress,
     EVM.Transaction,
+    EVM.Transaction.Decode,
     EVM.Types,
     EVM.UnitTest,
     EVM.Sign,
@@ -376,6 +377,7 @@ test-suite test
     EVM.Encoding.EncodingTests
     EVM.RequestsTests
     EVM.TransactionTests
+    EVM.Transaction.DecodeTests
     EVM.Solidity.SolidityTests
     EVM.SymExec.ArithTests
     EVM.SymExec.LoopTests

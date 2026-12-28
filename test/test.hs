@@ -33,6 +33,7 @@ import EVM.Invariant.DriverFuzz qualified as DriverFuzz
 import EVM.Encoding.EncodingTests qualified as EncodingTests
 import EVM.RequestsTests qualified as RequestsTests
 import EVM.TransactionTests qualified as TransactionTests
+import EVM.Transaction.DecodeTests qualified as TransactionDecodeTests
 import EVM.Solidity.SolidityTests qualified as SolidityTests
 import EVM.SymExec.ArithTests qualified as ArithTests
 import EVM.SymExec.LoopTests qualified as LoopTests
@@ -70,6 +71,7 @@ tests = testGroup "hevm" $
   , HeaderTests.tests
   , RequestsTests.tests
   , TransactionTests.tests
+  , TransactionDecodeTests.tests
   , ExprTests.tests
   , RewriteFuzz.tests
   , KeccakFuzz.tests
