@@ -6,6 +6,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSLazy
 import Data.Binary.Put (runPut)
 import Data.Binary.Get (runGetOrFail)
+import Data.Either (isLeft)
 import Data.Vector qualified as V
 import Test.Tasty
 import Test.Tasty.QuickCheck hiding (Failure, Success)
@@ -135,8 +136,31 @@ tests =
         case rlpdecode bs of
           Just r -> rlpencode r == bs
           Nothing -> True
-    ,  testProperty "decode-is-a-retraction-rlp" $ \(RLPData r) ->
-       rlpdecode (rlpencode r) == Just r
+    , testProperty "decode-is-a-retraction-rlp" $ \(RLPData r) ->
+        rlpdecode (rlpencode r) == Just r
+    , test "canonical byte and length boundaries" $ do
+        forM_ ["00", "7f", "8180", "81ff", "80", "c0", "c3c18000"] $ \encoded ->
+          assertEqualM "round trip" (Right (hex encoded)) (rlpencode <$> decodeRLP (hex encoded))
+        forM_ [(55, "b7", "f7"), (56, "b838", "f838"),
+               (255, "b8ff", "f8ff"), (256, "b90100", "f90100")] $ \(n, str, list) -> do
+          let bytes = BS.replicate n 0
+          assertEqualM "string" (Right (BS bytes)) (decodeRLP (hex str <> bytes))
+          assertEqualM "list" (Right (List (replicate n (BS "\x00")))) (decodeRLP (hex list <> bytes))
+    , test "reject truncated, trailing, overflowing and non-minimal encodings" $ do
+        let invalid = map hex
+              [ "", "81", "8201", "c1", "c2c18000", "c3c18200", "8080", "c000"
+              , "8100", "817f", "c3817f01", "b8", "f9ff", "b83800", "f838c0"
+              , "bf8000000000000000", "ffffffffffffffffff", "c9bffffffffffffffff7"
+              ] <> [hex tag <> BS.replicate n 0 | (tag, n) <-
+                     [("b837", 55), ("f837", 55), ("b90038", 56), ("f90038", 56)]]
+        forM_ invalid $ \encoded -> assertEqualM (show encoded) Nothing (rlpdecode encoded)
+    , test "require minimal integers only in integer fields" $ do
+        let number = decodeRLPInteger "number" 8
+        assertEqualM "zero" (Right 0) (number (BS mempty))
+        assertEqualM "uint64" (Right 0xffffffffffffffff) (number (BS (BS.replicate 8 255)))
+        forM_ [BS "\x00", BS "\x00\x01", BS (BS.replicate 9 1), List []] $ \field -> do
+          assertEqualM "valid RLP" (Right field) (decodeRLP (rlpencode field))
+          assertBoolM "invalid integer" (isLeft (number field))
     ]
   ]
 
