@@ -76,7 +76,7 @@ boundaries limit = testGroup (show limit)
       forM_ [2*limit - 1, 2*limit, 2*limit + 1] $ \n -> do
         let tx = Tx.sign 1 Tx.emptyTransaction
               { Tx.gasLimit = 16000000, Tx.txdata = BS.replicate (fromIntegral n) 0 }
-            ctx = Tx.TxContext 1 feeSchedule limit 0 1 30000000 0
+            ctx = Tx.TxContext 1 feeSchedule limit 0 1 30000000 30000000 0
             sender = LitAddr (fromJust (Sign.deriveAddr 1))
             result = Tx.validateTransaction ctx (Map.singleton sender Tx.newAccount) tx
         if n <= 2*limit

@@ -14,7 +14,7 @@ import Optics.Core hiding (cons)
 import Data.Aeson (FromJSON (..), (.:), (.:?), (.=))
 import Data.Aeson qualified as JSON
 import Data.Aeson.Types qualified as JSON
-import Data.Bits (shiftR)
+import Data.Bits (bit, shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Map (Map)
@@ -224,15 +224,22 @@ txdataFloorGas fs tx =
       tokens       = unsafeInto zeroBytes + unsafeInto nonZeroBytes * 4
   in baseCost + floorCost * tokens
 
+txMaxGasLimit :: Word64
+txMaxGasLimit = bit 24
+
+txMaxTotalGasLimit :: Word64
+txMaxTotalGasLimit = bit 32 - 1
+
 -- | Budgets and prices for the next transaction in a block.
 data TxContext = TxContext
-  { chainId          :: W256
-  , schedule         :: FeeSchedule Word64
-  , maxCodeSize      :: W256
-  , baseFee          :: W256
-  , blobPrice        :: W256
-  , gasAvailable     :: Word64
-  , blobGasAvailable :: Word64
+  { chainId           :: W256
+  , schedule          :: FeeSchedule Word64
+  , maxCodeSize       :: W256
+  , baseFee           :: W256
+  , blobPrice         :: W256
+  , gasAvailable      :: Word64
+  , stateGasAvailable :: Word64
+  , blobGasAvailable  :: Word64
   } deriving Show
 
 -- | Invalid inclusion is distinct from failure after the transaction
@@ -266,6 +273,7 @@ data CheckedTx = CheckedTx
   , origin       :: Addr
   , intrinsicGas :: Word64
   , dataFloor    :: Word64
+  , reservoir    :: Word64
   , price        :: W256
   , tip          :: W256
   , blobGas      :: Word64
@@ -277,31 +285,24 @@ data CheckedTx = CheckedTx
 -- at the effective prices. Use unbounded products for the former.
 validateTransaction :: TxContext -> Map (Expr EAddr) Contract -> Transaction -> Either TxError CheckedTx
 validateTransaction ctx accounts tx = do
-  let intrinsicGas = txGasCost ctx.schedule tx
-      dataFloor = txdataFloorGas ctx.schedule tx
+  let check condition err = unless condition (Left err)
       caps = feeCaps tx.txtype
-      blobGas = gasPerBlob * fromIntegral (length (blobHashes tx.txtype))
-      check condition err = unless condition (Left err)
-  check (intrinsicGas <= tx.gasLimit) IntrinsicGasTooLow
-  check (dataFloor <= tx.gasLimit) BelowDataFloor
-  check (isJust tx.toAddr || fromIntegral (BS.length tx.txdata) <= initCodeLimit ctx.maxCodeSize) InitCodeTooLarge
-  check (tx.gasLimit <= 2 ^ (24 :: Int)) GasLimitTooHigh
-  check (tx.nonce < into (maxBound :: Word64)) NonceTooHigh
-  check (caps.priority <= caps.maximumFee) PriorityAboveMax
-  check (tx.gasLimit <= ctx.gasAvailable) BlockGasExceeded
-  check (blobGas <= ctx.blobGasAvailable) BlockBlobGasExceeded
+  -- Chain and signature precede all static checks.
   case tx.txtype of
-    LegacyTransaction{} | tx.v == 27 || tx.v == 28 -> pure ()
-                        | tx.v < 35 -> Left InvalidSignature
+    LegacyTransaction{}
+      | tx.v == 27 || tx.v == 28 -> pure ()
+      | tx.v < 35 || (tx.v - 35) `div` 2 > into (maxBound :: Word64) -> Left InvalidSignature
     _ -> check (tx.chainId == ctx.chainId) WrongChain
   origin <- maybe (Left InvalidSignature) Right (sender tx)
-  check (caps.maximumFee >= ctx.baseFee) FeeBelowBase
+  check (tx.nonce < into (maxBound :: Word64)) NonceTooHigh
+  check (isJust tx.toAddr || fromIntegral (BS.length tx.txdata) <= initCodeLimit ctx.maxCodeSize) InitCodeTooLarge
+  check (tx.gasLimit <= txMaxTotalGasLimit) GasLimitTooHigh
+  check (caps.priority <= caps.maximumFee) PriorityAboveMax
   blobCap <- case tx.txtype of
     EIP4844Transaction _ cap hashes -> do
       check (not (null hashes)) MissingBlobs
       check (length hashes <= maxBlobsPerTx) TooManyBlobs
       check (all (\h -> shiftR h 248 == 1) hashes) WrongBlobVersion
-      check (cap >= ctx.blobPrice) BlobFeeBelowBase
       check (isJust tx.toAddr) BlobCreation
       pure cap
     EIP7702Transaction _ auths -> do
@@ -309,6 +310,21 @@ validateTransaction ctx accounts tx = do
       check (not (null auths)) EmptyAuthorizations
       pure 0
     _ -> pure 0
+  let intrinsicGas = txGasCost ctx.schedule tx
+      dataFloor = txdataFloorGas ctx.schedule tx
+  check (intrinsicGas <= tx.gasLimit) IntrinsicGasTooLow
+  check (dataFloor <= tx.gasLimit) BelowDataFloor
+  check (max intrinsicGas dataFloor <= txMaxGasLimit) IntrinsicGasTooLow
+
+  -- EIP-8037 caps execution, but all of the gas can fund state charges.
+  let executionLimit = min txMaxGasLimit tx.gasLimit
+      reservoir = tx.gasLimit - executionLimit
+      blobGas = gasPerBlob * fromIntegral (length (blobHashes tx.txtype))
+  check (executionLimit <= ctx.gasAvailable) BlockGasExceeded
+  check (tx.gasLimit <= ctx.stateGasAvailable) BlockGasExceeded
+  check (blobGas <= ctx.blobGasAvailable) BlockBlobGasExceeded
+  check (caps.maximumFee >= ctx.baseFee) FeeBelowBase
+  check (blobGas == 0 || blobCap >= ctx.blobPrice) BlobFeeBelowBase
   let account = Map.findWithDefault newAccount (LitAddr origin) accounts
       maxPayment = toInteger tx.value + toInteger tx.gasLimit * toInteger caps.maximumFee
                      + toInteger blobGas * toInteger blobCap
@@ -333,7 +349,8 @@ transactionOptions checked accounts opts =
     , origin = LitAddr checked.origin
     , value = Lit tx.value
     , calldata = (input, [])
-    , gas = tx.gasLimit - checked.intrinsicGas
+    , gas = tx.gasLimit - checked.reservoir - checked.intrinsicGas
+    , stateGas = checked.reservoir
     , gaslimit = tx.gasLimit
     , gasprice = checked.price
     , priorityFee = checked.tip

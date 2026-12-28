@@ -17,6 +17,7 @@ import EVM.RLP (rlpList)
 import EVM.Stepper qualified as Stepper
 import EVM.FeeSchedule
 import EVM.Sign qualified as Sign
+import EVM.StateGas qualified as StateGas
 import EVM.Transaction
 import EVM.Types
 
@@ -28,6 +29,7 @@ context = TxContext
   , baseFee = 7
   , blobPrice = 2
   , gasAvailable = 30000000
+  , stateGasAvailable = 30000000
   , blobGasAvailable = 21 * gasPerBlob
   }
 
@@ -63,13 +65,51 @@ tests = testGroup "Transaction admission"
       fmap (.intrinsicGas) (check context maxBound setCode{gasLimit = 71000}) @?= Right 71000
       forM_ [(setCode,SetCodeCreation), (transfer{txtype = EIP4844Transaction caps 2 [bit 248]},BlobCreation)] $
         \(tx, expected) -> check context maxBound tx{gasLimit = 200000, toAddr = Nothing} @?= Left expected
-  , testCase "admission checks floor, cap, nonce, chain and fee bounds" $ do
+  , testCase "EIP-8037 splits gas above the execution cap and reserves the full fee" $ do
+      let cap = bit 24
+          total = bit 32 - 1
+          ctx = context{gasAvailable = cap, stateGasAvailable = total}
+      forM_ [cap - 1, cap, cap + 1, total] $ \limit -> do
+        let tx = transfer{gasLimit = limit}
+            required = fromIntegral limit * 10
+        check ctx (required - 1) tx @?= Left InsufficientFunds
+        checked <- either (assertFailure . show) pure (check ctx required tx)
+        let opts = transactionOptions checked mempty EVM.defaultVMOpts
+        checked.reservoir @?= limit - min cap limit
+        opts.gas @?= min cap limit - 21000
+        opts.gaslimit @?= limit
+        opts.stateGas @?= checked.reservoir
+        check ctx{gasAvailable = min cap limit - 1} maxBound tx @?= Left BlockGasExceeded
+        check ctx{stateGasAvailable = limit - 1} maxBound tx @?= Left BlockGasExceeded
+      check ctx maxBound transfer{gasLimit = total + 1} @?= Left GasLimitTooHigh
+  , testCase "EIP-8037 the reservoir cannot fund intrinsic gas or the floor" $ do
       check context maxBound transfer{txdata = "\x00", gasLimit = 21009} @?= Left BelowDataFloor
-      check context maxBound transfer{gasLimit = bit 24 + 1} @?= Left GasLimitTooHigh
-      check context maxBound transfer{nonce = bit 64 - 1} @?= Left NonceTooHigh
-      check context maxBound transfer{nonce = 1} @?= Left (NonceMismatch Prelude.GT)
+      let tx = transfer{gasLimit = 20000000, accessList = [AccessListEntry 42 (replicate 8818 0)]}
+      check context maxBound tx @?= Left IntrinsicGasTooLow
+  , testCase "chain, signature and static checks precede intrinsic gas" $ do
+      let cheap = transfer{gasLimit = 0}
+          invalid = cheap{nonce = bit 64 - 1} :: Transaction
+          large = transfer{gasLimit = bit 32, txtype = EIP1559Transaction (FeeCaps 11 10)}
+          legacy = transfer{txtype = LegacyTransaction 7, v = 35 + bit 65, chainId = bit 64}
       check context maxBound transfer{chainId = 2} @?= Left WrongChain
-      check context maxBound transfer{txtype = EIP1559Transaction (FeeCaps 11 10)} @?= Left PriorityAboveMax
+      validateTransaction context mempty legacy @?= Left InvalidSignature
+      validateTransaction context mempty invalid{chainId = 2} @?= Left WrongChain
+      validateTransaction context mempty invalid @?= Left InvalidSignature
+      check context maxBound invalid @?= Left NonceTooHigh
+      check context{maxCodeSize = 1} maxBound large{toAddr = Nothing, txdata = "abc"} @?= Left InitCodeTooLarge
+      check context maxBound large @?= Left GasLimitTooHigh
+      check context maxBound large{gasLimit = 0} @?= Left PriorityAboveMax
+      check context maxBound cheap{txtype = EIP4844Transaction caps 0 []} @?= Left MissingBlobs
+      check context maxBound cheap{txtype = EIP7702Transaction caps []} @?= Left EmptyAuthorizations
+  , testCase "intrinsic, block capacity, prices and sender checks run in order" $ do
+      let tx = transfer{nonce = 1, txtype = EIP4844Transaction (FeeCaps 1 6) 1 [bit 248]}
+          full = context{blobGasAvailable = 0}
+      check full 0 tx{gasLimit = 0} @?= Left IntrinsicGasTooLow
+      check full{stateGasAvailable = 0} 0 tx @?= Left BlockGasExceeded
+      check full 0 tx @?= Left BlockBlobGasExceeded
+      check context 0 tx @?= Left FeeBelowBase
+      check context{baseFee = 6} 0 tx @?= Left BlobFeeBelowBase
+      check context{baseFee = 6, blobPrice = 1} 0 tx @?= Left (NonceMismatch Prelude.GT)
       check context maxBound transfer{txtype = LegacyTransaction 6} @?= Left FeeBelowBase
   , testCase "revert preserves authorization, nonce and capped refund but not value or logs" $ do
       let auth = authorize 2 1 0 42
@@ -93,7 +133,7 @@ tests = testGroup "Transaction admission"
       updated.balance @?= Lit 1
       result.logs @?= []
       result.tx.authorizationRefund @?= 12500
-      EVM.chargedGas result.tx result.state.gas @?= billed
+      EVM.gasSettlement result @?= StateGas.Settlement billed spent 0
       (result.env.contracts Map.! payer).balance @?= Lit (funds - 8 * fromIntegral billed)
   , testCase "self-sponsored tuples run in order after paying for the transaction" $ do
       let auths = [authorize 1 0 0 42, authorize 1 0 1 43, authorize 1 1 2 0]

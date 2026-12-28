@@ -4420,14 +4420,13 @@ concreteFrameMemory :: EVM Concrete MutableMemory
 concreteFrameMemory = gets $ \vm -> case vm.state.memory of
   ConcreteMemory mem -> mem
 
--- | The Osaka receipt and user charge include the calldata floor. Apply
--- the refund cap before the floor, and subtract the final charge from
--- the deposit rather than representing a negative refund as a Word64.
-chargedGas :: TxState -> Word64 -> Word64
-chargedGas tx gasRemaining =
-  let spent = tx.gaslimit - gasRemaining
+-- | Sender fees and receipts share a charge. Block execution capacity
+-- instead counts pre-refund work, independently of state creation.
+gasSettlement :: VM Concrete -> StateGas.Settlement
+gasSettlement vm =
+  let tx = vm.tx
       refunds = tx.authorizationRefund + sum (snd <$> tx.subState.refunds)
-  in max tx.txdataFloorGas (spent - min (spent `quot` 5) refunds)
+  in StateGas.settle tx.gaslimit tx.txdataFloorGas refunds vm.state.gas vm.state.reservoir
 
 instance VMOps Concrete where
   accessStackMemory offset size = accessLiteralMemoryRange offset (into size)
@@ -4567,10 +4566,10 @@ instance VMOps Concrete where
     -- corresponding payment to the miner
     block        <- use #block
     tx           <- use #tx
-    gasRemaining <- use (#state % #gas)
+    settlement   <- gets gasSettlement
 
     let
-      gasUsed      = chargedGas tx gasRemaining
+      gasUsed      = settlement.userGas
       originPay    = into (tx.gaslimit - gasUsed) * tx.gasprice
       minerPay     = tx.priorityFee * (into gasUsed)
 

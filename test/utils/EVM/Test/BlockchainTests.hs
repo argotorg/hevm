@@ -172,13 +172,26 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 24604) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 24107) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
     pending =
       [ "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_charges/"
-      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/auth_state_charges_survive_dispatch_halt_with_reservoir.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/auth_state_charges_survive_dispatch_revert.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/auth_state_gas_in_header_on_dispatch_revert.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/delegation_persists_on_execution_oog.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/dispatched_frame_state_gas_still_refills_on_revert.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/preparation_rollback_restores_block_state_budget.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/recipient_charge_oog_rolls_back_delegations.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/repeated_authority_rolled_back.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/reservoir_settlement_by_failure_point.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/reservoir_settlement_with_value_to_empty_recipient.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/reverted_dispatch_state_gas_counts_toward_block_limit.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/self_sponsored_authorization_rolled_back.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/set_delegation_oog_charge_point.json"
+      , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/authorization_oog/set_delegation_oog_rolls_back_first_auth.json"
       , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/calldata_floor/calldata_floor_contract_creation.json"
       , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/calldata_floor/calldata_floor_with_authorizations.json"
       , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/eip_mainnet/"
@@ -195,7 +208,40 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/warmth_invariants/top_frame_charges_delegation_is_coinbase.json"
       , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/warmth_invariants/top_frame_charges_delegation_is_precompile.json"
       , "for_amsterdam/amsterdam/eip2780_reduce_intrinsic_tx_gas/warmth_invariants/top_frame_charges_delegation_is_sender.json"
-      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/eip_mainnet/"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/call_opcodes_insufficient_balance_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/call_opcodes_transfer_log_behavior.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/call_to_delegated_account_with_value.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/call_to_self_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/call_with_value_to_coinbase_no_priority_fee_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/call_with_value_to_precompile.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/contract_creation_tx.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/contract_log_and_transfer_ordering.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/create_collision_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/create_initcode_stop_emits_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/create_insufficient_balance_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/create_opcode_emits_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/create_out_of_gas_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/delegatecall_inner_call_with_value.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/delegated_eoa_sends_value.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/failed_create_with_value_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/failed_inner_operation_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/initcode_calls_with_value.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/inner_call_succeeds_outer_reverts_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/inner_create_succeeds_outer_reverts_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/multiple_transfers_same_block.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/nested_calls_log_order.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/selfdestruct_then_transfer_same_block.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/selfdestruct_to_self_cross_tx_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/selfdestruct_to_system_address.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/selfdestruct_with_value_emits_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/simple_transfer_emits_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/transfer_to_delegated_account_emits_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/transfer_to_self_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/transfer_to_special_address.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/transfer_with_all_tx_types.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/zero_value_operations_no_log.json"
+      , "for_amsterdam/amsterdam/eip7708_eth_transfer_logs/transfer_logs/zero_value_transfer_no_log.json"
       , "for_amsterdam/amsterdam/eip7778_block_gas_accounting_without_refunds/gas_accounting/mixed_gas_regimes.json"
       , "for_amsterdam/amsterdam/eip7778_block_gas_accounting_without_refunds/gas_accounting/multi_transaction_gas_accounting.json"
       , "for_amsterdam/amsterdam/eip7778_block_gas_accounting_without_refunds/gas_accounting/trailing_tx_admission_uses_pre_refund_gas.json"
@@ -208,8 +254,6 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_2930_slot_listed_and_unlisted_reads.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_2930_slot_listed_and_unlisted_writes.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_2930_slot_listed_but_untouched.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_aborted_account_access.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_aborted_storage_access.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_account_access_target.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_account_warmth_survives_insufficient_funds_call.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_all_transaction_types.json"
@@ -256,7 +300,6 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_noop_write_sorted_among_reads.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_noop_write_then_change_in_next_tx.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_outer_revert_with_inner_insufficient_funds.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_parent_revert_state_access.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_precompile_call_opcode.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_precompile_funded.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_pure_contract_call.json"
@@ -297,7 +340,38 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip7702/"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip7708/"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip8282/"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_account.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_account_order.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_balance_value.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_coinbase_balance_value.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_complex_corruption.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_duplicate_account.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_duplicate_entries.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_empty_slot_changes.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_extraneous_coinbase.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_extraneous_entries.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_field_entries.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_hash_mismatch.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_account.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_coinbase.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_created_code.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_nonce.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_pre_block_system_call_read.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_request_predeploy_accesses.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_storage_write.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_system_contract_entry.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_withdrawal_account.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_withdrawal_account_empty_block.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_nonce_value.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_noop_storage_change.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_noop_system_call_write_as_change.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_noop_value_change.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_ordering.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_phantom_read_on_selfdestruct.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_storage_value.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_surplus_system_address_from_system_call.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_tx_order.json"
+      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_withdrawal_balance_value.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_account_query_and_oog.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_account_touch_system_address.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_call_opcode_succeeds_in_static_context.json"
@@ -329,9 +403,19 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_transient_storage_not_tracked.json"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_system_call_reads/"
       , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/eip_mainnet/"
-      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/eip_mainnet/code_size_limit_mainnet.json"
       , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/eip_mainnet/max_code_size_with_max_initcode_mainnet.json"
-      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_deposit_gas.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_external_code_bounds.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_external_opcodes.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_high_jumpdest.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_jumpdest_in_immediate.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_linear_execution.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_self_opcodes.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_via_create.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_via_delegation.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_with_max_initcode.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size_with_max_initcode_via_create.json"
+      , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/warm_after_failed_create_over_max_code_size.json"
       , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_initcode_size/max_initcode_size_calldata_floor.json"
       , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_initcode_size/max_initcode_size_code_opcodes.json"
       , "for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_initcode_size/max_initcode_size_high_jumpdest.json"
@@ -351,7 +435,45 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip7981_increase_access_list_cost/transaction_validity/transactions_without_access_list.json"
       , "for_amsterdam/amsterdam/eip7981_increase_access_list_cost/transaction_validity/valid_gas_limits_with_access_list.json"
       , "for_amsterdam/amsterdam/eip7997_deterministic_factory_contract/"
-      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/dupn/dupn_basic.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/dupn/dupn_gas_cost_boundary.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/dupn/dupn_jump_into_immediate_then_execute.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/dupn/dupn_jump_to_immediate_byte_0x5b_succeeds.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/dupn/dupn_stack_overflow.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/dupn/dupn_valid_immediates.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/dupn/dupn_with_dup1_sequence.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/dupn/endofcode_behavior.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_mainnet/"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/eip_vector_dupn_duplicate_bottom.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/eip_vector_end_of_code.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/eip_vector_exchange_30_items.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/eip_vector_exchange_end_of_code.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/eip_vector_exchange_swap_positions.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/eip_vector_exchange_with_iszero.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/eip_vector_jump_over_invalid_dupn.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/eip_vector_swapn_swap_with_bottom.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/vector_dupn_followed_by_jumpdest.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/vector_exchange_0x2f.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/vector_exchange_0x9d.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/vector_exchange_valid_0x50.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/eip_vectors/vector_exchange_valid_0x51.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/exchange/endofcode_behavior.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/exchange/exchange_basic.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/exchange/exchange_full_stack.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/exchange/exchange_gas_cost_boundary.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/exchange/exchange_preserves_other_items.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/exchange/exchange_valid_immediates.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/exchange/exchange_with_push_sequence.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/execution_contexts/"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/pc_advancement/"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/swapn/endofcode_behavior.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/swapn/swapn_basic.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/swapn/swapn_full_stack.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/swapn/swapn_gas_cost_boundary.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/swapn/swapn_jump_to_immediate_byte_0x5b_succeeds.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/swapn/swapn_preserves_other_stack_items.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/swapn/swapn_valid_immediates.json"
+      , "for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/swapn/swapn_with_dup1_and_push.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/block_2d_gas_accounting/base_fee_decreases_from_dominant_dimension.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/block_2d_gas_accounting/block_2d_gas_boundary_exact_fit.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/block_2d_gas_accounting/block_2d_gas_tx_gas_limit_exceeds_execution_remaining.json"
@@ -400,13 +522,11 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/sequential_calls_reservoir_restored_between_reverts.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/soft_failed_value_call_refund_through_child_halt.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/staticcall_passes_reservoir.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/top_level_halt_burns_spilled_state_gas.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/unfundable_value_call_to_dead_account_needs_new_account_gas.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_calldata_floor/"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/code_deposit_oog_preserves_parent_reservoir.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/code_deposit_regular_gas_with_covering_reservoir.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/code_deposit_state_gas_exact_fit_boundary.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/code_deposit_state_gas_scales_with_size.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create2_address_collision.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create2_failed_deposit_refunds_storage_state_gas.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_account_charge_reduces_child_gas.json"
@@ -425,8 +545,6 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_onto_alive_skips_new_account_charge.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_preflight_failure_skips_state_gas.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_revert_no_code_deposit_state_gas.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_tx_collision_has_no_net_new_account_charge.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_tx_collision_refunds_reservoir.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_tx_header_gas_used.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_tx_state_gas.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_with_reservoir.json"
@@ -446,7 +564,6 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_cross_frame_refund/"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_delegation_pointer/account_state_gas_via_delegation_pointer.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_delegation_pointer/delegation_pointer_new_account_state_gas.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_delegation_pointer/delegation_pointer_to_delegated_account.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_delegation_pointer/sstore_direct_call_same_contract.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_delegation_pointer/sstore_via_delegation_pointer.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_multi_block/"
@@ -462,13 +579,10 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/block_state_gas_limit_boundary.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/create_tx_reservoir.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/creation_tx_execution_check_uses_full_tx_gas.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/creation_tx_failure_preserves_intrinsic_state_gas.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/creation_tx_state_check_exceeded.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/nested_failure_resets_to_tx_reservoir.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/nested_state_gas_refund_consumed_at_depth.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/reservoir_allocation_boundary.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/revert_discards_descendant_storage_clear_credit_through_depth.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/single_tx_state_check_exceeds_block_limit.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/sstore_state_gas_entirely_from_gas_left.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/sstore_state_gas_source.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/subcall_failure_does_not_zero_top_level_state_gas.json"
@@ -476,9 +590,6 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/subcall_set_clear_revert_pays_no_state_gas.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/top_frame_new_account_charge_split_across_reservoir.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/top_frame_new_account_spill_with_precompile_out_of_gas.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/top_level_failure_refunds_execution_state_gas.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/top_level_failure_spilled_state_gas.json"
-      , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/top_level_failure_zeros_block_state_gas.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/create_selfdestruct_code_deposit_no_refund_header_check.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/create_selfdestruct_no_refund_account_and_storage.json"
       , "for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/create_selfdestruct_no_refund_code_deposit_state_gas.json"
@@ -571,13 +682,21 @@ enabledCases index = do
       , "for_amsterdam/amsterdam/eip8038_state_access_gas_cost_increase/transient_storage_regression/"
       , "for_amsterdam/amsterdam/eip8246_selfdestruct_no_burn/"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposit_disable/"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposits/"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposits/builder_deposit_backlog_with_new_requests.json"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exit_disable/"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exits/"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exits/builder_exit_backlog_with_new_requests.json"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/eip_mainnet/"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/system_contract_errors.json"
       , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/system_contract_logs.json"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/fee_decays_to_minimum.json"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/fee_getter.json"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/fee_getter_inhibited.json"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_from_initcode.json"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_from_set_code_delegated_account.json"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_gas_boundary.json"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_overpayment.json"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_via_delegatecall_staticcall_callcode.json"
+      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/requests_exhaust_block_gas.json"
       , "for_amsterdam/berlin/eip2929_gas_cost_increases/"
       , "for_amsterdam/berlin/eip2930_access_list/acl/account_storage_warm_cold_state.json"
       , "for_amsterdam/berlin/eip2930_access_list/acl/repeated_address_acl.json"
@@ -615,11 +734,21 @@ enabledCases index = do
       , "for_amsterdam/cancun/eip6780_selfdestruct/"
       , "for_amsterdam/cancun/eip7516_blobgasfee/"
       , "for_amsterdam/constantinople/"
-      , "for_amsterdam/frontier/create/"
+      , "for_amsterdam/frontier/create/create_collision/create_opcode_balance_only_target.json"
+      , "for_amsterdam/frontier/create/create_collision/create_opcode_collision.json"
+      , "for_amsterdam/frontier/create/create_collision/create_tx_balance_only_target.json"
+      , "for_amsterdam/frontier/create/create_deposit_oog/"
+      , "for_amsterdam/frontier/create/create_one_byte/"
+      , "for_amsterdam/frontier/create/create_preimage_layout/"
+      , "for_amsterdam/frontier/create/create_suicide_during_init/"
+      , "for_amsterdam/frontier/create/create_suicide_store/"
       , "for_amsterdam/frontier/eip2681_limit_account_nonce/"
       , "for_amsterdam/frontier/examples/"
       , "for_amsterdam/frontier/identity_precompile/"
-      , "for_amsterdam/frontier/opcodes/all_opcodes/"
+      , "for_amsterdam/frontier/opcodes/all_opcodes/all_opcodes.json"
+      , "for_amsterdam/frontier/opcodes/all_opcodes/constant_gas.json"
+      , "for_amsterdam/frontier/opcodes/all_opcodes/cover_revert.json"
+      , "for_amsterdam/frontier/opcodes/all_opcodes/max_stack.json"
       , "for_amsterdam/frontier/opcodes/blockhash/"
       , "for_amsterdam/frontier/opcodes/call/"
       , "for_amsterdam/frontier/opcodes/call_and_callcode_gas_calculation/"
@@ -632,19 +761,15 @@ enabledCases index = do
       , "for_amsterdam/frontier/opcodes/exp/"
       , "for_amsterdam/frontier/opcodes/extcodecopy/"
       , "for_amsterdam/frontier/opcodes/log/"
-      , "for_amsterdam/frontier/opcodes/push/"
-      , "for_amsterdam/frontier/opcodes/swap/"
+      , "for_amsterdam/frontier/opcodes/push/push.json"
+      , "for_amsterdam/frontier/opcodes/swap/swap.json"
       , "for_amsterdam/frontier/precompiles/"
       , "for_amsterdam/frontier/scenarios/"
-      , "for_amsterdam/frontier/validation/transaction/bad_v_r_s.json"
       , "for_amsterdam/frontier/validation/transaction/sender_balance.json"
       , "for_amsterdam/frontier/validation/transaction/tx_invalid_first_in_block.json"
-      , "for_amsterdam/frontier/validation/transaction/tx_max_nonce.json"
-      , "for_amsterdam/frontier/validation/transaction/tx_nonce.json"
-      , "for_amsterdam/frontier/validation/transaction/unrecoverable_signature.json"
       , "for_amsterdam/homestead/"
       , "for_amsterdam/istanbul/"
-      , "for_amsterdam/london/eip1559_fee_market_change/"
+      , "for_amsterdam/london/eip1559_fee_market_change/tx_type/eip1559_tx_validity.json"
       , "for_amsterdam/mpt/account_trie_structure/"
       , "for_amsterdam/mpt/index_trie_structure/"
       , "for_amsterdam/mpt/storage_trie_structure/"
@@ -1527,7 +1652,6 @@ enabledCases index = do
       , "for_amsterdam/ported_static/stStaticCall/static_call10/"
       , "for_amsterdam/ported_static/stStaticCall/static_call1024_oog/"
       , "for_amsterdam/ported_static/stStaticCall/static_call_basic/"
-      , "for_amsterdam/ported_static/stStaticCall/static_call_change_revert/"
       , "for_amsterdam/ported_static/stStaticCall/static_call_contract_to_create_contract_oog/"
       , "for_amsterdam/ported_static/stStaticCall/static_call_contract_to_create_contract_which_would_create_contract_if_called/"
       , "for_amsterdam/ported_static/stStaticCall/static_call_create/"
@@ -1808,7 +1932,6 @@ enabledCases index = do
       , "for_amsterdam/ported_static/stTransactionTest/create_transaction_success/"
       , "for_amsterdam/ported_static/stTransactionTest/empty_transaction3/"
       , "for_amsterdam/ported_static/stTransactionTest/high_gas_limit/"
-      , "for_amsterdam/ported_static/stTransactionTest/high_gas_price_paris/"
       , "for_amsterdam/ported_static/stTransactionTest/internal_call_hitting_gas_limit2/"
       , "for_amsterdam/ported_static/stTransactionTest/internal_call_hitting_gas_limit_success/"
       , "for_amsterdam/ported_static/stTransactionTest/internal_call_store_clears_oog/"
@@ -1875,16 +1998,11 @@ enabledCases index = do
       , "for_amsterdam/ported_static/vmTests/"
       , "for_amsterdam/prague/eip2537_bls_12_381_precompiles/"
       , "for_amsterdam/prague/eip2935_historical_block_hashes_from_state/"
-      , "for_amsterdam/prague/eip6110_deposits/deposits/deposit.json"
       , "for_amsterdam/prague/eip6110_deposits/deposits/deposit_high_count.json"
       , "for_amsterdam/prague/eip6110_deposits/deposits_out_of_gas/deposit_out_of_gas.json"
       , "for_amsterdam/prague/eip6110_deposits/modified_contract/extra_logs.json"
-      , "for_amsterdam/prague/eip7002_el_triggerable_withdrawals/modified_withdrawal_contract/system_contract_errors.json"
-      , "for_amsterdam/prague/eip7002_el_triggerable_withdrawals/withdrawal_requests/withdrawal_requests.json"
       , "for_amsterdam/prague/eip7002_el_triggerable_withdrawals/withdrawal_requests_out_of_gas/"
-      , "for_amsterdam/prague/eip7251_consolidations/consolidations/consolidation_requests.json"
       , "for_amsterdam/prague/eip7251_consolidations/consolidations_out_of_gas/"
-      , "for_amsterdam/prague/eip7251_consolidations/modified_consolidation_contract/system_contract_errors.json"
       , "for_amsterdam/prague/eip7623_increase_calldata_cost/block_gas_limit/"
       , "for_amsterdam/prague/eip7623_increase_calldata_cost/execution_gas/gas_consumption_below_data_floor.json"
       , "for_amsterdam/prague/eip7623_increase_calldata_cost/refunds/"
@@ -1906,14 +2024,11 @@ enabledCases index = do
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_preserves_storage.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_storage_readable_in_later_tx.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_tx_to.json"
-      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/deploying_delegation_designation_contract.json"
-      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/empty_authorization_list.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/eoa_tx_after_set_code.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_chain_delegating_set_code.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_delegating_set_code.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_set_code.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_set_code.json"
-      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/invalid_transaction_after_authorization.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/many_delegations.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/nonce_overflow_after_first_authorization.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/nonce_validity.json"
@@ -1924,7 +2039,6 @@ enabledCases index = do
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_address_and_authority_warm_state_call_types.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_all_invalid_authorization_tuples.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_call_set_code.json"
-      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_from_account_with_non_delegating_code.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_max_depth_call_stack.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_first_valid_authorization_tuples_same_signer.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_first_invalid_same_signer.json"
@@ -1943,7 +2057,6 @@ enabledCases index = do
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_system_contract.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_tstore_available_at_correct_address.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_tstore_reentry.json"
-      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_transaction_fee_validations.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_using_chain_specific_id.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_using_valid_synthetic_signatures.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/signature_s_out_of_range.json"
@@ -1953,8 +2066,7 @@ enabledCases index = do
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/valid_tx_invalid_chain_id.json"
       , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs_2/"
       , "for_amsterdam/shanghai/eip3651_warm_coinbase/"
-      , "for_amsterdam/shanghai/eip3855_push0/"
-      , "for_amsterdam/shanghai/eip3860_initcode/initcode/create2_oversized_initcode_with_insufficient_balance.json"
+      , "for_amsterdam/shanghai/eip3855_push0/push0/push0_contract_during_call_contexts.json"
       , "for_amsterdam/shanghai/eip3860_initcode/initcode/create_opcode_initcode.json"
       , "for_amsterdam/shanghai/eip4895_withdrawals/withdrawals/balance_within_block.json"
       , "for_amsterdam/shanghai/eip4895_withdrawals/withdrawals/newly_created_contract.json"
@@ -1962,7 +2074,7 @@ enabledCases index = do
       , "for_amsterdam/shanghai/eip4895_withdrawals/withdrawals/self_destructing_account.json"
       , "for_amsterdam/shanghai/eip4895_withdrawals/withdrawals/use_value_in_contract.json"
       , "for_amsterdam/shanghai/eip4895_withdrawals/withdrawals/use_value_in_tx.json"
-      , "for_amsterdam/spurious_dragon/"
+      , "for_amsterdam/spurious_dragon/eip161_state_trie_clearing/"
       , "for_amsterdam/tangerine_whistle/"
       , "for_amsterdambpodecrease/cancun/eip4844_blobs/excess_blob_gas/correct_decreasing_blob_gas_costs.json"
       , "for_amsterdambpodecrease/cancun/eip4844_blobs/excess_blob_gas/correct_excess_blob_gas_calculation.json"
@@ -1994,10 +2106,16 @@ enabledCases index = do
         [ "refund_tx_reverts", "-blockchain_test-]", "refund_tx_upper_revert" ])
       , ("for_amsterdam/amsterdam/eip7778_block_gas_accounting_without_refunds/transaction_types/block_gas_accounting_all_transaction_types.json",
         [ "tx_type_4", "refund_tx_reverts", "-blockchain_test-]", "refund_tx_upper_revert" ])
+      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_aborted_account_access.json",
+        [ "revert" ])
+      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_aborted_storage_access.json",
+        [ "revert" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_cross_tx_funding_chain.json",
         [ "success", "oog_minus_1" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_gas_limit_boundary.json",
         [ "with_tx", "below_boundary" ])
+      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_parent_revert_state_access.json",
+        [ "outer_revert" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip7002/bal_7002_request_invalid.json",
         [ "contract_reverts", "insufficient_fee", "calldata_too_long", "calldata_too_short"
         , "invalid_call_type_callcode", "invalid_call_type_staticcall"
@@ -2025,6 +2143,10 @@ enabledCases index = do
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_opcodes/bal_staticcall_7702_delegation_and_oog.json",
         [ "warm_target", "warm_delegation", "-success]", "oog_after_target_access"
         , "oog_before_target_access" ])
+      , ("for_amsterdam/amsterdam/eip7954_increase_max_contract_size/eip_mainnet/code_size_limit_mainnet.json",
+        [ "at_limit" ])
+      , ("for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_code_size/max_code_size.json",
+        [ "at_max", "under_max", "over_previous_max" ])
       , ("for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_initcode_size/max_initcode_size.json",
         [ "at_max", "under_max", "over_previous_max" ])
       , ("for_amsterdam/amsterdam/eip7954_increase_max_contract_size/max_initcode_size/max_initcode_size_via_create.json",
@@ -2078,6 +2200,8 @@ enabledCases index = do
         [ "exact_gas" ])
       , ("for_amsterdam/amsterdam/eip7981_increase_access_list_cost/transaction_validity/insufficient_gas_for_access_list.json",
         [ "large_access_list_insufficient_gas" ])
+      , ("for_amsterdam/amsterdam/eip8024_dupn_swapn_exchange/exchange/exchange_jump_to_immediate_byte.json",
+        [ "imm_0x5b" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/block_2d_gas_accounting/base_fee_per_gas_follows_dominant_dimension.json",
         [ "multiple_txs", "dominant_dimension_state" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/block_2d_gas_accounting/reject_incorrect_two_dimensional_header.json",
@@ -2088,10 +2212,10 @@ enabledCases index = do
         [ "exactly_fits" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/block_2d_gas_accounting/tx_total_gas_limit_cap.json",
         [ "at_cap" ])
-      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/call_value_new_account_state_gas_consumed_on_caller_halt.json",
-        [ "reservoir_over_cap" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/code_deposit_halt_discards_initcode_state_gas.json",
         [ "oog_deposit" ])
+      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/code_deposit_state_gas_scales_with_size.json",
+        [ "one_word", "tiny_code", "small_contract", "-max_code_size]", "medium_contract" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_tx_below_total_intrinsic.json",
         [ "return_initcode" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_tx_intrinsic_gas_boundary.json",
@@ -2104,6 +2228,14 @@ enabledCases index = do
         [ "at_max" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_delegation_pointer/delegation_pointer_state_gas_on_frame_failure.json",
         [ "revert" ])
+      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/nested_failure_resets_to_tx_reservoir.json",
+        [ "revert" ])
+      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/top_level_failure_refunds_execution_state_gas.json",
+        [ "revert" ])
+      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/top_level_failure_spilled_state_gas.json",
+        [ "revert" ])
+      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_reservoir/top_level_failure_zeros_block_state_gas.json",
+        [ "revert" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_selfdestruct/selfdestruct_new_beneficiary_charge_on_frame_failure.json",
         [ "revert" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_set_code/authorization_exact_state_gas_boundary.json",
@@ -2115,6 +2247,45 @@ enabledCases index = do
         [ "exact", "builder_exit", "builder_deposit" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_system_calls/system_call_execution_grant.json",
         [ "builder_exit", "builder_deposit" ])
+      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposits/builder_deposit_requests.json",
+        [ "multiple_block_fee_increments", "single_block_single_builder_deposit_from_eoa"
+        , "single_block_builder_deposit_below_raised_fee"
+        , "single_block_single_builder_deposit_all_zeros"
+        , "single_block_single_builder_deposit_max_values"
+        , "single_block_max_builder_deposits_from_contract"
+        , "single_block_single_builder_deposit_zero_fields"
+        , "single_block_single_builder_deposit_excess_value"
+        , "single_block_single_builder_deposit_above_minimum"
+        , "single_block_single_builder_deposit_below_minimum"
+        , "single_block_single_builder_deposit_from_contract"
+        , "single_block_single_builder_deposit_input_too_long"
+        , "single_block_multiple_builder_deposits_last_reverts"
+        , "single_block_single_builder_deposit_input_too_short"
+        , "single_block_multiple_builder_deposits_first_reverts"
+        , "single_block_multiple_builder_deposits_from_same_eoa"
+        , "single_block_carry_over_builder_deposits_from_contract"
+        , "single_block_single_builder_deposit_insufficient_value"
+        , "single_block_multiple_builder_deposits_from_different_eoa"
+        , "single_block_multiple_builder_deposits_from_contract_last_reverts"
+        , "single_block_multiple_builder_deposits_from_contract_first_reverts"
+        , "single_block_multiple_builder_deposits_from_contract_caller_reverts" ])
+      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exits/builder_exit_requests.json",
+        [ "multiple_block_fee_increments", "single_block_single_builder_exit_from_eoa"
+        , "single_block_builder_exit_below_raised_fee"
+        , "single_block_single_builder_exit_all_zeros"
+        , "single_block_single_builder_exit_excess_fee"
+        , "single_block_single_builder_exit_max_values"
+        , "single_block_max_builder_exits_from_contract"
+        , "single_block_single_builder_exit_from_contract"
+        , "single_block_multiple_builder_exits_last_reverts"
+        , "single_block_multiple_builder_exits_first_reverts"
+        , "single_block_multiple_builder_exits_from_same_eoa"
+        , "single_block_single_builder_exit_insufficient_fee"
+        , "single_block_carry_over_builder_exits_from_contract"
+        , "single_block_multiple_builder_exits_from_different_eoa"
+        , "single_block_multiple_builder_exits_from_contract_last_reverts"
+        , "single_block_multiple_builder_exits_from_contract_first_reverts"
+        , "single_block_multiple_builder_exits_from_contract_caller_reverts" ])
       , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/extra_builder_deposits.json",
         [ "1_builder_deposit_request", "max_builder_deposit_requests"
         , "max_plus_2_builder_deposit_requests" ])
@@ -2231,10 +2402,16 @@ enabledCases index = do
         , "parent_blobs_9" ])
       , ("for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/tx_entry_point.json",
         [ "-correct_proof-exact_gas]", "-correct_proof-extra_gas]" ])
+      , ("for_amsterdam/frontier/opcodes/all_opcodes/stack_overflow.json",
+        [ "fails_False" ])
+      , ("for_amsterdam/frontier/opcodes/push/stack_overflow.json",
+        [ "stack_height_1024" ])
       , ("for_amsterdam/frontier/validation/header/block_gas_limit_below_minimum.json",
         [ "minimum_minus_one" ])
       , ("for_amsterdam/frontier/validation/transaction/tx_gas_allowance_after_larger_tx.json",
         [ "fits" ])
+      , ("for_amsterdam/frontier/validation/transaction/tx_nonce.json",
+        [ "nonce_diff_0" ])
       , ("for_amsterdam/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_limit_cap_authorized_tx.json",
         [ "exceed_tx_gas_limit_False" ])
       , ("for_amsterdam/osaka/eip7934_block_rlp_limit/max_block_rlp_size/block_at_rlp_size_limit_boundary.json",
@@ -2314,6 +2491,8 @@ enabledCases index = do
         [ "tx_value_0", "gas_limit_reduction_1" ])
       , ("for_amsterdam/ported_static/stStaticCall/static_call_and_callcode_consume_more_gas_then_transaction_has/static_call_and_callcode_consume_more_gas_then_transaction_has.json",
         [ "d1" ])
+      , ("for_amsterdam/ported_static/stStaticCall/static_call_change_revert/static_call_change_revert.json",
+        [ "oog_False" ])
       , ("for_amsterdam/ported_static/stStaticCall/static_call_contract_to_create_contract_and_call_it_oog/static_call_contract_to_create_contract_and_call_it_oog.json",
         [ "d1" ])
       , ("for_amsterdam/ported_static/stStaticCall/static_check_opcodes4/static_check_opcodes4.json",
@@ -2326,16 +2505,24 @@ enabledCases index = do
         [ "g0" ])
       , ("for_amsterdam/ported_static/stSystemOperationsTest/callcode_to_name_registrator_zero_mem_expanion/callcode_to_name_registrator_zero_mem_expanion.json",
         [ "g1" ])
-      , ("for_amsterdam/ported_static/stTransactionTest/no_src_account_create/no_src_account_create.json",
-        [ "g1" ])
-      , ("for_amsterdam/ported_static/stTransactionTest/no_src_account_create1559/no_src_account_create1559.json",
-        [ "g1" ])
       , ("for_amsterdam/ported_static/stWalletTest/multi_owned_construction_not_enough_gas_partial/multi_owned_construction_not_enough_gas_partial.json",
         [ "g1" ])
       , ("for_amsterdam/ported_static/stWalletTest/wallet_construction_oog/wallet_construction_oog.json",
         [ "g1" ])
       , ("for_amsterdam/ported_static/stZeroKnowledge/pairing_test/pairing_test.json",
         [ "g0" ])
+      , ("for_amsterdam/prague/eip6110_deposits/deposits/deposit.json",
+        [ "single_deposit_from_eoa", "many_deposits_from_contract"
+        , "single_deposit_from_contract", "multiple_deposit_from_same_eoa"
+        , "-multiple_deposits_from_contract]", "send_exact_eth_amount_for_deposit"
+        , "multiple_deposit_from_different_eoa", "send_eth_to_contract_no_deposit_data"
+        , "send_eth_to_contract_insufficient_deposit"
+        , "send_exact_eth_amount_for_multiple_deposits"
+        , "multiple_deposits_from_contract_last_reverts"
+        , "multiple_deposits_from_contract_first_reverts"
+        , "multiple_deposits_from_contract_caller_reverts"
+        , "send_not_enough_eth_to_contract_with_zero_balance"
+        , "multiple_deposits_from_eoa_minimum_plus_one_minimum_minus_one" ])
       , ("for_amsterdam/prague/eip6110_deposits/deposits/deposit_negative.json",
         [ "two_deposits_out_of_order", "single_deposit_index_mismatch"
         , "single_deposit_amount_mismatch", "single_deposit_pubkey_mismatch"
@@ -2345,6 +2532,22 @@ enabledCases index = do
       , ("for_amsterdam/prague/eip7002_el_triggerable_withdrawals/modified_withdrawal_contract/extra_withdrawals.json",
         [ "1_withdrawal_request", "15_withdrawal_requests", "16_withdrawal_requests"
         , "17_withdrawal_requests", "18_withdrawal_requests" ])
+      , ("for_amsterdam/prague/eip7002_el_triggerable_withdrawals/modified_withdrawal_contract/system_contract_errors.json",
+        [ "system_contract_out_of_gas", "system_contract_reaches_gas_limit" ])
+      , ("for_amsterdam/prague/eip7002_el_triggerable_withdrawals/withdrawal_requests/withdrawal_requests.json",
+        [ "multiple_block_fee_increments", "single_block_max_withdrawal_requests_from_eoa"
+        , "single_block_single_withdrawal_request_from_eoa"
+        , "single_block_single_withdrawal_request_from_contract"
+        , "multiple_block_above_max_withdrawal_requests_from_eoa"
+        , "single_block_multiple_withdrawal_request_last_reverts"
+        , "single_block_multiple_withdrawal_request_first_reverts"
+        , "single_block_multiple_withdrawal_request_from_same_eoa"
+        , "-single_block_multiple_withdrawal_requests_from_contract]"
+        , "single_block_multiple_withdrawal_request_from_different_eoa"
+        , "single_block_multiple_withdrawal_requests_from_contract_last_reverts"
+        , "single_block_multiple_withdrawal_requests_from_contract_first_reverts"
+        , "single_block_multiple_withdrawal_requests_from_contract_caller_reverts"
+        , "single_block_single_withdrawal_request_delegatecall_staticcall_callcode" ])
       , ("for_amsterdam/prague/eip7002_el_triggerable_withdrawals/withdrawal_requests/withdrawal_requests_negative.json",
         [ "two_withdrawal_requests_out_of_order"
         , "single_withdrawal_request_amount_mismatch"
@@ -2352,6 +2555,23 @@ enabledCases index = do
         , "single_withdrawal_request_public_key_mismatch"
         , "single_withdrawal_request_source_address_mismatch"
         , "single_withdrawal_requests_duplicate_in_requests_list" ])
+      , ("for_amsterdam/prague/eip7251_consolidations/consolidations/consolidation_requests.json",
+        [ "multiple_block_fee_increments"
+        , "single_block_max_consolidation_requests_from_eoa"
+        , "single_block_single_consolidation_request_from_eoa"
+        , "single_block_single_consolidation_request_from_contract"
+        , "multiple_block_above_max_consolidation_requests_from_eoa"
+        , "single_block_multiple_consolidation_request_last_reverts"
+        , "single_block_multiple_consolidation_request_first_reverts"
+        , "single_block_multiple_consolidation_request_from_same_eoa"
+        , "-single_block_multiple_consolidation_requests_from_contract]"
+        , "single_block_multiple_consolidation_request_from_different_eoa"
+        , "single_block_multiple_consolidation_requests_from_contract_call_depth_3"
+        , "single_block_multiple_consolidation_requests_from_contract_last_reverts"
+        , "single_block_multiple_consolidation_requests_from_contract_first_reverts"
+        , "single_block_multiple_consolidation_requests_from_contract_caller_reverts"
+        , "single_block_multiple_consolidation_requests_from_contract_call_depth_high"
+        , "single_block_single_consolidation_request_delegatecall_staticcall_callcode" ])
       , ("for_amsterdam/prague/eip7251_consolidations/consolidations/consolidation_requests_negative.json",
         [ "two_consolidation_requests_out_of_order"
         , "single_consolidation_request_pubkeys_swapped"
@@ -2363,6 +2583,8 @@ enabledCases index = do
       , ("for_amsterdam/prague/eip7251_consolidations/modified_consolidation_contract/extra_consolidations.json",
         [ "1_consolidation_request", "2_consolidation_requests", "3_consolidation_requests"
         , "4_consolidation_requests", "5_consolidation_requests" ])
+      , ("for_amsterdam/prague/eip7251_consolidations/modified_consolidation_contract/system_contract_errors.json",
+        [ "system_contract_out_of_gas", "system_contract_reaches_gas_limit" ])
       , ("for_amsterdam/prague/eip7623_increase_calldata_cost/execution_gas/full_gas_consumption.json",
         [ "type_4" ])
       , ("for_amsterdam/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_0.json",
@@ -2769,8 +2991,12 @@ enabledCases index = do
         [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
       , ("for_amsterdam/prague/eip7702_set_code_tx/gas/intrinsic_gas_cost.json",
         [ "valid_True" ])
+      , ("for_amsterdam/shanghai/eip3855_push0/push0/push0_contracts.json",
+        [ "gas_cost", "fill_stack", "key_sstore", "before_jumpdest", "storage_overwrite" ])
       , ("for_amsterdam/shanghai/eip3860_initcode/initcode/contract_creating_tx.json",
         [ "initcode_name_max_size_ones", "initcode_name_max_size_zeros" ])
+      , ("for_amsterdam/shanghai/eip3860_initcode/initcode/create2_oversized_initcode_with_insufficient_balance.json",
+        [ "initcode_within_limit" ])
       , ("for_amsterdam/shanghai/eip4895_withdrawals/withdrawals/withdrawing_to_precompiles.json",
         [ "precompile_0x0000000000000000000000000000000000000001"
         , "precompile_0x0000000000000000000000000000000000000002"
