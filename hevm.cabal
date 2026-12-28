@@ -183,7 +183,7 @@ library
   extra-libraries:
     secp256k1, ff, gmp, ckzg, blst
   c-sources:
-    ethjet/blake2.c, ethjet/ethjet.c
+    ethjet/blake2.c, ethjet/ethjet.c, ethjet/ethjet-kzg.c
   cxx-sources:
     ethjet/ethjet-ff.cc
   cxx-options:
@@ -363,6 +363,7 @@ test-suite test
     EVM.Expr.HashConsTests
     EVM.Expr.Probe
     EVM.ConcreteExecution.ConcreteExecutionTests
+    EVM.ConcreteExecution.PrecompileTests
     EVM.StackAccessTests
     EVM.SymExec.SymExecTests
     EVM.Test.FuzzSymExec

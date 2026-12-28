@@ -41,6 +41,7 @@ data FeeSchedule n = FeeSchedule
   , g_pairing_point :: n
   , g_pairing_base :: n
   , g_fround :: n
+  , g_point_evaluation :: n
   , g_p256_verify :: n
   , r_block :: n
   , g_cold_sload :: n
@@ -94,6 +95,7 @@ feeSchedule = FeeSchedule
   , g_pairing_point = 34000
   , g_pairing_base = 45000
   , g_fround = 1
+  , g_point_evaluation = 50000
   , g_p256_verify = 6900
   , r_block = 2000000000000000000
   , g_cold_sload = 2100

@@ -24,6 +24,7 @@ import Witch (into)
 import EVM.ABI
 import EVM.Assembler (assemble, assembleBytes)
 import EVM.Concrete qualified as Concrete
+import EVM.ConcreteExecution.PrecompileTests qualified as PrecompileTests
 import EVM.ConsoleLog (formatConsoleLog)
 import EVM.Effects qualified as Effects
 import EVM.Exec (vmForEthrunCreation)
@@ -351,6 +352,7 @@ tests = testGroup "Concrete execution tests"
                 Nothing
                 (execute 1 (h <> v <> r <> s) 32)
           ]
+      , PrecompileTests.tests
       , p256Tests
       , testGroup "Precompile dispatch"
           [ test "concrete-empty-input-status" $ forM_ [0x0a, 0x10, 0x11, 0x100 :: Addr] $ \a -> do
@@ -367,8 +369,8 @@ tests = testGroup "Concrete execution tests"
               vm <- liftIO $ stToIO $ vmForEthrunCreation code
               vm' <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher vm EVM.Stepper.runFully
               case vm'.result of
-                Just (VMFailure (NonexistentPrecompile a')) | a /= 0x100 -> assertEqualM "wrong address" a a'
-                Just (VMSuccess _) | a == 0x100 -> assertEqualM "wrong status" [1] vm'.state.stack
+                Just (VMFailure (NonexistentPrecompile a')) | a == 0x10 || a == 0x11 -> assertEqualM "wrong address" a a'
+                Just (VMSuccess _) | a == 0x0a || a == 0x100 -> assertEqualM "wrong status" [if a == 0x100 then 1 else 0] vm'.state.stack
                 r -> liftIO $ assertFailure $ "unexpected result for " <> show a <> ": " <> show r
           , test "symbolic-call-with-empty-input-succeeds" $ do
               Just c <- solcRuntime "C" [i|

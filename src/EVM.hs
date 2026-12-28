@@ -1480,7 +1480,20 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
                          assign (#state % #returndata) mempty
                          pushTrace $ ErrorTrace PrecompileFailure
                          next
-  if preCompileAddr /= 0x100 && not (0 < preCompileAddr && preCompileAddr <= 0x09) then notImplemented
+      nativePrecompile name outputLength = case input of
+        ConcreteBuf bytes ->
+          case EVM.Precompiled.execute (fromIntegral preCompileAddr) bytes outputLength of
+            Nothing -> precompileFail
+            Just output -> do
+              let result = ConcreteBuf output
+              assign' (#state % #stack) (literalWord 1 : xs)
+              assign (#state % #returndata) result
+              copyCallBytesToMemory result outSize outOffset
+              next
+        -- A direct precompile call has no bytecode to look up an opcode in.
+        _ -> partial $ UnexpectedSymbolicArg vm.state.pc vm.state.callEnv.contract name
+               "symbolic precompile input" (wrap [input])
+  if preCompileAddr /= 0x100 && not (0 < preCompileAddr && preCompileAddr <= 0x0a) then notImplemented
   else if not (enoughGas cost gasCap) then
     burn' gasCap $ do
       assign' (#state % #stack) (literalWord 0 : xs)
@@ -1618,6 +1631,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
               Nothing -> precompileFail
             _ -> precompileFail
 
+      0x0a -> nativePrecompile "POINT_EVALUATION" 64
       -- P256VERIFY (EIP-7951): invalid input is an empty success.
       0x100 ->
         let finish valid = do
@@ -4178,6 +4192,7 @@ costOfPrecompile (FeeSchedule {..}) precompileAddr input =
     0x9 -> case input of
              ConcreteBuf i -> g_fround * (unsafeInto $ asInteger $ lazySlice 0 4 i)
              _ -> internalError "Unsupported symbolic blake2 gas calc"
+    0x0a -> g_point_evaluation
     -- P256VERIFY
     0x100 -> g_p256_verify
     _ -> internalError $ "unimplemented precompiled contract " ++ show precompileAddr
