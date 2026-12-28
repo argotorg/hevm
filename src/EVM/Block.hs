@@ -263,9 +263,11 @@ applyBlock schedule parent block = runExceptT $ do
       receipts = reverse body.receipts
       logs = concat (reverse body.logs)
   deposits <- liftEither $ first BadDeposit $ parseDepositRequests logs
-  (interim, exits) <- systemCall context Checked withdrawalRequestAddress mempty withdrawn
-  (accounts, consolidations) <- systemCall context Checked consolidationRequestAddress mempty interim
-  let requests = executionRequests deposits exits consolidations
+  (afterExits, exits) <- systemCall context Checked withdrawalRequestAddress mempty withdrawn
+  (afterConsolidations, consolidations) <- systemCall context Checked consolidationRequestAddress mempty afterExits
+  (afterDeposits, builderDeposits) <- systemCall context Checked builderDepositContractAddress mempty afterConsolidations
+  (accounts, builderExits) <- systemCall context Checked builderExitContractAddress mempty afterDeposits
+  let requests = executionRequests deposits exits consolidations builderDeposits builderExits
       receiptRoot = orderedTrieRoot receipts
   let gasUsed = max body.executionGas body.stateGas
   unless (header.gasUsed == gasUsed) $ throwError (BadGasUsed header.gasUsed gasUsed)
