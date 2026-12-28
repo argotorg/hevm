@@ -42,15 +42,17 @@
         execution-spec-tests-fixtures = pkgs.stdenv.mkDerivation {
           name = "execution-spec-tests-fixtures";
           src = pkgs.fetchurl {
-            url = "https://github.com/ethereum/execution-spec-tests/releases/download/v5.4.0/fixtures_develop.tar.gz";
-            hash = "sha256-PisC1J/pA+2k/Yyspcvw0TnEcOl+HemoUpmxsDT5cJk=";
+            url = "https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz";
+            hash = "sha256-Rr1I+3GiPaCEIY/oVv5EKrDI0AyFwcGurQ0qllgE/SQ=";
           };
           phases = [ "unpackPhase" ];
           unpackPhase = ''
             mkdir -p $out
-            tar xf $src --strip-components=1 -C $out "fixtures/blockchain_tests"
-            # remove pure non-Osaka fixtures
-            grep -rLZ '"network": "Osaka"' $out | xargs -0 rm
+            tar xf "$src" --strip-components=1 -C "$out" \
+              fixtures/blockchain_tests fixtures/.meta/index.json
+            ${pkgs.python3}/bin/python3 ${./tools/index-blockchain-tests.py} \
+              "$out" --output "$out/cases.json"
+            rm "$out/.meta/index.json"
           '';
         };
         solc = (solc-pkgs.mkDefault pkgs pkgs.solc_0_8_31);
@@ -219,7 +221,7 @@
           };
         in devPackages.shellFor {
           # Cabal runs in the checkout here, so include its default Git dependencies.
-          packages = _: [ (hevmWithOptions "" pkgs) ];
+          packages = _: [ (hlib.doBenchmark (hevmWithOptions "" pkgs)) ];
           doBenchmark = true;
           buildInputs = [
             pkgs.curl

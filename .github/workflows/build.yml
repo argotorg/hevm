@@ -116,6 +116,7 @@ jobs:
             base-devel
             gmp-devel
             openssl-devel
+            python
             git
             unzip
             bash
@@ -227,10 +228,15 @@ jobs:
           path: solidity
           persist-credentials: false
 
-      - name: Download execution-spec-tests fixtures
+      - name: Download and index execution-specs fixtures
         run: |
-          ARTIFACT_URL="$(grep ethereum/execution-spec-tests flake.nix | cut -f2 -d'"')"
-          curl --retry 5 -fsSL "$ARTIFACT_URL" | tar xz "fixtures/blockchain_tests"
+          set -eo pipefail
+          ARTIFACT_URL="$(grep ethereum/execution-specs/releases flake.nix | cut -f2 -d'"')"
+          EXPECTED="$(grep -A1 ethereum/execution-specs/releases flake.nix | tail -1 | cut -f2 -d'"')"
+          curl --retry 5 -fsSL "$ARTIFACT_URL" -o fixtures.tar.gz
+          test "$EXPECTED" = "sha256-$(openssl dgst -sha256 -binary fixtures.tar.gz | base64)"
+          tar xzf fixtures.tar.gz fixtures/blockchain_tests fixtures/.meta/index.json
+          python3 tools/index-blockchain-tests.py fixtures --output fixtures/cases.json
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
