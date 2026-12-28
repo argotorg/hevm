@@ -1,7 +1,7 @@
 module EVM.Transaction where
 
 import EVM (accountEmpty, ceilDiv, codeEmpty, collision, initialContract, initCodeLimit,
-            isCreation, isPrecompileAddr', vmError)
+            isCreation, isPrecompileAddr', recordTransfer, vmError)
 import EVM.Blob (gasPerBlob, maxBlobsPerTx)
 import EVM.Concrete qualified as Concrete
 import EVM.Expr qualified as Expr
@@ -193,41 +193,35 @@ encodeTransaction :: Transaction -> ByteString
 encodeTransaction tx = envelope tx.txtype $
   payload tx <> map rlpWord256 [tx.v, tx.r, tx.s]
 
-accessListPrice :: FeeSchedule Word64 -> [AccessListEntry] -> Word64
-accessListPrice fs al =
-    sum (map
-      (\ale ->
-        fs.g_access_list_address  +
-        (fs.g_access_list_storage_key  * (unsafeInto . length) ale.storageKeys))
-        al)
+-- | The execution charge and calldata floor share the sender/recipient
+-- base (EIP-2780) and the data cost of every access list entry (EIP-7981).
+-- Only the execution charge is deducted before dispatch.
+intrinsicCosts :: FeeSchedule Word64 -> Addr -> Transaction -> (Word64, Word64)
+intrinsicCosts fs origin tx = (execution, dataFloor)
+  where
+    recipient = case tx.toAddr of
+      Nothing -> fs.g_txcreate
+      Just addr | addr == origin -> 0
+                | tx.value == 0 -> fs.g_cold_account_access
+                | otherwise -> fs.g_cold_account_access + fs.g_txvalue
+    addresses = fromIntegral (length tx.accessList)
+    keys = sum [fromIntegral (length entry.storageKeys) | entry <- tx.accessList]
+    accessData = fs.g_txdatafloor * (20 * addresses + 32 * keys)
+    base = fs.g_transaction + recipient + accessData
+    bytes = fromIntegral (BS.length tx.txdata)
+    zeros = fromIntegral (BS.count 0 tx.txdata)
+    initcode = if isNothing tx.toAddr then fs.g_initcodeword * ceilDiv bytes 32 else 0
+    execution = base + initcode
+      + fs.g_txdatazero * zeros + fs.g_txdatanonzero * (bytes - zeros)
+      + fs.g_access_list_address * addresses + fs.g_access_list_storage_key * keys
+      + fs.g_txauth * fromIntegral (length (authorizations tx.txtype))
+    dataFloor = base + fs.g_txdatafloor * bytes
 
-txGasCost :: FeeSchedule Word64 -> Transaction -> Word64
-txGasCost fs tx =
-  let calldata     = tx.txdata
-      zeroBytes    = BS.count 0 calldata
-      nonZeroBytes = BS.length calldata - zeroBytes
-      baseCost     = fs.g_transaction
-        + (if isNothing tx.toAddr then fs.g_txcreate + initcodeCost else 0)
-        + accessListPrice fs tx.accessList
-        + fs.g_txauth * fromIntegral (length (authorizations tx.txtype))
-      zeroCost     = fs.g_txdatazero
-      nonZeroCost  = fs.g_txdatanonzero
-      initcodeCost = fs.g_initcodeword * unsafeInto (ceilDiv (BS.length calldata) 32)
-  in baseCost + zeroCost * (unsafeInto zeroBytes) + nonZeroCost * (unsafeInto nonZeroBytes)
+txGasCost :: FeeSchedule Word64 -> Addr -> Transaction -> Word64
+txGasCost fs origin = fst . intrinsicCosts fs origin
 
--- | EIP-7623: Calculate floor gas cost based on calldata tokens
--- tokens = zero_bytes + (nonzero_bytes * 4)
--- floor_gas = 21000 + 10 * tokens
--- then gas_used = max(txGasCost, floor_gas)
-txdataFloorGas :: FeeSchedule Word64 -> Transaction -> Word64
-txdataFloorGas fs tx =
-  let calldata     = tx.txdata
-      zeroBytes    = BS.count 0 calldata
-      nonZeroBytes = BS.length calldata - zeroBytes
-      baseCost     = fs.g_transaction
-      floorCost    = fs.g_txdatafloor
-      tokens       = unsafeInto zeroBytes + unsafeInto nonZeroBytes * 4
-  in baseCost + floorCost * tokens
+txdataFloorGas :: FeeSchedule Word64 -> Addr -> Transaction -> Word64
+txdataFloorGas fs origin = snd . intrinsicCosts fs origin
 
 txMaxGasLimit :: Word64
 txMaxGasLimit = bit 24
@@ -292,7 +286,8 @@ validateTransaction :: TxContext -> Map (Expr EAddr) Contract -> Transaction -> 
 validateTransaction ctx accounts tx = do
   let check condition err = unless condition (Left err)
       caps = feeCaps tx.txtype
-  -- Chain and signature precede all static checks.
+  -- Chain and signature precede all static checks: the signed sender
+  -- determines whether this transaction pays for a recipient.
   case tx.txtype of
     LegacyTransaction{}
       | tx.v == 27 || tx.v == 28 -> pure ()
@@ -315,8 +310,7 @@ validateTransaction ctx accounts tx = do
       check (not (null auths)) EmptyAuthorizations
       pure 0
     _ -> pure 0
-  let intrinsicGas = txGasCost ctx.schedule tx
-      dataFloor = txdataFloorGas ctx.schedule tx
+  let (intrinsicGas, dataFloor) = intrinsicCosts ctx.schedule origin tx
   check (intrinsicGas <= tx.gasLimit) IntrinsicGasTooLow
   check (dataFloor <= tx.gasLimit) BelowDataFloor
   check (max intrinsicGas dataFloor <= txMaxGasLimit) IntrinsicGasTooLow
@@ -655,6 +649,6 @@ startExecution vm =
       transfer = if value == Lit 0 then id else
           Map.adjust (over #balance (`Expr.sub` value)) vm.tx.origin
         . Map.adjust (over #balance (Expr.add value)) toAddr
-  in vm
+  in recordTransfer vm.tx.origin toAddr value vm
         & #env % #contracts .~ transfer initState
         & #tx % #txReversion .~ preState

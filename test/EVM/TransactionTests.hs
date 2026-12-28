@@ -3,6 +3,7 @@ module EVM.TransactionTests (tests) where
 import Control.Monad (forM_)
 import Control.Monad.ST (stToIO)
 import Data.Bits (bit)
+import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust)
 import Data.Set qualified as Set
@@ -58,13 +59,39 @@ tests = testGroup "Transaction admission"
       check context maxBound (blob 0) @?= Left MissingBlobs
       check context maxBound transfer{txtype = EIP4844Transaction caps 2 [bit 249]} @?= Left WrongBlobVersion
       check context maxBound transfer{txtype = EIP4844Transaction caps 1 [bit 248]} @?= Left BlobFeeBelowBase
-  , testCase "invalid authorizations still count towards intrinsic gas" $ do
+  , testCase "EIP-2780 self, distinct recipient and creation boundaries" $ do
+      forM_ [0, 1] $ \amount -> do
+        let self = transfer{toAddr = Just (fromJust (Sign.deriveAddr 1)), value = amount} :: Transaction
+            callBase = if amount == 0 then 15000 else 21000
+        boundary self 12000 12000
+        check context (12000 * 10 + amount - 1) self{gasLimit = 12000} @?= Left InsufficientFunds
+        boundary transfer{value = amount} callBase callBase
+        boundary transfer{toAddr = Nothing, value = amount} 24000 24000
+  , testCase "only the recovered fee payer gets the self-transfer price" $ do
+      let tx = transfer{toAddr = Just signer, value = 1, gasLimit = 12000}
+          accounts = Map.fromList [(payer, funded funds), (LitAddr signer, funded 120001)]
+      validateTransaction context accounts (sign 1 tx) @?= Left IntrinsicGasTooLow
+      fmap (.origin) (validateTransaction context accounts (sign 2 tx)) @?= Right signer
+  , testCase "EIP-7976 charges 4/16 intrinsically and floors all bytes at 64" $ do
+      boundary transfer{txdata = "\x00\xff\x00"} 15024 15192
+      forM_ [(32, 2), (33, 4)] $ \(n, wordCost) -> do
+        let create = transfer{toAddr = Nothing, value = 1, txdata = BS.replicate n 1}
+        boundary create (24000 + 16 * fromIntegral n + wordCost) (24000 + 64 * fromIntegral n)
+  , testCase "EIP-7981 duplicate recipients and keys count on both sides" $ do
+      let entries = [AccessListEntry 42 [7,7], AccessListEntry 42 [7]]
+          listed = transfer{accessList = entries}
+          base = 15000 + 2 * 1280 + 3 * 2048
+          intrinsic = base + 2 * 2900 + 3 * 2000
+      boundary listed intrinsic base
+      forM_ [(0, 4), (1, 16)] $ \(byte, price) ->
+        boundary listed{txdata = BS.replicate 256 byte} (intrinsic + 256 * price) (base + 256 * 64)
+  , testCase "invalid authorizations still count towards intrinsic gas only" $ do
       let auth = Authorization 1 0 0 2 0 0
-          setCode = transfer{txtype = EIP7702Transaction caps [auth,auth]}
-      check context maxBound transfer{txtype = EIP7702Transaction caps []} @?= Left EmptyAuthorizations
-      check context maxBound setCode{gasLimit = 70999} @?= Left IntrinsicGasTooLow
-      fmap (.intrinsicGas) (check context maxBound setCode{gasLimit = 71000}) @?= Right 71000
-      forM_ [(setCode,SetCodeCreation), (transfer{txtype = EIP4844Transaction caps 2 [bit 248]},BlobCreation)] $
+          setCode n = transfer{txtype = EIP7702Transaction caps (replicate n auth)}
+      check context maxBound (setCode 0) @?= Left EmptyAuthorizations
+      boundary (setCode 1) 22816 15000
+      boundary (setCode 2) 30632 15000
+      forM_ [(setCode 2,SetCodeCreation), (transfer{txtype = EIP4844Transaction caps 2 [bit 248]},BlobCreation)] $
         \(tx, expected) -> check context maxBound tx{gasLimit = 200000, toAddr = Nothing} @?= Left expected
   , testCase "EIP-8037 splits gas above the execution cap and reserves the full fee" $ do
       let cap = bit 24
@@ -77,16 +104,21 @@ tests = testGroup "Transaction admission"
         checked <- either (assertFailure . show) pure (check ctx required tx)
         let opts = transactionOptions checked mempty EVM.defaultVMOpts
         checked.reservoir @?= limit - min cap limit
-        opts.gas @?= min cap limit - 21000
+        opts.gas @?= min cap limit - 15000
         opts.gaslimit @?= limit
         opts.stateGas @?= checked.reservoir
         check ctx{gasAvailable = min cap limit - 1} maxBound tx @?= Left BlockGasExceeded
         check ctx{stateGasAvailable = limit - 1} maxBound tx @?= Left BlockGasExceeded
       check ctx maxBound transfer{gasLimit = total + 1} @?= Left GasLimitTooHigh
   , testCase "EIP-8037 the reservoir cannot fund intrinsic gas or the floor" $ do
-      check context maxBound transfer{txdata = "\x00", gasLimit = 21009} @?= Left BelowDataFloor
-      let tx = transfer{gasLimit = 20000000, accessList = [AccessListEntry 42 (replicate 8818 0)]}
-      check context maxBound tx @?= Left IntrinsicGasTooLow
+      let tx = transfer{gasLimit = 20000000}
+          -- 15000 + 4180 + 4139 * 4048 + 841 * 4 = 2^24.
+          listed n = tx{accessList = [AccessListEntry 42 (replicate 4139 0)], txdata = BS.replicate n 0}
+          plain n = tx{txdata = BS.replicate n 0}
+      fmap (.intrinsicGas) (check context maxBound (listed 841)) @?= Right (bit 24)
+      check context maxBound (listed 842) @?= Left IntrinsicGasTooLow
+      fmap (.dataFloor) (check context maxBound (plain 261909)) @?= Right (bit 24 - 40)
+      check context maxBound (plain 261910) @?= Left IntrinsicGasTooLow
   , testCase "chain, signature and static checks precede intrinsic gas" $ do
       let cheap = transfer{gasLimit = 0}
           invalid = cheap{nonce = bit 64 - 1} :: Transaction
@@ -120,7 +152,7 @@ tests = testGroup "Transaction admission"
           accounts = Map.fromList [(LitAddr signer, funded 1), (LitAddr 42, runtime "\x5f\x5f\xa0\x5f\x5f\xfd")]
       checked <- either (assertFailure . show) pure (check context funds tx)
       vm <- begin accounts tx
-      vm.state.gas @?= tx.gasLimit - checked.intrinsicGas - 35190 - 2600
+      vm.state.gas @?= tx.gasLimit - checked.intrinsicGas - 35190 - 3000
       vm.state.callEnv.contract @?= LitAddr signer
       vm.state.callEnv.codeContract @?= LitAddr 42
       assertBool "implementation warm" $ Set.member (LitAddr 42) vm.tx.subState.accessedAddresses
@@ -129,7 +161,7 @@ tests = testGroup "Transaction admission"
         Just (VMFailure Revert{}) -> pure ()
         other -> assertFailure (show other)
       let updated = result.env.contracts Map.! LitAddr signer
-          billed = checked.intrinsicGas + 35190 + 2600 + 4 * 2 + 375
+          billed = checked.intrinsicGas + 35190 + 3000 + 4 * 2 + 375
       delegationTarget updated @?= Just 42
       updated.nonce @?= Just 1
       updated.balance @?= Lit 1
@@ -216,8 +248,8 @@ tests = testGroup "Transaction admission"
       vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, address 2]
   , testCase "delegation OOG rolls back committed state and excludes the unfetched target" $ do
       let tx = (setCodeTx [authorize 2 1 0 43] :: Transaction){toAddr = Just signer}
-      vm <- beginAt (9000 + 2599) (183600 + 35190 + 1) mempty tx
-      outOfGas vm 2599 2600
+      vm <- beginAt (9000 + 2999) (183600 + 35190 + 1) mempty tx
+      outOfGas vm 2999 3000
       vm.state.reservoir @?= StateGas.open (183600 + 35190 + 1)
       usedState vm @?= 0
       vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, address 2]
@@ -232,7 +264,7 @@ tests = testGroup "Transaction admission"
       assertBool "recipient not created" $ Map.notMember (LitAddr 42) vm.env.contracts
   , testCase "execution OOG preserves the new authority and its state charge" $ do
       let tx = (setCodeTx [authorize 2 1 0 43] :: Transaction){toAddr = Just signer}
-      vm <- beginAt 11600 (183600 + 35190 + 1) (Map.singleton (LitAddr 43) (runtime "\x5f")) tx
+      vm <- beginAt 12000 (183600 + 35190 + 1) (Map.singleton (LitAddr 43) (runtime "\x5f")) tx
       ready vm
       result <- execute vm
       outOfGas result 0 2
@@ -253,7 +285,7 @@ tests = testGroup "Transaction admission"
         other -> assertFailure (show other)
   , testCase "delegation stops after one hop" $ do
       let accounts = Map.fromList [(LitAddr 42, delegated 43), (LitAddr 43, delegated 44)]
-      vm <- beginAt 2600 0 accounts transfer
+      vm <- beginAt 3000 0 accounts transfer
       ready vm
       vm.state.callEnv.codeContract @?= LitAddr 43
       vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, LitAddr 43]
@@ -262,7 +294,7 @@ tests = testGroup "Transaction admission"
         Just (VMFailure (UnrecognizedOpcode 0xef)) -> pure ()
         other -> assertFailure (show other)
   , testCase "system calls resolve delegations without charging or reading the sender" $ do
-      forM_ [(43, 2600), (4, 100)] $ \(target, cost) -> do
+      forM_ [(43, 3000), (4, 100)] $ \(target, cost) -> do
         vm <- stToIO $ EVM.makeVm (EVM.defaultVMOpts @Concrete)
           { contract = delegated target, address = LitAddr 42, origin = payer, caller = payer, gas = cost }
         result <- stToIO $ initSystemCall vm
@@ -380,3 +412,13 @@ tests = testGroup "Transaction admission"
     transfer = emptyTransaction{gasLimit = 21000, txtype = EIP1559Transaction caps, toAddr = Just 42}
     check :: TxContext -> W256 -> Transaction -> Either TxError CheckedTx
     check ctx balance tx = validateTransaction ctx (Map.singleton payer (funded balance)) (sign 1 tx)
+    boundary tx intrinsic floorGas = do
+      let limit = max intrinsic floorGas
+          below = if floorGas > intrinsic then BelowDataFloor else IntrinsicGasTooLow
+      check context maxBound tx{gasLimit = limit - 1} @?= Left below
+      checked <- either (assertFailure . show) pure (check context maxBound tx{gasLimit = limit})
+      let opts = transactionOptions checked mempty EVM.defaultVMOpts
+      opts.origin @?= payer
+      checked.intrinsicGas @?= intrinsic
+      opts.txdataFloorGas @?= floorGas
+      opts.gas @?= limit - intrinsic

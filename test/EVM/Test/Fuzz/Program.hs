@@ -164,7 +164,7 @@ opTable = concat
       [ OpAddress, OpOrigin, OpCaller, OpCallvalue, OpCalldatasize
       , OpCodesize, OpGasprice, OpReturndatasize, OpCoinbase, OpTimestamp
       , OpNumber, OpPrevRandao, OpGaslimit, OpChainid, OpSelfbalance
-      , OpBaseFee, OpBlobBaseFee, OpPc, OpMsize
+      , OpBaseFee, OpBlobBaseFee, OpSlotnum, OpPc, OpMsize
       ]
     stores = [(8, OpMstore), (8, OpMstore8), (5, OpSstore), (4, OpTstore)]
     copies = [(3, OpMcopy), (8, OpCalldatacopy), (2, OpCodecopy), (3, OpReturndatacopy)]

@@ -131,5 +131,5 @@ runCode limit creation bytes = do
   let code = if creation then InitCode bytes mempty else RuntimeCode (ConcreteRuntimeCode bytes)
   vm <- stToIO $ makeVm (defaultVMOpts @Concrete)
     { contract = initialContract code, maxCodeSize = limit, create = creation
-    , gas = 40000000, gaslimit = 40000000 }
+    , gas = 10000000, stateGas = 101000000, gaslimit = 111000000 }
   Effects.runApp $ Stepper.interpret Fetch.noRpcConcreteFetcher vm Stepper.runFully

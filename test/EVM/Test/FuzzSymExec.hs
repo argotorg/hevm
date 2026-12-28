@@ -26,7 +26,7 @@ import Data.Set qualified as Set
 import GHC.Clock (getMonotonicTime)
 import System.Environment (lookupEnv)
 import Test.Tasty (testGroup, after, withResource, TestTree, DependencyType(..))
-import Test.Tasty.HUnit (assertFailure)
+import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck hiding (Failure, Success)
 import Witch (into)
 import EVM.Concrete qualified as Concrete
@@ -37,6 +37,7 @@ import EVM.Effects
 import EVM.Debugger (BranchMode(..))
 import EVM.Test.Fuzz.Program
 import EVM.Test.Fuzz.Gen
+import EVM.Test.Fuzz.Geth qualified as Geth
 import EVM.Test.Fuzz.Hevm
 import EVM.Test.Fuzz.Case
 import EVM.Test.Fuzz.Check
@@ -53,7 +54,29 @@ extcodesizeOf addr = pushOps [forceLit (forceEAddrToEWord addr)] <> [IOp OpExtco
 
 tests :: TestTree
 tests = testGroup "contract-quickcheck-run"
-    [ withResource (newIORef mempty) printCoverage $ \cov ->
+    [ testCase "geth-amsterdam-receipt" $ withDir $ \dir -> do
+        let items = [IOp OpSlotnum, IPush 0 0, IOp OpSstore, IOp OpStop]
+            c = TestCase (Prog items []) (Inputs mempty mempty 1 1000) 200000 0
+            -- SLOTNUM, PUSH0 and a cold write to a fresh slot. Header gas
+            -- is only the larger dimension; the receipt pays for both.
+            execution = 21000 + 2 + 2 + 2100 + 10000
+            state = 64 * 1530
+            transfer = Geth.GethLog "0xfffffffffffffffffffffffffffffffffffffffe"
+              [keccak' "Transfer(address,address,uint256)", into Geth.fromAddress, into contractAddr]
+              (ByteStringS (word256Bytes 1))
+        g <- Geth.runGeth dir c c.inputs
+        g.error @?= Nothing
+        g.logs @?= [transfer]
+        Map.lookup contractAddr g.storage @?= Just (Map.singleton 0 Geth.slotNumberVal)
+        g.gasUsed @?= execution + state
+        map (.gas) g.trace @?= [179000, 178998, 178996, 200000 - execution - state]
+    , test "amsterdam-modexp-clz" $ do
+        -- Empty input costs the MODEXP minimum. CLZ(0) supplies a warm
+        -- precompile address (0x100) for EXTCODESIZE.
+        let items = pushOps [0, 0, 0, 0, 5, 500] <> [IOp OpStaticcall]
+              <> pushOps [0] <> [IOp OpClz, IOp OpExtcodesize, IOp OpSlotnum, IOp OpStop]
+        void $ checkCase 0 (fixedCase items mempty)
+    , withResource (newIORef mempty) printCoverage $ \cov ->
       testProperty "random-contract-concrete-call" $ \(c :: TestCase, hashCons :: Bool) ->
       -- the flag is process-wide, so concurrent tests may flip it mid-run; results must not change either way
       discardAfter 20_000_000 $ ioProperty $ runEnv (Env { config = defaultConfig { hashConsExplore = hashCons } }) $ do
@@ -133,10 +156,12 @@ tests = testGroup "contract-quickcheck-run"
         pure ()
       , after AllFinish "precompile-copies-only-its-output" $ test "call-stipend-requires-upfront-gas" $ do
         let items = pushOps [0, 0, 0, 0, 1, 4, 0] <> [IOp OpCall, IOp OpStop]
-            -- Transaction, seven pushes, warm access, value transfer and new account.
-            required = 21000 + 7 * 3 + 100 + 9000 + 25000
-        forM_ [required - 1, required] $ \gasLimit ->
-          void $ checkCase 0 (fixedCase items mempty) { gasLimit }
+            -- Zero-value transaction, seven pushes, warm access, account
+            -- write plus stipend, and a new leaf at the empty precompile.
+            required = 15000 + 7 * 3 + 100 + 9000 + 2300 + 120 * 1530
+        forM_ [required - 1, required] $ \gasLimit -> do
+          report <- checkCase 0 (fixedCase items mempty) { gasLimit }
+          liftIO $ Set.member "STOP" report.executed @?= (gasLimit == required)
       , after AllFinish "call-stipend-requires-upfront-gas" $ test "failed-precompile-clears-returndata" $ do
         let callee = pushOps [0x40, 0] <> [IOp OpRevert]
             items = pushOps [0, 0, 0, 0, 0, into calleeAddr, 0xffffff] <> [IOp OpCall]
@@ -176,7 +201,10 @@ tests = testGroup "contract-quickcheck-run"
             dest = Concrete.create2Address contractAddr 0 initCode
             items = pushOps [word initCode, 0] <> [IOp OpMstore]
                  <> pushOps [0, 3, 29, 0] <> [IOp OpCreate2] <> extcodesizeOf dest <> [IOp OpStop]
-        void $ checkCase 0 (fixedCase items mempty) { gasLimit = 100000 }
+        -- Fund the new account up front even though REVERT refills it.
+        report <- checkCase 0 (fixedCase items mempty) { gasLimit = 100000 + 120 * 1530 }
+        liftIO $ Set.member "REVERT" report.executed @?= True
+        liftIO $ Set.member "EXTCODESIZE" report.executed @?= True
     ]
 
 
