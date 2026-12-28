@@ -173,7 +173,7 @@ data RPCContract = RPCContract
   { code    :: ByteStringS
   , nonce   :: W64
   , balance :: W256
-  -- | Only fetched for accounts without code and nonce, where it decides CREATE collisions (EIP-7610)
+  -- | Storage evidence for otherwise empty RPC accounts.
   , storageRoot :: Maybe W256
   }
   deriving (Eq, Show, Generic)

@@ -1151,10 +1151,7 @@ exec1 conf = do
           notStatic $
           case stk of
             Args3 xValue xOffset size xs -> withInitCodeSize vm.block.maxCodeSize size $ \xSize ->
-              accessMemoryRange xOffset xSize $ do
-                availableGas <- use (#state % #gas)
-                let (cost, gas') = costOfCreate fees availableGas xSize False
-
+              accessMemoryRange xOffset xSize $ burn (createCost fees xSize False) $ do
                 -- handle `prank`
                 let from' = fromMaybe self vm.state.prank.overrideCaller
                 resetCaller <- use (#state % #prank % #resetCaller)
@@ -1166,9 +1163,8 @@ exec1 conf = do
                   pure $ (\c -> c.nonce) =<< contr
 
                 newAddr <- createAddress from' nonce
-                burn' cost $ do
-                  initCode <- readMemory xOffset xSize
-                  create from' gas' xValue xs newAddr initCode
+                initCode <- readMemory xOffset xSize
+                create from' xValue xs newAddr initCode
             _ -> underrun
 
         OpCall -> {-# SCC "OpCall" #-}
@@ -1264,8 +1260,7 @@ exec1 conf = do
           case stk of
             Args4 xValue xOffset size xSalt' xs -> withInitCodeSize vm.block.maxCodeSize size $ \xSize ->
               forceConcrete xSalt' "CREATE2" $ \(xSalt) ->
-                accessMemoryRange xOffset xSize $ do
-                  availableGas <- use (#state % #gas)
+                accessMemoryRange xOffset xSize $ burn (createCost fees xSize True) $ do
                   buf <- readMemory xOffset xSize
                   forceConcreteBuf buf "CREATE2" $
                     \initCode -> do
@@ -1276,10 +1271,8 @@ exec1 conf = do
 
                       touchAddress from'
 
-                      let (cost, gas') = costOfCreate fees availableGas xSize True
                       newAddr <- create2Address from' xSalt initCode
-                      burn' cost $
-                        create from' gas' xValue xs newAddr (ConcreteBuf initCode)
+                      create from' xValue xs newAddr (ConcreteBuf initCode)
             _ -> underrun
 
         OpStaticcall -> {-# SCC "OpStaticcall" #-}
@@ -1434,31 +1427,25 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
   let fees = vm.block.schedule
   accessMemoryRange xInOffset xInSize $
     accessMemoryRange xOutOffset xOutSize $ do
-      availableGas <- use (#state % #gas)
-      let recipientExists = accountExists xContext vm
-      let from = fromMaybe vm.state.callEnv.contract vm.state.prank.overrideCaller
-      costOfCall fees recipientExists xValue availableGas xGas xTo $ \cost gas' -> do
-        let checkCallDepth =
-              if length vm.frames >= 1024
-              then do
-                assign' (#state % #stack) (literalWord 0 : xs)
-                assign (#state % #returndata) mempty
-                pushTrace $ ErrorTrace CallDepthLimitReached
-                next
-              else continue (toGas gas')
+      let mayCreate = ?op == 0xf1 && not (accountExists xContext vm)
+          from = fromMaybe vm.state.callEnv.contract vm.state.prank.overrideCaller
+      chargeCall fees mayCreate xValue xGas xTo $ \grant -> do
+        let abort err = do
+              assign' (#state % #stack) (literalWord 0 : xs)
+              assign (#state % #returndata) mempty
+              pushTrace $ ErrorTrace err
+              next
+            checkCallDepth
+              | length vm.frames >= 1024 = abort CallDepthLimitReached
+              | otherwise = continue grant
         -- Fetch a missing sender without restarting the call: both account
         -- accesses have already been priced and marked warm.
         case xValue of
-          Lit 0 -> burn (cost - gas') checkCallDepth
+          Lit 0 -> checkCallDepth
           _ -> fetchAccount from $ \sender ->
-            burn (cost - gas') $
-              branch (?conf).maxDepth (Expr.gt xValue sender.balance) $ \case
-                True -> do
-                  assign' (#state % #stack) (literalWord 0 : xs)
-                  assign (#state % #returndata) mempty
-                  pushTrace $ ErrorTrace (BalanceTooLow xValue this.balance)
-                  next
-                False -> checkCallDepth
+            branch (?conf).maxDepth (Expr.gt xValue sender.balance) $ \case
+              True -> abort (BalanceTooLow xValue this.balance)
+              False -> checkCallDepth
 
 precompiledContract
   :: (?conf :: Config, ?op :: Word8, VMOps t)
@@ -3172,21 +3159,16 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
 
 -- -- * Contract creation
 
--- EIP-684 and EIP-7610: collision if nonce != 0, code is non-empty, or storage is non-empty
+-- Amsterdam's account_deployable checks nonce and code. A successful
+-- creation discards any previous storage at the destination.
 collision :: Maybe Contract -> Bool
-collision c' = case c' of
-  Just c -> c.nonce /= Just 0 || c.chainStorage || not (isStorageEmpty c.storage) || case c.code of
-    RuntimeCode (ConcreteRuntimeCode "") -> False
-    RuntimeCode (SymbolicRuntimeCode b) -> not $ null b
-    _ -> True
-  Nothing -> False
-  where
-    isStorageEmpty :: Expr Storage -> Bool
-    isStorageEmpty = \case
-      ConcreteStore m -> Map.null m
-      AbstractStore _ _ -> True -- empty symbolic store
-      SStore _ _ _ -> False     -- has writes, so non-empty
-      GVar _ -> internalError "unexpected global variable"
+collision = maybe False (\c -> c.nonce /= Just 0 || not (codeEmpty c))
+
+-- Both opcodes pay for initcode words. CREATE2 also hashes the input.
+createCost :: FeeSchedule Word64 -> Expr EWord -> Bool -> Word64
+createCost FeeSchedule{..} size hashNeeded =
+  g_create + (g_initcodeword + if hashNeeded then g_sha3word else 0)
+    * ceilDiv (unsafeInto (forceLit size)) 32
 
 -- Check the limit before copying, hashing or fetching the new address.
 -- An oversized input faults the *parent*, unlike a code deposit failure.
@@ -3203,58 +3185,44 @@ withInitCodeSize runtime size k =
       False -> forceConcrete size "symbolic initcode size" (k . Lit)
 
 create :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
-  => Expr EAddr
-  -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
-create self xGas xValue xs newAddr initCode = do
-  known <- use (#env % #contracts % at newAddr)
-  case (known, newAddr) of
-    -- the address may hold an account on chain, which the collision check and the balance need;
-    -- with no chain to ask, the oracle answers with an empty account, which is left out
-    (Nothing, LitAddr a) -> query $ PleaseFetchContract a EmptyBase $ \c -> do
-      unless (accountEmpty c && not c.chainStorage) $
-        assign (#env % #contracts % at newAddr) (Just c)
-      assign #result Nothing
-      create' self xGas xValue xs newAddr initCode
-    _ -> create' self xGas xValue xs newAddr initCode
-
-create' :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
-  => Expr EAddr
-  -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
-create' self xGas xValue xs newAddr initCode = do
-  vm0 <- get
-  let creator = fromMaybe (internalError "missing CREATE caller")
-        (Map.lookup self vm0.env.contracts)
-  if creator.nonce == Just maxBound
-  then do
-    assign' (#state % #stack) (literalWord 0 : xs)
-    assign (#state % #returndata) mempty
-    pushTrace $ ErrorTrace NonceOverflow
-    next
-  -- are we overflowing the stack
-  else if length vm0.frames >= 1024
-  then do
-    assign' (#state % #stack) (literalWord 0 : xs)
-    assign (#state % #returndata) mempty
-    pushTrace $ ErrorTrace CallDepthLimitReached
-    next
-  -- Insufficient balance preserves the creator's nonce and the gas for init code.
-  else branch (?conf).maxDepth (Expr.gt xValue creator.balance) $ \case
-      True -> do
+  => Expr EAddr -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
+create self xValue xs newAddr initCode = do
+  vm <- get
+  assign (#state % #returndata) mempty
+  let creator = fromMaybe (internalError "missing CREATE caller") (Map.lookup self vm.env.contracts)
+      abort err = do
         assign' (#state % #stack) (literalWord 0 : xs)
-        assign (#state % #returndata) mempty
-        pushTrace $ ErrorTrace $ BalanceTooLow xValue creator.balance
+        pushTrace $ ErrorTrace err
         next
-        touchAccount self
-        touchAccount newAddr
-      False -> do
-        _ <- accessAccountForGas newAddr
-        -- A collision consumes the init code allowance without entering a frame.
-        if collision (Map.lookup newAddr vm0.env.contracts) then burn' xGas $ do
-          assign' (#state % #stack) (literalWord 0 : xs)
-          assign (#state % #returndata) mempty
-          modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
-          next
-        else case parseInitCode initCode of
+  -- Preflight failures never access or warm the destination, buy an
+  -- account or advance the creator nonce.
+  if creator.nonce == Just maxBound then abort NonceOverflow
+  else if length vm.frames >= 1024 then abort CallDepthLimitReached
+  else branch (?conf).maxDepth (Expr.gt xValue creator.balance) $ \case
+    True -> abort (BalanceTooLow xValue creator.balance)
+    False -> case (Map.lookup newAddr vm.env.contracts, newAddr) of
+      (Nothing, LitAddr a) -> query $ PleaseFetchContract a EmptyBase $ \c -> do
+        unless (accountEmpty c && not c.chainStorage) $
+          assign (#env % #contracts % at newAddr) (Just c)
+        assign #result Nothing
+        dispatch
+      _ -> dispatch
+  where
+    dispatch = do
+      vm0 <- get
+      _ <- accessAccountForGas newAddr
+      available <- use (#state % #gas)
+      let xGas = toGas (maybe 0 allButOne64th (gasWord available))
+      spawn vm0 xGas
+
+    spawn :: VM t -> Gas t -> EVM t ()
+    spawn vm0 xGas =
+      -- A collision consumes the init code allowance without entering a frame.
+      if collision (Map.lookup newAddr vm0.env.contracts) then burn' xGas $ do
+        assign' (#state % #stack) (literalWord 0 : xs)
+        modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
+        next
+      else case parseInitCode initCode of
           Nothing -> unexpectedSymArg "initcode must have a concrete prefix" ([] :: [Expr EWord])
           Just c -> forwardGas xGas $ do
             -- The destination stays warm if the init code reverts.
@@ -3297,7 +3265,7 @@ create' self xGas xValue xs newAddr initCode = do
               { context = newContext
               , accountCharge = 0
               , state   = vm1.state { stack = xs }
-              , logs    = vm1.logs
+              , logs    = vm0.logs
               , iterations = vm1.exploration.iterations
               }
             assign (#exploration % #iterations) mempty
@@ -4336,8 +4304,7 @@ instance VMOps Symbolic where
   initialGas = ()
   ensureGas _ continue = continue
   gasTryFrom _ = Right ()
-  costOfCreate _ _ _ _ = ((), ())
-  costOfCall _ _ _ _ _ _ continue = continue 0 0
+  chargeCall _ _ _ _ _ continue = continue ()
   creditGas _ = pure ()
   payRefunds = pure ()
   pushGas = do
@@ -4528,38 +4495,26 @@ instance VMOps Concrete where
     then Right maxBound  -- Cap at Word64 max for overflow
     else Right (unsafeInto w256)
 
-  -- Gas cost of create, including hash cost if needed
-  costOfCreate (FeeSchedule {..}) availableGas size hashNeeded = (createCost, initGas)
-    where
-      byteCost   = if hashNeeded then g_sha3word + g_initcodeword else g_initcodeword
-      createCost = g_create + codeCost
-      codeCost   = byteCost * (ceilDiv (unsafeInto (forceLit size)) 32)
-      initGas    = allButOne64th (availableGas - createCost)
-
-  -- Gas cost function for CALL, transliterated from the Yellow Paper.
-  costOfCall (FeeSchedule {..}) recipientExists (forceLit -> xValue) availableGas xGas (target, delegated) continue = do
+  chargeCall FeeSchedule{..} mayCreate (forceLit -> value) requested (target, delegated) continue = do
     let accessCost a = do
           warm <- accessAccountForGas a
           pure (if warm then g_warm_storage_read else g_cold_account_access)
-    call_base_gas <- accessCost target
-    delegation_gas <- maybe (pure 0) (accessCost . LitAddr) delegated
-    let c_new = if not recipientExists && xValue /= 0
-              then g_newaccount
-              else 0
-        c_xfer = if xValue /= 0  then g_callvalue else 0
-        c_extra = call_base_gas + delegation_gas + c_xfer + c_new
-    -- The caller must afford the full fee before a failed balance or depth
-    -- check can return the stipend without ever entering a child frame.
-    if availableGas < c_extra
-      then vmError (OutOfGas availableGas c_extra)
-      else do
-        let c_gascap = capCallGas (availableGas - c_extra) xGas
-            c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
-        continue (c_gascap + c_extra) c_callgas
+        accountCharge = if mayCreate && value /= 0 then g_newaccount else 0
+        stipend = if value == 0 then 0 else g_callstipend
+    base <- accessCost target
+    extra <- maybe (pure 0) (accessCost . LitAddr) delegated
+    -- Require the full charge before returning the stipend.
+    burn (base + extra + accountCharge + if value == 0 then 0 else g_callvalue) $ do
+      available <- use (#state % #gas)
+      let grant = capCallGas available requested + stipend
+      -- The caller will withhold the full grant on entering the
+      -- frame. An aborted call keeps the stipend as unused child gas.
+      creditGas stipend
+      continue grant
 
   creditGas amount = do
     modifying #burned (subtract amount)
-    modifying' (#state % #gas) (+ amount)
+    reclaimGas amount
 
   payRefunds = do
     -- compute and pay the refund to the caller and the

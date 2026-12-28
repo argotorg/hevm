@@ -1142,12 +1142,10 @@ class StackWord (Operand t) => VMOps (t :: VMType) where
   -- TODO: change to EvmWord t
   gasTryFrom :: Expr EWord -> Either () (Gas t)
 
-  -- Gas cost of create, including hash cost if needed
-  costOfCreate :: FeeSchedule Word64 -> Gas t -> Expr EWord -> Bool -> (Gas t, Gas t)
-
-  costOfCall
-    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> Gas t -> (Expr EAddr, Maybe Addr)
-    -> (Word64 -> Word64 -> EVM t ()) -> EVM t ()
+  -- Charge the call before computing the child grant.
+  chargeCall
+    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> (Expr EAddr, Maybe Addr)
+    -> (Gas t -> EVM t ()) -> EVM t ()
 
   capCallGas :: Gas t -> Gas t -> Gas t
   -- Forwarding and reclaiming unused allowances do not change burned.
