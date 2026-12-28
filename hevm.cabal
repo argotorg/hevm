@@ -112,6 +112,7 @@ library
     EVM,
     EVM.ABI,
     EVM.Assembler,
+    EVM.Blob,
     EVM.Concrete,
     EVM.Dapp,
     EVM.Debugger,
@@ -336,6 +337,7 @@ test-suite test
   main-is:
     test.hs
   other-modules:
+    EVM.BlobTests
     EVM.Equivalence.EquivalenceTests
     EVM.Equivalence.EquivFuzz
     EVM.Fetch.MockNode
