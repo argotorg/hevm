@@ -1032,8 +1032,8 @@ data TxState = TxState
   , subState    :: SubState
   , isCreate    :: Bool
   , isSystem    :: Bool -- ^ No gas deposit or fee transfer for system calls
+  , preparationReads :: Set (Expr EAddr) -- ^ Actual setup reads survive rollback, unlike warmth
   , txBlobHashes :: Maybe [W256]
-  , authorizationRefund :: Word64 -- ^ EIP-7702: survives message rollback
   , txReversion :: Map (Expr EAddr) Contract
   , txdataFloorGas :: Word64
   }

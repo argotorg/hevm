@@ -198,8 +198,8 @@ makeVm o = do
       , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
       , isCreate = o.create
       , isSystem = False
+      , preparationReads = mempty
       , txBlobHashes = o.txBlobHashes
-      , authorizationRefund = 0
       , txReversion = Map.fromList ((o.address,o.contract):o.otherContracts)
       , txdataFloorGas = o.txdataFloorGas
       }
@@ -4392,7 +4392,7 @@ concreteFrameMemory = gets $ \vm -> case vm.state.memory of
 gasSettlement :: VM Concrete -> StateGas.Settlement
 gasSettlement vm =
   let tx = vm.tx
-      refunds = tx.authorizationRefund + sum (snd <$> tx.subState.refunds)
+      refunds = sum (snd <$> tx.subState.refunds)
   in StateGas.settle tx.gaslimit tx.txdataFloorGas refunds vm.state.gas vm.state.reservoir
 
 instance VMOps Concrete where

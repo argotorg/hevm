@@ -19,6 +19,7 @@ data FeeSchedule n = FeeSchedule
   , r_selfdestruct :: n
   , g_create :: n
   , g_codedeposit :: n
+  , g_account_write :: n
   , g_call :: n
   , g_callvalue :: n
   , g_callstipend :: n
@@ -53,7 +54,6 @@ data FeeSchedule n = FeeSchedule
   , g_access_list_storage_key :: n
   , g_txdatafloor :: n
   , g_txauth :: n
-  , r_txauth :: n
   } deriving Show
 
 feeSchedule :: Num n => FeeSchedule n
@@ -76,6 +76,7 @@ feeSchedule = FeeSchedule
   , r_selfdestruct = 24000
   , g_create = 32000
   , g_codedeposit = 200
+  , g_account_write = 9000
   , g_call = 2600
   , g_callvalue = 9000
   , g_callstipend = 2300
@@ -110,5 +111,4 @@ feeSchedule = FeeSchedule
   , g_access_list_storage_key = 1900
   , g_txdatafloor = 10
   , g_txauth = 25000
-  , r_txauth = 12500
   }

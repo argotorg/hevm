@@ -195,11 +195,8 @@ systemCall context mode address input accounts = do
         }
   when (mode == Checked && codeEmpty contract) $ throwError (MissingSystemCode address)
   vm <- newVM context accounts options
-  result <- runMessage $ loadDestination $
-    vm & #tx % #isSystem .~ True
-       & #tx % #subState % #accessedAddresses .~ mempty
-       & #tx % #subState % #touchedAccounts .~ []
-       & #env % #contracts %~ touchAccount target
+  prepared <- liftIO $ stToIO $ initSystemCall vm
+  result <- runMessage prepared
   case result.result of
     Just (VMSuccess (ConcreteBuf output)) -> pure (result.env.contracts, output)
     Just (VMFailure err)
@@ -228,12 +225,13 @@ processTx context body (index, tx) = do
         }
   checked <- liftEither $ first (BadTransaction index) $ validateTransaction limits body.accounts tx
   vm <- newVM context body.accounts $ transactionOptions checked body.accounts context.options
-  result <- runMessage $ initCheckedTx checked vm
+  prepared <- liftIO $ stToIO $ initCheckedTx checked vm
+  result <- runMessage prepared
   success <- case result.result of
     Just VMSuccess{} -> pure True
     Just VMFailure{} -> pure False
     _ -> throwError (ExecutionFailure "Incomplete transaction")
-  -- Compare the execution counter before refunds and settlement.
+  -- Include preparation and state spill, before refunds and settlement.
   let consumed = toInteger vm.state.gas - toInteger result.state.gas
       burned = toInteger result.burned - toInteger vm.burned
   unless (consumed == burned) $ throwError $ ExecutionFailure $
