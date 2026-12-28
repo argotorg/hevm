@@ -501,7 +501,7 @@ chargeState amount = do
 
 readPreparationAccount :: Expr EAddr -> Preparation Contract
 readPreparationAccount addr = do
-  modify' $ \vm -> vm & #tx % #preparationReads %~ Set.insert addr
+  modify' $ \vm -> vm & #tx % #accountReads %~ Set.insert addr
                       & #tx % #subState % #accessedAddresses %~ Set.insert addr
   gets (view (#env % #contracts % accountAt addr))
 
@@ -590,7 +590,7 @@ prepareFrame auths charged =
   case runState (runExceptT prepare) charged of
     (Left err, failed) -> execStateT (vmError err) $
       charged & #tx % #txReversion .~ charged.env.contracts
-              & #tx % #preparationReads .~ failed.tx.preparationReads
+              & #tx % #accountReads .~ failed.tx.accountReads
     (Right (), ready) -> pure $ startExecution ready
   where
     prepare = do
@@ -606,7 +606,7 @@ initCheckedTx :: CheckedTx -> VM Concrete -> ST RealWorld (VM Concrete)
 initCheckedTx checked vm =
   prepareFrame (authorizations checked.transaction.txtype) $
     chargeTx checked.blobCharge vm
-      & #tx % #preparationReads .~ Set.fromList [vm.tx.origin, vm.block.coinbase]
+      & #tx % #accountReads .~ Set.fromList [vm.tx.origin, vm.block.coinbase]
 
 -- System calls share top-level warmth and delegation costs, but have
 -- neither a sender deposit nor an implicit read of the system address.

@@ -190,7 +190,7 @@ tests = testGroup "Transaction admission"
       ready vm
       let warm k = Set.member (address k) vm.tx.subState.accessedAddresses
       map warm [2..6] @?= [True, True, False, False, False]
-      vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, address 2, address 3]
+      vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, address 2, address 3]
       vm.burned @?= 0
       assertBool "skipped authority not created" $ Map.notMember (address 2) vm.env.contracts
   , testCase "writes, new leaves and indicators are charged once each across clears" $ do
@@ -208,7 +208,7 @@ tests = testGroup "Transaction admission"
           b = vm.env.contracts Map.! address 3
       (a.nonce, delegationTarget a, a.storage) @?= (Just 2, Just 44, existing.storage)
       (b.nonce, delegationTarget b) @?= (Just 4, Just 46)
-      vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, address 2, address 3]
+      vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, address 2, address 3]
   , testCase "value pays the recipient write and an authorization creates the leaf only once" $ do
       let tx = (setCodeTx [authorize 2 1 0 43]){toAddr = Just signer, value = 1,
                  accessList = [AccessListEntry 43 [], AccessListEntry 44 []]}
@@ -220,7 +220,7 @@ tests = testGroup "Transaction admission"
       (vm.env.contracts Map.! address 2).balance @?= Lit 1
       (vm.tx.txReversion Map.! address 2).balance @?= Lit 0
       vm.state.callEnv.codeContract @?= LitAddr 43
-      vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, address 2, LitAddr 43]
+      vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, address 2, LitAddr 43]
   , testCase "a skipped authorization still warms the delegation target" $ do
       let tx = setCodeTx [authorize 2 1 1 45]
       vm <- beginAt 100 0 (Map.singleton (LitAddr 42) (delegated signer)) tx
@@ -235,7 +235,7 @@ tests = testGroup "Transaction admission"
         vm <- beginAt gas reservoir mempty tx
         outOfGas vm left cost
         vm.state.reservoir @?= StateGas.open reservoir
-        vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, address 2]
+        vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, address 2]
         assertBool "no new authority" $ Map.notMember (address 2) vm.env.contracts
   , testCase "a later authorization OOG undoes earlier writes but not sender setup" $ do
       let tx = setCodeTx [authorize 1 1 1 42, authorize 2 1 0 43]
@@ -245,21 +245,21 @@ tests = testGroup "Transaction admission"
       (senderAccount.nonce, delegationTarget senderAccount) @?= (Just 1, Nothing)
       senderAccount.balance @?= Lit (funds - 8 * fromIntegral tx.gasLimit)
       (vm.env.contracts Map.! LitAddr 0).balance @?= Lit (fromIntegral tx.gasLimit)
-      vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, address 2]
+      vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, address 2]
   , testCase "delegation OOG rolls back committed state and excludes the unfetched target" $ do
       let tx = (setCodeTx [authorize 2 1 0 43] :: Transaction){toAddr = Just signer}
       vm <- beginAt (9000 + 2999) (183600 + 35190 + 1) mempty tx
       outOfGas vm 2999 3000
       vm.state.reservoir @?= StateGas.open (183600 + 35190 + 1)
       usedState vm @?= 0
-      vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, address 2]
+      vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, address 2]
       assertBool "designation rolled back" $ Map.notMember (address 2) vm.env.contracts
   , testCase "value OOG after authorization undoes committed spill and recipient creation" $ do
       let tx = (setCodeTx [authorize 1 1 1 43] :: Transaction){value = 1}
       vm <- beginAt (35190 + 183599) 0 mempty tx
       outOfGas vm 183599 183600
       vm.state.reservoir @?= StateGas.open 0
-      vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42]
+      vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42]
       delegationTarget (vm.env.contracts Map.! payer) @?= Nothing
       assertBool "recipient not created" $ Map.notMember (LitAddr 42) vm.env.contracts
   , testCase "execution OOG preserves the new authority and its state charge" $ do
@@ -278,7 +278,7 @@ tests = testGroup "Transaction admission"
       ready vm
       vm.state.gas @?= 0
       vm.state.callEnv.codeContract @?= LitAddr 4
-      vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, LitAddr 4]
+      vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, LitAddr 4]
       result <- execute vm
       case result.result of
         Just (VMSuccess output) -> output @?= ConcreteBuf ""
@@ -288,7 +288,7 @@ tests = testGroup "Transaction admission"
       vm <- beginAt 3000 0 accounts transfer
       ready vm
       vm.state.callEnv.codeContract @?= LitAddr 43
-      vm.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, LitAddr 43]
+      vm.tx.accountReads @?= Set.fromList [payer, LitAddr 0, LitAddr 42, LitAddr 43]
       result <- execute vm
       case result.result of
         Just (VMFailure (UnrecognizedOpcode 0xef)) -> pure ()
@@ -301,7 +301,7 @@ tests = testGroup "Transaction admission"
         ready result
         result.state.gas @?= 0
         result.state.callEnv.codeContract @?= LitAddr target
-        result.tx.preparationReads @?= Set.fromList [LitAddr 42, LitAddr target]
+        result.tx.accountReads @?= Set.fromList [LitAddr 42, LitAddr target]
         assertBool "system caller not created" $ Map.notMember payer result.env.contracts
   , testCase "recipient creation is conditional and outside the authorization commit" $ do
       let tx = transfer{value = 1, gasLimit = 300000}
@@ -327,7 +327,7 @@ tests = testGroup "Transaction admission"
           target = Concrete.createAddress (fromJust (Sign.deriveAddr 1)) 0
       failed <- beginAt 183599 0 mempty tx
       outOfGas failed 183599 183600
-      failed.tx.preparationReads @?= Set.fromList [payer, LitAddr 0, target]
+      failed.tx.accountReads @?= Set.fromList [payer, LitAddr 0, target]
       assertBool "no deployment" $ Map.notMember target failed.env.contracts
       vm <- beginAt 183600 0 mempty tx
       ready vm

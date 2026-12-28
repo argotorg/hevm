@@ -198,7 +198,8 @@ makeVm o = do
       , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
       , isCreate = o.create
       , isSystem = False
-      , preparationReads = mempty
+      , accountReads = mempty
+      , slotReads = mempty
       , txBlobHashes = o.txBlobHashes
       , txReversion = Map.fromList ((o.address,o.contract):o.otherContracts)
       , txdataFloorGas = o.txdataFloorGas
@@ -234,6 +235,7 @@ makeVm o = do
     , constraints = slotConstraints <> snd o.calldata
     , config = RuntimeConfig
       { allowFFI = o.allowFFI
+      , allowCheatCodes = True
       , allowInternalExpectRevert = False
       , baseState = o.baseState
       , recordKeccakPreImgs = True
@@ -760,7 +762,7 @@ exec1 conf = do
                       next
                       assign' (#state % #stack) xs
                       pushSym size
-                in if x == cheatCode || x == consoleAddr
+                in if vm.config.allowCheatCodes && (x == cheatCode || x == consoleAddr)
                    then finish (Lit 1)
                    else fetchAccountWithFallback x (freshVarFallback xs) $ \c ->
                      finish (maybe (CodeSize x) bufLength (view bytecode c))
@@ -770,8 +772,8 @@ exec1 conf = do
           case stk of
             Args4 extAccount' memOffset codeOffset codeSize xs ->
               forceAddr extAccount' (unexpectedSymArgW "EXTCODECOPY") $ \extAccount -> do
-                burnExtcodecopy extAccount codeSize $
-                  accessMemoryRange memOffset codeSize $
+                accessMemoryRange memOffset codeSize $
+                  burnExtcodecopy extAccount codeSize $
                     fetchAccount extAccount $ \c -> do
                       next
                       assign' (#state % #stack) xs
@@ -1183,7 +1185,7 @@ exec1 conf = do
                             touchAccount callee
                             transfer from' callee xValue
               where fallback = freshBufFallback xTo' xValue xInOffset xInSize xOutOffset xOutSize True xs
-                    -- without a target, callChecks doesn't run to expand the memory
+                    -- without a target, delegateCall doesn't run to expand the memory
                     expandingFallback = accessMemoryRange xInOffset xInSize $ accessMemoryRange xOutOffset xOutSize fallback
             _ -> underrun
 
@@ -1286,7 +1288,7 @@ exec1 conf = do
                       touchAccount callee
                 where
                   fallback = freshBufFallback xTo (Lit 0) xInOffset xInSize xOutOffset xOutSize False xs
-                  -- without a target, callChecks doesn't run to expand the memory
+                  -- without a target, delegateCall doesn't run to expand the memory
                   expandingFallback = accessMemoryRange xInOffset xInSize $ accessMemoryRange xOutOffset xOutSize fallback
             _ -> underrun
 
@@ -1300,7 +1302,7 @@ exec1 conf = do
                 -- The base charge precedes any beneficiary read. A new
                 -- leaf also pays for a write before drawing state gas.
                 let cost = g_selfdestruct + if warm then 0 else g_cold_account_access
-                burn cost $ fetchAccount beneficiary $ \recipient -> do
+                burn cost $ readAccount beneficiary $ fetchAccount beneficiary $ \recipient -> do
                   let created = member self vm.tx.subState.createdContracts || isCreation this.code
                       sweep = do
                         when created (selfdestruct self)
@@ -1384,41 +1386,22 @@ transfer src dst val = do
         SymAddr _ -> unexpectedSymArg "Attempting to transfer eth to a symbolic address that is not present in the state" [dst]
         GVar _ -> internalError "Unexpected GVar"
 
--- | Checks a *CALL for failure; OOG, too many callframes, memory access etc.
+-- | The target and any designation have already been accessed. Buy
+-- the recipient before forwarding gas and performing the final checks.
 callChecks
-  :: forall (t :: VMType). (?op :: Word8, ?conf :: Config, VMOps t)
-  => Contract
-  -> Gas t
-  -> Expr EAddr
-  -> (Expr EAddr, Maybe Addr)
-  -> Expr EWord
-  -> Expr EWord
-  -> Expr EWord
-  -> Expr EWord
-  -> Expr EWord
-  -> [Operand t]
-  -- continuation with account charge and gas available for call
-  -> (Word64 -> Gas t -> EVM t ())
-  -> EVM t ()
-callChecks this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs continue =
-  -- the new account cost depends on whether the recipient exists, which may only be known on chain
+  :: forall t. (?op :: Word8, ?conf :: Config, VMOps t)
+  => Contract -> Gas t -> Expr EAddr -> Expr EWord -> [Operand t]
+  -> (Word64 -> Gas t -> EVM t ()) -> EVM t ()
+callChecks this xGas xContext xValue xs continue =
   use (#env % #contracts % at xContext) >>= \case
     Nothing | LitAddr _ <- xContext -> fetchAccount xContext $ \_ -> checks
     _ -> checks
-  where checks = callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs continue
-
-callChecks'
-  :: forall (t :: VMType). (?op :: Word8, ?conf :: Config, VMOps t)
-  => Contract -> Gas t -> Expr EAddr -> (Expr EAddr, Maybe Addr) -> Expr EWord -> Expr EWord -> Expr EWord
-  -> Expr EWord -> Expr EWord -> [Operand t] -> (Word64 -> Gas t -> EVM t ()) -> EVM t ()
-callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs continue = do
-  vm <- get
-  let fees = vm.block.schedule
-  accessMemoryRange xInOffset xInSize $
-    accessMemoryRange xOutOffset xOutSize $ do
+  where
+    checks = do
+      vm <- get
       let mayCreate = ?op == 0xf1 && not (accountExists xContext vm)
           from = fromMaybe vm.state.callEnv.contract vm.state.prank.overrideCaller
-      chargeCall fees mayCreate xValue xGas xTo $ \accountCharge grant -> do
+      grantCall vm.block.schedule mayCreate xValue xGas $ \accountCharge grant -> do
         let abort err = do
               refundStateGas accountCharge
               assign' (#state % #stack) (literalWord 0 : xs)
@@ -1428,8 +1411,6 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
             checkCallDepth
               | length vm.frames >= 1024 = abort CallDepthLimitReached
               | otherwise = continue accountCharge grant
-        -- Fetch a missing sender without restarting the call: both account
-        -- accesses have already been priced and marked warm.
         case xValue of
           Lit 0 -> checkCallDepth
           _ -> fetchAccount from $ \sender ->
@@ -1448,7 +1429,7 @@ precompiledContract
   -> [Operand t]
   -> EVM t ()
 precompiledContract this xGas precompileAddr recipient xValue inOffset inSize outOffset outSize xs
-  = callChecks this xGas (LitAddr recipient) (LitAddr precompileAddr, Nothing) xValue inOffset inSize outOffset outSize xs $ \accountCharge gas' -> do
+  = callChecks this xGas (LitAddr recipient) xValue xs $ \accountCharge gas' -> do
       -- a precompile call is the "next call" for a pending prank or expectRevert
       resetCaller <- use $ #state % #prank % #resetCaller
       when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
@@ -2208,13 +2189,21 @@ touchAccount = pushTo ((#tx % #subState) % #touchedAccounts)
 selfdestruct :: Expr EAddr -> EVM t ()
 selfdestruct = pushTo ((#tx % #subState) % #selfdestructs)
 
+-- | EIP-7928: do not infer reads from account warmth or cached data.
+-- Register only after the independent gas gate. These sets are outside
+-- the rollback snapshot and do not include implicit access-list entries.
+readAccount :: VMOps t => Expr EAddr -> EVM t () -> EVM t ()
+readAccount addr action = do
+  whenSymbolicElse noop $ modifying' (#tx % #accountReads) (insert addr)
+  action
+
 -- | EIP-8038: only EXTCODESIZE and EXTCODECOPY pay for a second read.
 accessAndBurn :: VMOps t => Expr EAddr -> Word64 -> EVM t () -> EVM t ()
 accessAndBurn x extra cont = do
   FeeSchedule {..} <- use (#block % #schedule)
   acc <- accessAccountForGas x
   let cost = if acc then g_warm_storage_read else g_cold_account_access
-  burn (cost + extra) cont
+  burn (cost + extra) $ readAccount x cont
 
 -- | returns a wrapped boolean- if true, this address has been touched before in the txn (warm gas cost as in EIP 2929)
 -- otherwise cold
@@ -2232,6 +2221,7 @@ burnStorageAccess addr key continue = do
   keys <- use (#tx % #subState % #accessedStorageKeys)
   let warm = member (addr, key) keys
   burn (if warm then g_warm_storage_read else g_cold_sload) $ do
+    modifying' (#tx % #slotReads) (insert (addr, key))
     unless warm $ assign (#tx % #subState % #accessedStorageKeys) (insert (addr, key) keys)
     continue
 
@@ -3076,40 +3066,51 @@ delegateCall
   -> (Expr EAddr -> EVM t ()) -- continue
   -> EVM t ()
 delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOutSize xs fallback continue
-  | isPrecompileAddr xTo
-      = forceConcreteAddr2 (xTo, xContext) "Cannot call precompile with symbolic addresses" $
-          \(xTo', xContext') ->
-            precompiledContract this gasGiven xTo' xContext' xValue xInOffset xInSize xOutOffset xOutSize xs
-  | xTo == cheatCode = do
-      cheat gasGiven (xInOffset, xInSize) (xOutOffset, xOutSize) xs
-  | xTo == consoleAddr = do
+  = do
+    cheats <- use (#config % #allowCheatCodes)
+    if cheats && xTo == cheatCode
+    then cheat gasGiven (xInOffset, xInSize) (xOutOffset, xOutSize) xs
+    else if cheats && xTo == consoleAddr
+    then do
       calldata <- readMemory xInOffset xInSize
       pushTrace $ ConsoleLog calldata
       assign' (#state % #stack) (literalWord 1 : xs)
       assign (#state % #returndata) mempty
       next
-  | otherwise = fetchAccountWithFallback xTo betterFallback (dispatch xTo)
+    else accessMemoryRange xInOffset xInSize $
+      accessMemoryRange xOutOffset xOutSize $ do
+        -- Pay for memory and value before the first read. A failing
+        -- second access retains the authority, not its implementation.
+        fee <- gets (.block.schedule.g_callvalue)
+        whenSymbolicElse lookupTarget $
+          accessAndBurn xTo (if forceLit xValue == 0 then 0 else fee) lookupTarget
   where
-    checks addr delegated k =
-      callChecks this gasGiven xContext (addr, delegated) xValue xInOffset xInSize xOutOffset xOutSize xs $ \accountCharge xGas -> do
+    lookupTarget
+      | isPrecompileAddr xTo =
+          forceConcreteAddr2 (xTo, xContext) "Cannot call precompile with symbolic addresses" $
+            \(a, b) -> precompiledContract this gasGiven a b xValue xInOffset xInSize xOutOffset xOutSize xs
+      | otherwise = fetchAccountWithFallback xTo betterFallback (dispatch xTo)
+    checks k =
+      callChecks this gasGiven xContext xValue xs $ \accountCharge xGas -> do
         resetCaller <- use $ #state % #prank % #resetCaller
         when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
         k accountCharge xGas
     betterFallback addr = onlyDeployed (forceEAddrToEWord addr)
-      (\_ -> checks addr Nothing (\_ _ -> fallback addr)) $ \a -> fetchAccount a (dispatch a)
+      (\_ -> checks (\_ _ -> fallback addr)) $ \a -> fetchAccount a (dispatch a)
     dispatch addr target = case target.code of
       UnknownCode _ -> betterFallback addr
       _ -> case delegationTarget target of
-        Nothing -> checks addr Nothing (actualCall target addr addr)
-        Just delegateAddr -> checks addr (Just delegateAddr) $ \accountCharge xGas ->
-          -- EIP-7702: follow exactly one pointer. Keep the authority as
-          -- the call target, but use the implementation for code and jumps.
-          fetchAccount (LitAddr delegateAddr) $ \implementation ->
-            if isPrecompileAddr' delegateAddr
-              then actualCall emptyContract addr (LitAddr delegateAddr) accountCharge xGas
-              else case implementation.code of
-                UnknownCode _ -> fallback (LitAddr delegateAddr)
-                _ -> actualCall implementation addr (LitAddr delegateAddr) accountCharge xGas
+        Nothing -> checks (actualCall target addr addr)
+        Just delegateAddr -> accessAndBurn (LitAddr delegateAddr) 0 $
+          checks $ \accountCharge xGas ->
+            -- EIP-7702: follow exactly one pointer. Keep the authority as
+            -- the call target, but use the implementation for code and jumps.
+            fetchAccount (LitAddr delegateAddr) $ \implementation ->
+              if isPrecompileAddr' delegateAddr
+                then actualCall emptyContract addr (LitAddr delegateAddr) accountCharge xGas
+                else case implementation.code of
+                  UnknownCode _ -> fallback (LitAddr delegateAddr)
+                  _ -> actualCall implementation addr (LitAddr delegateAddr) accountCharge xGas
     actualCall target addr codeAddr accountCharge xGas = do
         vm0 <- get
         forwardGas xGas $ do
@@ -3214,7 +3215,7 @@ create self xValue xs newAddr initCode = do
       vm0 <- get
       _ <- accessAccountForGas newAddr
       let accountCharge = if accountExists newAddr vm0 then 0 else StateGas.newAccountCost
-      chargeStateGas accountCharge $ do
+      readAccount newAddr $ chargeStateGas accountCharge $ do
         available <- use (#state % #gas)
         let xGas = toGas (maybe 0 allButOne64th (gasWord available))
         spawn vm0 accountCharge xGas
@@ -4309,7 +4310,7 @@ instance VMOps Symbolic where
   initialGas = ()
   ensureGas _ continue = continue
   gasTryFrom _ = Right ()
-  chargeCall _ _ _ _ _ continue = continue 0 ()
+  grantCall _ _ _ _ continue = continue 0 ()
   creditGas _ = pure ()
   payRefunds = pure ()
   pushGas = do
@@ -4498,24 +4499,16 @@ instance VMOps Concrete where
     then Right maxBound  -- Cap at Word64 max for overflow
     else Right (unsafeInto w256)
 
-  chargeCall FeeSchedule{..} mayCreate (forceLit -> value) requested (target, delegated) continue = do
-    let accessCost a = do
-          warm <- accessAccountForGas a
-          pure (if warm then g_warm_storage_read else g_cold_account_access)
-        accountCharge = if mayCreate && value /= 0 then StateGas.newAccountCost else 0
+  grantCall FeeSchedule{..} mayCreate (forceLit -> value) requested continue = do
+    let accountCharge = if mayCreate && value /= 0 then StateGas.newAccountCost else 0
         stipend = if value == 0 then 0 else g_callstipend
-    base <- accessCost target
-    extra <- maybe (pure 0) (accessCost . LitAddr) delegated
-    -- A new leaf can spill into execution gas. Pay that cost before
-    -- calculating the 63/64 cap, and never use the stipend to afford it.
-    burn (base + extra + if value == 0 then 0 else g_callvalue) $
-      chargeStateGas accountCharge $ do
-        available <- use (#state % #gas)
-        let grant = capCallGas available requested + stipend
-        -- The caller will withhold the full grant on entering the
-        -- frame. An aborted call keeps the stipend as unused child gas.
-        creditGas stipend
-        continue accountCharge grant
+    -- Any state spill thins the 63/64 cap. Never use the stipend to
+    -- afford a new account.
+    chargeStateGas accountCharge $ do
+      available <- use (#state % #gas)
+      let grant = capCallGas available requested + stipend
+      creditGas stipend
+      continue accountCharge grant
 
   creditGas amount = do
     modifying #burned (subtract amount)

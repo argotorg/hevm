@@ -166,6 +166,7 @@ newVM context accounts options = do
   let reset c = c { origStorage = c.storage, tStorage = ConcreteStore mempty } :: Contract
       world = Map.map reset accounts
   pure $ vm & #env % #contracts .~ world
+            & #config % #allowCheatCodes .~ False
             & #env % #blockHashes .~ Just context.ancestors
             & #tx % #txReversion .~ world
 
