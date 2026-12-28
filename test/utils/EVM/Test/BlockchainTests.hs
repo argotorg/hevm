@@ -7,8 +7,8 @@ Keep the large JSON files alive only while their tests are running.
 -}
 module EVM.Test.BlockchainTests (prepareTests, allTestCases) where
 
-import EVM (initialContract, makeVm, setEIP4788Storage, setEIP2935Storage)
-import EVM.Concrete qualified as EVM
+import EVM (defaultVMOpts, initialContract, makeVm, setEIP4788Storage, setEIP2935Storage)
+import EVM.Blob qualified as Blob
 import EVM.Effects
 import EVM.Expr (maybeLitAddrSimp)
 import EVM.FeeSchedule (feeSchedule)
@@ -25,17 +25,17 @@ import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.:), (.:?), FromJSON (..))
 import Data.Aeson qualified as JSON
 import Data.Aeson.Types qualified as JSON
-import Data.ByteString qualified as BS
+import Data.Bifunctor (first)
 import Data.Map (Map)
 import Data.Map qualified as Map
-import Data.Maybe (fromJust, fromMaybe, isNothing, listToMaybe)
+import Data.Maybe (fromJust, fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Word (Word64)
 import GHC.Generics (Generic)
 import System.Environment (getEnv)
 import System.FilePath ((</>), takeDirectory)
-import Witch (into, unsafeInto)
+import Witch (into)
 
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -62,6 +62,7 @@ data Block = Block
   , beaconRoot  :: W256
   , parentHash  :: W256
   , withdrawals :: [Withdrawal]
+  , excessBlobGas :: Word64
   } deriving Show
 
 data BlockchainContract = BlockchainContract
@@ -95,7 +96,7 @@ type BlockchainContracts = Map Addr BlockchainContract
 
 data Case = Case
   { vmOpts          :: VMOpts Concrete
-  , checkContracts  :: BlockchainContracts
+  , checkContracts  :: Map (Expr EAddr) Contract
   , expectedGasUsed :: Word64
   , testExpectation :: BlockchainContracts
   , caseWithdrawals :: [Withdrawal]
@@ -106,6 +107,8 @@ data BlockchainCase = BlockchainCase
   , pre     :: BlockchainContracts
   , post    :: BlockchainContracts
   , network :: Text
+  , chainId :: W256
+  , blobSchedules :: Map Text Blob.BlobSchedule
   } deriving Show
 
 data FixtureBlock = Valid Block | ExpectedInvalid String
@@ -646,13 +649,20 @@ clearZeroStorage c = case c.storage of
   _ -> internalError "Internal Error: unexpected abstract store"
 
 instance FromJSON BlockchainCase where
-  parseJSON (JSON.Object v) = BlockchainCase
-    <$> v .: "blocks"
-    <*> parseContracts Pre v
-    <*> parseContracts Post v
-    <*> v .: "network"
-  parseJSON invalid =
-    JSON.typeMismatch "Blockchain test case" invalid
+  parseJSON = JSON.withObject "Blockchain test case" $ \v -> do
+    config <- v .: "config"
+    BlockchainCase
+      <$> v .: "blocks"
+      <*> parseContracts Pre v
+      <*> parseContracts Post v
+      <*> v .: "network"
+      <*> (config .: "chainid" >>= quantity)
+      <*> (config .: "blobSchedule" >>= traverse parseSchedule)
+    where
+      parseSchedule s = Blob.BlobSchedule
+        <$> (s .: "target" >>= quantity)
+        <*> (s .: "max" >>= quantity)
+        <*> (s .: "baseFeeUpdateFraction" >>= quantity)
 
 instance FromJSON Withdrawal where
   parseJSON (JSON.Object v) = do
@@ -683,10 +693,11 @@ instance FromJSON Block where
     beaconRoot <- fmap read <$> v' .:? "parentBeaconBlockRoot"
     parentHash <- wordField v' "parentHash"
     ws         <- v .:? "withdrawals"
+    excessBlobGas <- v' .: "excessBlobGas" >>= quantity
     pure $ Block { coinbase, difficulty, mixHash, gasLimit, gasUsed
                  , baseFee = fromMaybe 0 baseFee, number, timestamp
                  , txs, beaconRoot = fromMaybe 0 beaconRoot
-                 , parentHash, withdrawals = fromMaybe [] ws
+                 , parentHash, excessBlobGas, withdrawals = fromMaybe [] ws
                  }
   parseJSON invalid =
     JSON.typeMismatch "Block" invalid
@@ -698,124 +709,53 @@ parseContracts w v = v .: which >>= parseJSON
           Post -> "postState"
 
 fromBlockchainCase :: BlockchainCase -> Either String Case
-fromBlockchainCase (BlockchainCase blocks preState postState _) =
-  case blocks of
-    [Valid block] -> case block.txs of
-      [tx] | txTypeByte tx.txtype >= 3 ->
-        Left $ "Unsupported transaction type: " <> show (txTypeByte tx.txtype)
-      [tx] -> fromBlockchainCase' block tx preState postState
-      [] -> Left "Unsupported empty block"
-      _ -> Left "Unsupported multi-transaction block"
-    _ | reason : _ <- [r | ExpectedInvalid r <- blocks] ->
-          Left $ "Unsupported expected-invalid block: " <> reason
-      | otherwise -> Left "Unsupported multi-block fixture"
+fromBlockchainCase bc = case bc.blocks of
+  [Valid block] -> case block.txs of
+    [tx] | txTypeByte tx.txtype >= 3 ->
+      Left $ "Unsupported transaction type: " <> show (txTypeByte tx.txtype)
+    [tx] -> prepare bc block tx
+    [] -> Left "Unsupported empty block"
+    _ -> Left "Unsupported multi-transaction block"
+  _ | reason : _ <- [r | ExpectedInvalid r <- bc.blocks] ->
+        Left $ "Unsupported expected-invalid block: " <> reason
+    | otherwise -> Left "Unsupported multi-block fixture"
 
-maxCodeSize :: W256
-maxCodeSize = 24576
-
-fromBlockchainCase' :: Block -> Transaction
-                       -> BlockchainContracts -> BlockchainContracts
-                       -> Either String Case
-fromBlockchainCase' block tx preState postState =
-  let isCreate = isNothing tx.toAddr in
-  case (sender tx, checkTx tx block preState) of
-    (Nothing, _) -> Left "Unverified transaction signature"
-    (_, Nothing) -> Left "Transaction failed validation"
-    (Just origin, Just checkState) -> Right $ Case
-      (VMOpts
-       { contract       = EVM.initialContract theCode
-       , otherContracts = []
-       , calldata       = (cd, [])
-       , value          = Lit tx.value
-       , address        = toAddr
-       , caller         = LitAddr origin
-       , baseState      = EmptyBase
-       , origin         = LitAddr origin
-       , gas            = tx.gasLimit - txGasCost feeSchedule tx
-       , baseFee        = Lit block.baseFee
-       , priorityFee    = priorityFee tx block.baseFee
-       , gaslimit       = tx.gasLimit
-       , number         = Lit block.number
-       , timestamp      = Lit block.timestamp
-       , coinbase       = LitAddr block.coinbase
-       , prevRandao     = Lit block.mixHash
-       , maxCodeSize    = maxCodeSize
-       , blockGaslimit  = block.gasLimit
-       , gasprice       = effectiveGasPrice
-       , schedule       = feeSchedule
-       , chainId        = 1
-       , create         = isCreate
-       , txAccessList   = Map.mapKeys LitAddr (txAccessMap tx)
-       , allowFFI       = False
-       , freshAddresses = 0
-       , beaconRoot     = block.beaconRoot
-       , parentHash     = block.parentHash
-       , txdataFloorGas = txdataFloorGas feeSchedule tx
-       })
-      checkState
-      block.gasUsed
-      postState
-      block.withdrawals
-        where
-          toAddr = maybe (EVM.createAddress origin (fromJust senderNonce)) LitAddr (tx.toAddr)
-          senderNonce = (.nonce) <$> Map.lookup origin preState
-          toCode = Map.lookup toAddr (Map.mapKeys LitAddr preState)
-          theCode = if isCreate
-                    then InitCode tx.txdata mempty
-                    else RuntimeCode . ConcreteRuntimeCode $ case toCode of
-                      Nothing ->  ""
-                      Just (BlockchainContract (ByteStringS bs) _ _ _) -> bs
-          effectiveGasPrice = effectiveprice tx block.baseFee
-          cd = if isCreate
-               then mempty
-               else ConcreteBuf tx.txdata
-
-effectiveprice :: Transaction -> W256 -> W256
-effectiveprice tx baseFee = priorityFee tx baseFee + baseFee
-
-priorityFee :: Transaction -> W256 -> W256
-priorityFee tx baseFee =
-  let caps = feeCaps tx.txtype
-  in min caps.priority (caps.maximumFee - baseFee)
-
-maxBaseFee :: Transaction -> W256
-maxBaseFee tx = (feeCaps tx.txtype).maximumFee
-
-checkTx :: Transaction -> Block -> BlockchainContracts -> Maybe (BlockchainContracts)
-checkTx tx block prestate = do
-  validateTx tx block prestate
-  let initCodeSizeExceeded = isNothing tx.toAddr
-        && BS.length tx.txdata > (unsafeInto maxCodeSize * 2)
-  if initCodeSizeExceeded then mzero
-  else pure prestate
-
--- EIP-7825: Maximum transaction gas limit is 2^24
-maxTxGasLimit :: Word64
-maxTxGasLimit = 2 ^ (24 :: Int)
-
-validateTx :: Transaction -> Block -> BlockchainContracts -> Maybe ()
-validateTx tx block cs = do
-  origin <- sender tx
-  originBalance <- (.balance) <$> Map.lookup origin cs
-  originNonce <- (.nonce) <$> Map.lookup origin cs
-  let gasDeposit = (effectiveprice tx block.baseFee) * (into tx.gasLimit)
-  -- EIP-7825: Reject transactions exceeding max gas limit
-  if tx.gasLimit > maxTxGasLimit || tx.gasLimit < txGasCost feeSchedule tx then Nothing
-  else if gasDeposit + tx.value <= originBalance
-    && ((unsafeInto tx.nonce) == originNonce) && block.baseFee <= maxBaseFee tx
-  then Just ()
-  else Nothing
+prepare :: BlockchainCase -> Block -> Transaction -> Either String Case
+prepare bc block tx = do
+  let network = bc.network
+  schedule <- maybe (Left $ "Missing blob schedule for " <> Text.unpack network) Right $
+    Map.lookup network bc.blobSchedules
+  blobPrice <- Blob.blobBaseFee schedule block.excessBlobGas
+  let accounts = Map.mapKeys LitAddr $ Map.map makeContract bc.pre
+      context = TxContext
+        { chainId = bc.chainId
+        , schedule = feeSchedule
+        , maxCodeSize = 24576
+        , baseFee = block.baseFee
+        , blobPrice
+        , gasAvailable = block.gasLimit
+        , blobGasAvailable = Blob.gasPerBlob * schedule.maxBlobs
+        }
+      opts = defaultVMOpts
+        { baseFee = Lit context.baseFee
+        , chainId = context.chainId
+        , blockGaslimit = block.gasLimit
+        , number = Lit block.number
+        , timestamp = Lit block.timestamp
+        , coinbase = LitAddr block.coinbase
+        , prevRandao = Lit block.mixHash
+        , maxCodeSize = context.maxCodeSize
+        , beaconRoot = block.beaconRoot
+        , parentHash = block.parentHash
+        }
+  checked <- first show $ validateTransaction context accounts tx
+  pure $ Case (transactionOptions checked accounts opts) accounts block.gasUsed bc.post block.withdrawals
 
 vmForCase :: Case -> IO (VM Concrete)
 vmForCase x = do
   vm <- stToIO $ makeVm x.vmOpts
-    -- TODO: why do we override contracts here instead of using VMOpts otherContracts?
-    <&> set (#env % #contracts) (Map.mapKeys LitAddr $ Map.map makeContract x.checkContracts)
-    -- TODO: we need to call this again because we override contracts in the
-    -- previous line
-    <&> setEIP4788Storage x.vmOpts
-    <&> setEIP2935Storage x.vmOpts
-  pure $ initTx vm
+  pure $ initTx $ setEIP2935Storage x.vmOpts $ setEIP4788Storage x.vmOpts $
+    set (#env % #contracts) x.checkContracts vm
 
 forceConcreteAddrs :: Map (Expr EAddr) Contract -> Map Addr Contract
 forceConcreteAddrs cs = Map.mapKeys

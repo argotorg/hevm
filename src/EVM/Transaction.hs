@@ -1,6 +1,8 @@
 module EVM.Transaction where
 
-import EVM (initialContract, ceilDiv, collision)
+import EVM (initialContract, ceilDiv, codeEmpty, collision)
+import EVM.Blob (gasPerBlob, maxBlobsPerTx)
+import EVM.Concrete qualified as Concrete
 import EVM.Expr qualified as Expr
 import EVM.FeeSchedule
 import EVM.RLP
@@ -12,11 +14,12 @@ import Optics.Core hiding (cons)
 import Data.Aeson (FromJSON (..), (.:), (.:?), (.=))
 import Data.Aeson qualified as JSON
 import Data.Aeson.Types qualified as JSON
+import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Map (Map)
 import Data.Map qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text qualified as Text
 import Control.Monad (guard, mfilter, unless)
 import Data.Word (Word8, Word64)
@@ -199,7 +202,8 @@ txGasCost fs tx =
       nonZeroBytes = BS.length calldata - zeroBytes
       baseCost     = fs.g_transaction
         + (if isNothing tx.toAddr then fs.g_txcreate + initcodeCost else 0)
-        + (accessListPrice fs tx.accessList )
+        + accessListPrice fs tx.accessList
+        + fs.g_txauth * fromIntegral (length (authorizations tx.txtype))
       zeroCost     = fs.g_txdatazero
       nonZeroCost  = fs.g_txdatanonzero
       initcodeCost = fs.g_initcodeword * unsafeInto (ceilDiv (BS.length calldata) 32)
@@ -218,6 +222,130 @@ txdataFloorGas fs tx =
       floorCost    = fs.g_txdatafloor
       tokens       = unsafeInto zeroBytes + unsafeInto nonZeroBytes * 4
   in baseCost + floorCost * tokens
+
+-- | Budgets and prices for the next transaction in a block.
+data TxContext = TxContext
+  { chainId          :: W256
+  , schedule         :: FeeSchedule Word64
+  , maxCodeSize      :: W256
+  , baseFee          :: W256
+  , blobPrice        :: W256
+  , gasAvailable     :: Word64
+  , blobGasAvailable :: Word64
+  } deriving Show
+
+-- | Invalid inclusion is distinct from failure after the transaction
+-- has already paid for gas and advanced the sender nonce.
+data TxError
+  = IntrinsicGasTooLow
+  | BelowDataFloor
+  | InitCodeTooLarge
+  | GasLimitTooHigh
+  | NonceTooHigh
+  | PriorityAboveMax
+  | BlockGasExceeded
+  | BlockBlobGasExceeded
+  | WrongChain
+  | InvalidSignature
+  | FeeBelowBase
+  | MissingBlobs
+  | TooManyBlobs
+  | WrongBlobVersion
+  | BlobFeeBelowBase
+  | BlobCreation
+  | SetCodeCreation
+  | EmptyAuthorizations
+  | NonceMismatch Ordering
+  | InsufficientFunds
+  | InvalidSender
+  deriving (Eq, Show)
+
+data CheckedTx = CheckedTx
+  { transaction  :: Transaction
+  , origin       :: Addr
+  , intrinsicGas :: Word64
+  , dataFloor    :: Word64
+  , price        :: W256
+  , tip          :: W256
+  , blobGas      :: Word64
+  , blobCharge   :: W256
+  } deriving (Eq, Show)
+
+-- | Validate a signed envelope against the state immediately before
+-- execution. In particular, check affordability at the caps, but charge
+-- at the effective prices. Use unbounded products for the former.
+validateTransaction :: TxContext -> Map (Expr EAddr) Contract -> Transaction -> Either TxError CheckedTx
+validateTransaction ctx accounts tx = do
+  let intrinsicGas = txGasCost ctx.schedule tx
+      dataFloor = txdataFloorGas ctx.schedule tx
+      caps = feeCaps tx.txtype
+      blobGas = gasPerBlob * fromIntegral (length (blobHashes tx.txtype))
+      check condition err = unless condition (Left err)
+  check (intrinsicGas <= tx.gasLimit) IntrinsicGasTooLow
+  check (dataFloor <= tx.gasLimit) BelowDataFloor
+  check (isJust tx.toAddr || toInteger (BS.length tx.txdata) <= 2 * toInteger ctx.maxCodeSize) InitCodeTooLarge
+  check (tx.gasLimit <= 2 ^ (24 :: Int)) GasLimitTooHigh
+  check (tx.nonce < into (maxBound :: Word64)) NonceTooHigh
+  check (caps.priority <= caps.maximumFee) PriorityAboveMax
+  check (tx.gasLimit <= ctx.gasAvailable) BlockGasExceeded
+  check (blobGas <= ctx.blobGasAvailable) BlockBlobGasExceeded
+  case tx.txtype of
+    LegacyTransaction{} | tx.v == 27 || tx.v == 28 -> pure ()
+                        | tx.v < 35 -> Left InvalidSignature
+    _ -> check (tx.chainId == ctx.chainId) WrongChain
+  origin <- maybe (Left InvalidSignature) Right (sender tx)
+  check (caps.maximumFee >= ctx.baseFee) FeeBelowBase
+  blobCap <- case tx.txtype of
+    EIP4844Transaction _ cap hashes -> do
+      check (not (null hashes)) MissingBlobs
+      check (length hashes <= maxBlobsPerTx) TooManyBlobs
+      check (all (\h -> shiftR h 248 == 1) hashes) WrongBlobVersion
+      check (cap >= ctx.blobPrice) BlobFeeBelowBase
+      check (isJust tx.toAddr) BlobCreation
+      pure cap
+    EIP7702Transaction _ auths -> do
+      check (isJust tx.toAddr) SetCodeCreation
+      check (not (null auths)) EmptyAuthorizations
+      pure 0
+    _ -> pure 0
+  let account = Map.findWithDefault newAccount (LitAddr origin) accounts
+      maxPayment = toInteger tx.value + toInteger tx.gasLimit * toInteger caps.maximumFee
+                     + toInteger blobGas * toInteger blobCap
+      tip = min caps.priority (caps.maximumFee - ctx.baseFee)
+      price = ctx.baseFee + tip
+      blobCharge = into blobGas * ctx.blobPrice
+  case compare tx.nonce (into (fromMaybe 0 account.nonce)) of
+    EQ -> pure ()
+    ordering -> Left (NonceMismatch ordering)
+  check (maxPayment <= toInteger (forceLit account.balance)) InsufficientFunds
+  check (codeEmpty account || isJust (delegationTarget account)) InvalidSender
+  pure CheckedTx{transaction = tx, ..}
+
+-- | Install the signed transaction in a block context. The CREATE address
+-- uses the validated nonce before the sender is incremented.
+transactionOptions :: CheckedTx -> Map (Expr EAddr) Contract -> VMOpts Concrete -> VMOpts Concrete
+transactionOptions checked accounts opts =
+  opts
+    { contract = contract
+    , address = target
+    , caller = LitAddr checked.origin
+    , origin = LitAddr checked.origin
+    , value = Lit tx.value
+    , calldata = (input, [])
+    , gas = tx.gasLimit - checked.intrinsicGas
+    , gaslimit = tx.gasLimit
+    , gasprice = checked.price
+    , priorityFee = checked.tip
+    , txdataFloorGas = checked.dataFloor
+    , create = isNothing tx.toAddr
+    , txAccessList = Map.mapKeys LitAddr (txAccessMap tx)
+    }
+  where
+    tx = checked.transaction
+    (target, contract, input) = case tx.toAddr of
+      Just a -> (LitAddr a, Map.findWithDefault newAccount (LitAddr a) accounts, ConcreteBuf tx.txdata)
+      Nothing -> (Concrete.createAddress checked.origin (unsafeInto tx.nonce),
+                  initialContract (InitCode tx.txdata mempty), mempty)
 
 -- RPC quantities may be padded in blockchain fixtures. Check the bounds
 -- before converting: reading directly into a finite word may wrap.

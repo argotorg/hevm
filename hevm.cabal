@@ -369,6 +369,7 @@ test-suite test
     EVM.Debugger.ProgressTests
     EVM.Test.Helpers
     EVM.Encoding.EncodingTests
+    EVM.TransactionTests
     EVM.Solidity.SolidityTests
     EVM.SymExec.ArithTests
     EVM.SymExec.LoopTests
