@@ -1359,6 +1359,9 @@ data GenericOp a
   | OpSelfdestruct
   | OpDup !Word8
   | OpSwap !Word8
+  | OpDupN !Word8
+  | OpSwapN !Word8
+  | OpExchange !Word8 !Word8
   | OpLog !Word8
   | OpPush0
   | OpPush a

@@ -360,6 +360,7 @@ test-suite test
     EVM.Expr.HashConsTests
     EVM.Expr.Probe
     EVM.ConcreteExecution.ConcreteExecutionTests
+    EVM.StackAccessTests
     EVM.SymExec.SymExecTests
     EVM.Test.FuzzSymExec
     EVM.Test.Fuzz.Program

@@ -8,6 +8,7 @@ import EVM.Expr qualified as Expr
 import EVM.Op
 import EVM.Types
 
+import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Maybe (mapMaybe)
@@ -117,6 +118,13 @@ assemble os = V.fromList $ concatMap go os
         if 1 <= n && n <= 16
         then [LitByte (0x90 + (n - 1))]
         else internalError $ "invalid argument to OpSwap: " <> show n
+      OpDupN n -> encodeSingle 0xe6 n
+      OpSwapN n -> encodeSingle 0xe7 n
+      OpExchange n m
+        | 1 <= n && n < m && m <= 29 && n + m <= 30 ->
+            let (q, r) = if m <= 16 then (n - 1, m - 1) else (29 - m, n - 1)
+            in [LitByte 0xe8, LitByte ((16 * q + r) `xor` 143)]
+        | otherwise -> internalError $ "invalid arguments to OpExchange: " <> show (n, m)
       OpLog n ->
         if 0 <= n && n <= 4
         then [LitByte (0xA0 + n)]
@@ -126,3 +134,7 @@ assemble os = V.fromList $ concatMap go os
       OpPush0 -> [LitByte 0x5f]
       OpInvalid -> [LitByte 0xfe]
       OpUnknown o -> [LitByte o]
+
+    encodeSingle op n
+      | 17 <= n && n <= 235 = [LitByte op, LitByte (n + 111)]
+      | otherwise = internalError $ "invalid DUPN/SWAPN argument: " <> show n

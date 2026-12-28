@@ -4,10 +4,14 @@ module EVM.Op
   , opString
   , intToOpName
   , getOp
+  , getOpWithImmediate
+  , isStackAccess
+  , opDataSize
   ) where
 
 import EVM.Types
 
+import Data.Bits (xor)
 import Data.Word (Word8)
 import Numeric (showHex)
 
@@ -162,6 +166,9 @@ intToOpName a =
     0xa3 -> "LOG3"
     0xa4 -> "LOG4"
     --
+    0xe6 -> "DUPN"
+    0xe7 -> "SWAPN"
+    0xe8 -> "EXCHANGE"
     0xf0 -> "CREATE"
     0xf1 -> "CALL"
     0xf2 -> "CALLCODE"
@@ -259,6 +266,9 @@ opString (i, o) = let showPc x | x < 0x10 = '0' : showHex x ""
   OpSelfdestruct -> "SELFDESTRUCT"
   OpDup x -> "DUP" ++ show x
   OpSwap x -> "SWAP" ++ show x
+  OpDupN n -> "DUPN " ++ show n
+  OpSwapN n -> "SWAPN " ++ show n
+  OpExchange n m -> "EXCHANGE " ++ show n ++ " " ++ show m
   OpLog x -> "LOG" ++ show x
   OpPush0  -> "PUSH0"
   OpPush x -> case x of
@@ -268,13 +278,36 @@ opString (i, o) = let showPc x | x < 0x10 = '0' : showHex x ""
   OpInvalid -> "INVALID"
   OpUnknown x -> "UNKNOWN " ++ (showHex x "")
 
+-- | EIP-8024 stack instructions have a single immediate byte.
+isStackAccess :: Word8 -> Bool
+isStackAccess op = op >= 0xe6 && op <= 0xe8
+
+validStackImmediate :: Word8 -> Word8 -> Bool
+validStackImmediate op x = x >= 128 || x <= (if op == 0xe8 then 81 else 90)
+
+-- | Bytes following this opcode in disassembly. Invalid EIP-8024
+-- instructions consume no data, so the next byte remains an opcode.
+opDataSize :: Word8 -> Maybe Word8 -> Int
+opDataSize op x
+  | op >= 0x60 && op <= 0x7f = fromIntegral op - 0x5f
+  | isStackAccess op, Just imm <- x, validStackImmediate op imm = 1
+  | otherwise = 0
+
+-- | Decode a single opcode byte. As at end of code, an absent EIP-8024
+-- immediate is zero. For PUSH the parameter is the operand length.
 {-# INLINE getOp #-}
 getOp :: Word8 -> GenericOp Word8
-getOp x | x >= 0x80 && x <= 0x8f = OpDup (x - 0x80 + 1)
-getOp x | x >= 0x90 && x <= 0x9f = OpSwap (x - 0x90 + 1)
-getOp x | x >= 0xa0 && x <= 0xa4 = OpLog (x - 0xa0)
-getOp x | x >= 0x60 && x <= 0x7f = OpPush (x - 0x60 + 1)
-getOp x = case x of
+getOp op = getOpWithImmediate op 0
+
+{-# INLINE getOpWithImmediate #-}
+getOpWithImmediate :: Word8 -> Word8 -> GenericOp Word8
+getOpWithImmediate x imm
+  | x >= 0x80 && x <= 0x8f = OpDup (x - 0x80 + 1)
+  | x >= 0x90 && x <= 0x9f = OpSwap (x - 0x90 + 1)
+  | x >= 0xa0 && x <= 0xa4 = OpLog (x - 0xa0)
+  | x >= 0x60 && x <= 0x7f = OpPush (x - 0x60 + 1)
+  | isStackAccess x, not (validStackImmediate x imm) = OpInvalid
+getOpWithImmediate x imm = case x of
   0x00 -> OpStop
   0x01 -> OpAdd
   0x02 -> OpMul
@@ -347,6 +380,12 @@ getOp x = case x of
   0x5d -> OpTstore
   0x5e -> OpMcopy
   0x5f -> OpPush0
+  -- Word8 addition wraps modulo 256 (EIP-8024 decode_single).
+  0xe6 -> OpDupN (imm + 145)
+  0xe7 -> OpSwapN (imm + 145)
+  0xe8 -> let (q, r) = (imm `xor` 143) `divMod` 16
+          in if q < r then OpExchange (q + 1) (r + 1)
+                      else OpExchange (r + 1) (29 - q)
   0xf0 -> OpCreate
   0xf1 -> OpCall
   0xf2 -> OpCallcode

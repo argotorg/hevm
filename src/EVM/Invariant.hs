@@ -51,6 +51,7 @@ import EVM.Effects
 import EVM.Expr (maybeLitByteSimp, simplifyProp)
 import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
+import EVM.Op (opDataSize)
 import EVM.Keccak.Preimages qualified as Preimages
 import EVM.Solvers (SolverGroup, checkSatWithProps, checkBranchSat)
 import EVM.SymExec (IterConfig, Postcondition, interpretVMAbortable, runExpr, extractProps, verifyResult, groupPartials)
@@ -223,14 +224,14 @@ readsContext contracts = \op -> unknown || maybe False (`Set.member` found) (opB
       RuntimeCode (ConcreteRuntimeCode bs) -> map Just (BS.unpack bs)
       RuntimeCode (SymbolicRuntimeCode bs) -> map maybeLitByteSimp (V.toList bs)
       _ -> []
-    -- opcode bytes without PUSH data, with BLOCKHASH as NUMBER
+    -- opcode bytes without immediate data, with BLOCKHASH as NUMBER
     opcodes :: [Maybe Word8] -> [Maybe Word8]
     opcodes = \case
       [] -> []
       Just b : rest
-        | b >= 0x60 && b <= 0x7f -> Just b : opcodes (drop (fromIntegral b - 0x5f) rest)
         | b == 0x40 -> Just 0x43 : opcodes rest
-        | otherwise -> Just b : opcodes rest
+        | otherwise -> let n = opDataSize b (case rest of [] -> Nothing; x:_ -> x)
+                       in Just b : opcodes (drop n rest)
       Nothing : rest -> Nothing : opcodes rest
 
 -- | Sets up a new transaction calling the given contract

@@ -24,7 +24,6 @@ import EVM.FeeSchedule qualified as Fees (feeSchedule)
 import EVM.Merge qualified as Merge
 import EVM.Op
 import EVM.Precompiled qualified
-import EVM.Solidity
 import EVM.Types
 import EVM.Types qualified as Expr (Expr(Gas))
 import EVM.Sign qualified
@@ -514,9 +513,12 @@ exec1 conf = do
   else if vm.state.pc >= opslen vm.state.code
     then doStop
 
-    else case splitMergedMemArg conf vm of
-     Just split -> split
-     Nothing -> do
+    else case vm.state.code of
+     RuntimeCode (SymbolicRuntimeCode ops)
+       | let b = ops V.! vm.state.pc, isNothing (maybeLitByteSimp b) ->
+         partial $ UnexpectedSymbolicArg vm.state.pc self "<symbolic>" "symbolic opcode" (wrap [b])
+     _ | Just split <- splitMergedMemArg conf vm -> split
+     _ -> do
       let ?conf = conf
       let ?op = getOpW8 vm.state
       case getOp (?op) of
@@ -547,6 +549,10 @@ exec1 conf = do
             burn g_verylow $ do
               next
               pushOperand xs
+
+        OpDupN{} -> burn g_verylow $ stackAccess vm.state
+        OpSwapN{} -> burn g_verylow $ stackAccess vm.state
+        OpExchange{} -> burn g_verylow $ stackAccess vm.state
 
         OpDup i -> {-# SCC "OpDup" #-}
           case preview (ix (into i - 1)) stk of
@@ -1094,7 +1100,10 @@ exec1 conf = do
                               -- back without forking, this jump may be the only check.
                               repeated old = old.depth == vm.exploration.exploreDepth
                                           && returnAddrs old.stack == returnAddrs vm.state.stack
-                          merged <- if maybe False repeated seen then pure False
+                          -- Speculation sets the PC directly, bypassing checkJump.
+                          -- Invalid or undecidable targets must take the ordinary branch.
+                          merged <- if maybe False repeated seen || not (isValidJumpDest vm jumpTarget)
+                            then pure False
                             else Merge.tryMergeForwardJump conf (exec1 conf) (isValidJumpDest vm) vm.state.pc jumpTarget cond xs
                           when merged $ assign (#exploration % #iterations % at loc) $
                             Just (BranchVisit (maybe 0 (.visits) seen + 1) vm.state.stack vm.exploration.exploreDepth)
@@ -3826,6 +3835,35 @@ pushAddr (LitAddr x) = push (into x)
 pushAddr x@(SymAddr _) = pushSym (WAddr x)
 pushAddr (GVar _) = internalError "Unexpected GVar"
 
+-- | A missing immediate reads as zero. A constructor argument immediately
+-- following the last opcode is still part of the bytecode, not padding.
+stackImmediate :: ContractCode -> Int -> Expr Byte
+stackImmediate code pc = case code of
+  UnknownCode _ -> internalError "Cannot execute unknown code"
+  InitCode bs args -> maybe (readByte (Lit 0) args) LitByte (BS.indexMaybe bs (pc + 1))
+  RuntimeCode (ConcreteRuntimeCode bs) -> LitByte (fromMaybe 0 (BS.indexMaybe bs (pc + 1)))
+  RuntimeCode (SymbolicRuntimeCode bs) -> fromMaybe (LitByte 0) (bs V.!? (pc + 1))
+
+-- | EIP-8024 charges before validating the immediate or checking the stack.
+stackAccess :: (?op :: Word8, VMOps t) => FrameState t -> EVM t ()
+stackAccess state = case maybeLitByteSimp imm of
+  Nothing -> unexpectedSymArgW "symbolic stack immediate" imm
+  Just x -> case getOpWithImmediate ?op x of
+    OpDupN n -> case preview (ix (into n - 1)) state.stack of
+      Nothing -> underrun
+      Just y -> limitStack 1 $ next >> pushOperand y
+    OpSwapN n -> exchange 0 (into n)
+    OpExchange n m -> exchange (into n) (into m)
+    _ -> vmError (UnrecognizedOpcode ?op)
+  where
+    imm = stackImmediate state.code state.pc
+    exchange n m
+      | (before, a:rest) <- splitAt n state.stack
+      , (middle, b:after) <- splitAt (m - n - 1) rest = do
+          next
+          assign' (#state % #stack) (before ++ b : middle ++ a : after)
+      | otherwise = underrun
+
 stackOp1
   :: (?op :: Word8, VMOps t)
   => Word64
@@ -3879,11 +3917,16 @@ concreteJump target xs = case toWord64 target of
 checkJump :: VMOps t => Int -> [Operand t] -> EVM t ()
 checkJump x xs = noJumpIntoInitData x $ do
   vm <- get
-  case isValidJumpDest vm x of
-    True -> do
-      assign' (#state % #stack) xs
-      assign' (#state % #pc) x
-    False -> vmError BadJumpDestination
+  case vm.state.code of
+    -- An undecodable opcode may mask a later JUMPDEST as PUSH data.
+    RuntimeCode (SymbolicRuntimeCode ops)
+      | Just contract <- currentContract vm, x >= VS.length contract.opIxMap
+      , Just b <- ops V.!? x, maybe True (== 0x5b) (maybeLitByteSimp b) ->
+          partial $ JumpIntoSymbolicCode vm.state.pc vm.state.callEnv.contract x
+    _ | isValidJumpDest vm x -> do
+          assign' (#state % #stack) xs
+          assign' (#state % #pc) x
+      | otherwise -> vmError BadJumpDestination
 
 -- fails with partial if we're trying to jump into the symbolic region of an `InitCode`
 noJumpIntoInitData :: VMOps t => Int -> EVM t () -> EVM t ()
@@ -3917,16 +3960,16 @@ isValidJumpDest vm x = let
        Nothing -> False
        Just b -> 0x5b == b && isOpStart contract.opIxMap x
 
--- | Is byte i the start of an op, rather than PUSH data? Push data shares the
--- op index of its PUSH, so an op starts wherever the op index changes.
+-- | Data shares its instruction's index. Grouping EIP-8024 immediates
+-- preserves PUSH-only JUMPDEST analysis: a valid immediate can be neither
+-- JUMPDEST nor PUSH, and an invalid one starts a new instruction.
 isOpStart :: VS.Vector Int -> Int -> Bool
 isOpStart opIxMap i = case opIxMap VS.!? i of
   Nothing -> False
   Just opIx -> i == 0 || VS.unsafeIndex opIxMap (i - 1) /= opIx
 
 opSize :: Word8 -> Int
-opSize x | x >= 0x60 && x <= 0x7f = into x - 0x60 + 2
-opSize _                          = 1
+opSize x = 1 + opDataSize x (Just 0)
 
 --  i of the resulting vector contains the operation index for
 -- the program counter value i.  This is needed because source map
@@ -3935,45 +3978,35 @@ mkOpIxMap :: ContractCode -> VS.Vector Int
 mkOpIxMap (UnknownCode _) = internalError "Cannot build opIxMap for unknown code"
 mkOpIxMap (InitCode conc _) = mkConcreteOpIxMap conc
 mkOpIxMap (RuntimeCode (ConcreteRuntimeCode ops)) = mkConcreteOpIxMap ops
-mkOpIxMap (RuntimeCode (SymbolicRuntimeCode ops))
-  = VS.create $ VS.Mutable.new (length ops) >>= \v ->
-      let (_, _, _, m) = foldl' (go v) (0, 0, 0, pure ()) (stripBytecodeMetadataSym $ V.toList ops)
-      in m >> pure v
-      where
-        go v (0, !i, !j, !m) x = case maybeLitByteSimp x of
-          Just x' -> if x' >= 0x60 && x' <= 0x7f
-            -- start of PUSH op --
-                     then (x' - 0x60 + 1, i + 1, j,     m >> VS.Mutable.write v i j)
-            -- other data --
-                     else (0,             i + 1, j + 1, m >> VS.Mutable.write v i j)
-          _ -> internalError $ "cannot analyze symbolic code:\nx: " <> show x <> " i: " <> show i <> " j: " <> show j
-
-        go v (1, !i, !j, !m) _ =
-          {- End of PUSH op. -}   (0,            i + 1, j + 1, m >> VS.Mutable.write v i j)
-        go v (n, !i, !j, !m) _ =
-          {- PUSH data. -}        (n - 1,        i + 1, j,     m >> VS.Mutable.write v i j)
+mkOpIxMap (RuntimeCode (SymbolicRuntimeCode ops)) = VS.create $ do
+  v <- VS.Mutable.new (V.length ops)
+  let byte i = ops V.!? i >>= maybeLitByteSimp
+      go !i !j = case byte i of
+        -- From a symbolic opcode onwards the boundaries are unknown.
+        Nothing -> pure (VS.Mutable.take i v)
+        Just b -> do
+          let size = 1 + opDataSize b (byte (i + 1))
+              len = min size (V.length ops - i)
+          VS.Mutable.set (VS.Mutable.slice i len v) j
+          go (i + len) (j + 1)
+  go 0 0
 
 mkConcreteOpIxMap :: ByteString -> VS.Vector Int
 mkConcreteOpIxMap bs = VS.create $ do
   let !len = BS.length bs
   v <- VS.Mutable.new len
-  let go !pushBytesLeft !i !j
+  let go !dataBytesLeft !i !j
         | i >= len = pure ()
         | otherwise = do
             -- Both buffers have length len, and 0 <= i < len here.
             let x = BS.Unsafe.unsafeIndex bs i
             VS.Mutable.unsafeWrite v i j
-            case pushBytesLeft of
-              -- Start of PUSH: its payload shares the current operation index.
-              0 | x >= 0x60 && x <= 0x7f ->
-                    go (x - 0x60 + 1) (i + 1) j
-                -- Other opcode, including PUSH0: the next byte starts a new op.
-                | otherwise ->
-                    go 0 (i + 1) (j + 1)
-              -- Last PUSH payload byte: the next byte starts a new operation.
+            case dataBytesLeft of
+              0 | n <- opDataSize x (BS.indexMaybe bs (i + 1)), n > 0 ->
+                    go n (i + 1) j
+                | otherwise -> go 0 (i + 1) (j + 1)
               1 -> go 0 (i + 1) (j + 1)
-              -- More PUSH payload remains: keep the same operation index.
-              n -> go (n - 1 :: Word8) (i + 1) j
+              n -> go (n - 1) (i + 1) j
   go 0 0 0
   pure v
 

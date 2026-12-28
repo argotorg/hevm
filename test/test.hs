@@ -26,6 +26,7 @@ import EVM.Equivalence.EquivalenceTests (YulVerbosity)
 import EVM.Equivalence.EquivFuzz qualified as EquivFuzz
 import EVM.Fetch.RpcFuzz qualified as RpcFuzz
 import EVM.Fetch.FetchTests qualified as FetchTests
+import EVM.StackAccessTests qualified as StackAccessTests
 import EVM.SymExec.SymExecTests qualified as SymExecTests
 import EVM.Debugger.DebuggerTests qualified as DebuggerTests
 import EVM.Debugger.DebuggerFuzz qualified as DebuggerFuzz
@@ -83,6 +84,7 @@ tests = testGroup "hevm" $
   , KeccakFuzz.tests
   , HashConsTests.tests
   , ConcreteExecutionTests.tests
+  , StackAccessTests.tests
   , SymExecTests.tests
   , DebuggerTests.tests
   , DebuggerFuzz.tests
