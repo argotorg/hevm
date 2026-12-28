@@ -1,6 +1,7 @@
 module EVM.Encoding.EncodingTests (tests) where
 
 import Control.Monad (forM_)
+import Data.Aeson qualified as JSON
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSLazy
@@ -15,6 +16,8 @@ import Text.ParserCombinators.ReadP (readP_to_S)
 import EVM.ABI
 import EVM.RLP
 import EVM.Types hiding (Env)
+import EVM.Transaction qualified as Tx
+import EVM.Sign qualified as Sign
 import EVM.Expr.Generator ()
 
 import EVM.Test.Helpers
@@ -129,6 +132,7 @@ tests =
         word256 a == slow_word256 a
     ]
   , addressLimbBoundaries
+  , transactionTests
   , testGroup "RLP encodings"
     [ testProperty "decode-is-a-retraction-bytes" $ \(Bytes bs) ->
       rlpdecode (rlpencode (BS bs)) == Just (BS bs)
@@ -162,6 +166,47 @@ tests =
           assertEqualM "valid RLP" (Right field) (decodeRLP (rlpencode field))
           assertBoolM "invalid integer" (isLeft (number field))
     ]
+  ]
+
+-- Independent sender and authority vectors from tests@v21.0.3
+-- test_blob_gas_subtraction_tx and test_blobhash_opcode_contexts_tx_types.
+transactionTests :: TestTree
+transactionTests = testGroup "Transaction envelopes"
+  [ test "blob signing includes fee cap and versioned hashes" $ do
+      let tx = Tx.emptyTransaction
+            { Tx.txtype = Tx.EIP4844Transaction (Tx.FeeCaps 0 14) 1 [2^(248 :: Int)]
+            , Tx.gasLimit = 500000
+            , Tx.toAddr = Just 0xdb6f2c51eaba85193c1d44db097e4c3a11832741
+            , Tx.r = 0x32db2ac49433251930d9a30b2972eb31561ee1597c584ab23a637b26affcc5d6
+            , Tx.s = 0x7e0fbdad0cfaf708782f1103febdcfed734063b17a165fa7a158df113dfd9ef0
+            }
+      assertEqualM "sender" (Just 0x3ba1a98c63253c15b16d551e7644bee74c785796) (Tx.sender tx)
+      assertEqualM "legacy v in typed envelope" Nothing (Tx.sender tx{Tx.v = 27})
+      assertEqualM "typed prefix" (Just 3) (fst <$> BS.uncons (Tx.encodeTransaction tx))
+  , test "set code signs the complete authorization list" $ do
+      let auth = Tx.Authorization 0 0 0 0
+            0x93856a9d679c59b39d67f633bff6e14fb5151c2ea223f2b9d2fad32a44398547
+            0x54061bd2fa296df7ea51b3f49e97de37d00a26b57a806edc4c2a274a6c934554
+          tx = Tx.emptyTransaction
+            { Tx.txtype = Tx.EIP7702Transaction (Tx.FeeCaps 0 7) [auth]
+            , Tx.gasLimit = 500000
+            , Tx.toAddr = Just 0xd9e8fa8f6fcf8b025a1123af59bf946116a25de3
+            , Tx.r = 0xfb61dd2901fcc02835144aa6f5446a5267a3755a5cc72d1313a5fa54c11f59cf
+            , Tx.s = 0x063f57fb134f779c12a753c8cbc1f1850cab497e1cdc3fe01cfe2002ec905e3c
+            }
+      assertEqualM "sender" (Just 0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff) (Tx.sender tx)
+      assertEqualM "authority" (Just 0xc0f6dc9e5836f54caadbf59cc69346c508e1992b) (Tx.authority auth)
+      assertEqualM "parity" Nothing (Tx.authority auth{Tx.yParity = 2})
+      assertEqualM "high s" Nothing (Tx.authority auth{Tx.s = maxBound})
+      assertEqualM "width" Nothing (JSON.decode @Tx.Authorization
+        "{\"chainId\":\"0x0\",\"address\":\"0x0000000000000000000000000000000000000000\",\
+        \\"nonce\":\"0x10000000000000000\",\"yParity\":\"0x0\",\"r\":\"0x1\",\"s\":\"0x1\"}")
+  , test "legacy v and typed parity round trip" $
+      forM_ [(Tx.LegacyTransaction 1, 27), (Tx.LegacyTransaction 1, 35),
+             (Tx.AccessListTransaction 1, 0), (Tx.EIP1559Transaction (Tx.FeeCaps 0 1), 0)] $
+        \(ty, v) -> do
+          let tx = Tx.sign 1 Tx.emptyTransaction{Tx.txtype = ty, Tx.v = v, Tx.chainId = 42}
+          assertEqualM "sender" (Sign.deriveAddr 1) (Tx.sender tx)
   ]
 
 addressLimbBoundaries :: TestTree

@@ -677,8 +677,8 @@ fromBlockchainCase :: BlockchainCase -> Either String Case
 fromBlockchainCase (BlockchainCase blocks preState postState _) =
   case blocks of
     [Valid block] -> case block.txs of
-      [tx] | tx.txtype == EIP4844Transaction || tx.txtype == EIP7702Transaction ->
-        Left $ "Unsupported transaction: " <> show tx.txtype
+      [tx] | txTypeByte tx.txtype >= 3 ->
+        Left $ "Unsupported transaction type: " <> show (txTypeByte tx.txtype)
       [tx] -> fromBlockchainCase' block tx preState postState
       [] -> Left "Unsupported empty block"
       _ -> Left "Unsupported multi-transaction block"
@@ -750,22 +750,12 @@ effectiveprice :: Transaction -> W256 -> W256
 effectiveprice tx baseFee = priorityFee tx baseFee + baseFee
 
 priorityFee :: Transaction -> W256 -> W256
-priorityFee tx baseFee = let
-    (txPrioMax, txMaxFee) = case tx.txtype of
-               EIP1559Transaction ->
-                 let maxPrio = fromJust tx.maxPriorityFeeGas
-                     maxFee = fromJust tx.maxFeePerGas
-                 in (maxPrio, maxFee)
-               _ ->
-                 let gasPrice = fromJust tx.gasPrice
-                 in (gasPrice, gasPrice)
-  in min txPrioMax (txMaxFee - baseFee)
+priorityFee tx baseFee =
+  let caps = feeCaps tx.txtype
+  in min caps.priority (caps.maximumFee - baseFee)
 
 maxBaseFee :: Transaction -> W256
-maxBaseFee tx =
-  case tx.txtype of
-     EIP1559Transaction -> fromJust tx.maxFeePerGas
-     _ -> fromJust tx.gasPrice
+maxBaseFee tx = (feeCaps tx.txtype).maximumFee
 
 checkTx :: Transaction -> Block -> BlockchainContracts -> Maybe (BlockchainContracts)
 checkTx tx block prestate = do

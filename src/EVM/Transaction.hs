@@ -3,211 +3,186 @@ module EVM.Transaction where
 import EVM (initialContract, ceilDiv, collision)
 import EVM.Expr qualified as Expr
 import EVM.FeeSchedule
-import EVM.Format (hexText)
 import EVM.RLP
 import EVM.Sign
 import EVM.Types
 
 import Optics.Core hiding (cons)
 
-import Data.Aeson (FromJSON (..))
+import Data.Aeson (FromJSON (..), (.:), (.:?), (.=))
 import Data.Aeson qualified as JSON
 import Data.Aeson.Types qualified as JSON
-import Data.ByteString (ByteString, cons)
+import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Map (Map)
 import Data.Map qualified as Map
-import Data.Maybe (fromMaybe, isNothing, fromJust)
-import Control.Monad (mfilter)
-import Data.Word (Word64)
+import Data.Maybe (fromMaybe, isNothing)
+import Data.Text qualified as Text
+import Control.Monad (guard, mfilter, unless)
+import Data.Word (Word8, Word64)
 import GHC.Generics (Generic)
-import Numeric (showHex)
+import Text.Read (readMaybe)
 import Witch (into, unsafeInto)
 
+-- The access list is ordered and may contain duplicate addresses or keys.
+-- Only the VM's warm set deduplicates them.
 data AccessListEntry = AccessListEntry
   { address :: Addr
   , storageKeys :: [W256]
-  } deriving (Show, Generic)
+  } deriving (Eq, Show, Generic)
 
 instance JSON.ToJSON AccessListEntry
 
+data Authorization = Authorization
+  { chainId :: W256
+  , address :: Addr
+  , nonce   :: Word64
+  , yParity :: Word8
+  , r       :: W256
+  , s       :: W256
+  } deriving (Eq, Show)
+
+data FeeCaps = FeeCaps
+  { priority :: W256
+  , maximumFee :: W256
+  } deriving (Eq, Show)
+
+-- Put type-specific fields in their envelopes: signing must never have to
+-- guess whether a fee cap, blob list or authorization list is present.
 data TxType
-  = LegacyTransaction
-  | AccessListTransaction
-  | EIP1559Transaction
-  | EIP4844Transaction
-  | EIP7702Transaction
-  deriving (Show, Eq, Generic)
+  = LegacyTransaction W256
+  | AccessListTransaction W256
+  | EIP1559Transaction FeeCaps
+  | EIP4844Transaction FeeCaps W256 [W256]
+  | EIP7702Transaction FeeCaps [Authorization]
+  deriving (Eq, Show)
 
-instance JSON.ToJSON TxType where
-  toJSON t = case t of
-               EIP7702Transaction    -> "0x4" -- permanently sets the code for an EOA
-               EIP4844Transaction    -> "0x3" -- Proto-Danksharding
-               EIP1559Transaction    -> "0x2" -- EIP1559
-               LegacyTransaction     -> "0x1" -- EIP2718
-               AccessListTransaction -> "0x1" -- EIP2930
+txTypeByte :: TxType -> Word8
+txTypeByte = \case
+  LegacyTransaction{}     -> 0
+  AccessListTransaction{} -> 1
+  EIP1559Transaction{}    -> 2
+  EIP4844Transaction{}    -> 3
+  EIP7702Transaction{}    -> 4
 
+feeCaps :: TxType -> FeeCaps
+feeCaps = \case
+  LegacyTransaction price     -> FeeCaps price price
+  AccessListTransaction price -> FeeCaps price price
+  EIP1559Transaction caps     -> caps
+  EIP4844Transaction caps _ _ -> caps
+  EIP7702Transaction caps _   -> caps
+
+authorizations :: TxType -> [Authorization]
+authorizations (EIP7702Transaction _ auths) = auths
+authorizations _ = []
+
+blobHashes :: TxType -> [W256]
+blobHashes (EIP4844Transaction _ _ hashes) = hashes
+blobHashes _ = []
 
 data Transaction = Transaction
-  { txdata            :: ByteString
-  , gasLimit          :: Word64
-  , gasPrice          :: Maybe W256
-  , nonce             :: W256
-  , r                 :: W256
-  , s                 :: W256
-  , toAddr            :: Maybe Addr
-  , v                 :: W256
-  , value             :: W256
-  , txtype            :: TxType
-  , accessList        :: [AccessListEntry]
-  , maxPriorityFeeGas :: Maybe W256
-  , maxFeePerGas      :: Maybe W256
-  , chainId           :: W256
-  } deriving (Show, Generic)
-
-instance JSON.ToJSON Transaction where
-  toJSON t = JSON.object
-    [ ("input",             (JSON.toJSON (ByteStringS t.txdata)))
-    , ("gas",               (JSON.toJSON $ "0x" ++ showHex (into @Integer $ t.gasLimit) ""))
-    , ("gasPrice",          (JSON.toJSON $ show $ fromJust t.gasPrice))
-    , ("v",                 (JSON.toJSON $ show $ (t.v)-27))
-    , ("r",                 (JSON.toJSON $ show t.r))
-    , ("s",                 (JSON.toJSON $ show t.s))
-    , ("to",                (JSON.toJSON t.toAddr))
-    , ("nonce",             (JSON.toJSON $ show t.nonce))
-    , ("value",             (JSON.toJSON $ show t.value))
-    , ("type",              (JSON.toJSON t.txtype))
-    , ("accessList",        (JSON.toJSON t.accessList))
-    , ("maxPriorityFeePerGas", (JSON.toJSON $ show $ fromJust t.maxPriorityFeeGas))
-    , ("maxFeePerGas",      (JSON.toJSON $ show $ fromJust t.maxFeePerGas))
-    , ("chainId",           (JSON.toJSON $ show t.chainId))
-    ]
+  { txdata     :: ByteString
+  , gasLimit   :: Word64
+  , nonce      :: W256
+  , r          :: W256
+  , s          :: W256
+  , toAddr     :: Maybe Addr
+  , v          :: W256
+  , value      :: W256
+  , txtype     :: TxType
+  , accessList :: [AccessListEntry]
+  , chainId    :: W256
+  } deriving (Eq, Show)
 
 emptyTransaction :: Transaction
-emptyTransaction = Transaction { txdata = mempty
-                               , gasLimit = 0
-                               , gasPrice = Nothing
-                               , nonce = 0
-                               , r = 0
-                               , s = 0
-                               , toAddr = Nothing
-                               , v = 0
-                               , value = 0
-                               , txtype = EIP1559Transaction
-                               , accessList = []
-                               , maxPriorityFeeGas = Nothing
-                               , maxFeePerGas = Nothing
-                               , chainId = 1
-                               }
+emptyTransaction = Transaction
+  { txdata = mempty, gasLimit = 0, nonce = 0, r = 0, s = 0
+  , toAddr = Nothing, v = 0, value = 0, accessList = []
+  , txtype = EIP1559Transaction (FeeCaps 0 0)
+  , chainId = 1
+  }
 
--- | utility function for getting a more useful representation of accesslistentries
--- duplicates only matter for gas computation
 txAccessMap :: Transaction -> Map Addr [W256]
-txAccessMap tx = ((Map.fromListWith (++)) . makeTups) tx.accessList
-  where makeTups = map (\ale -> (ale.address , ale.storageKeys ))
+txAccessMap tx = Map.fromListWith (++) [(a.address, a.storageKeys) | a <- tx.accessList]
 
--- Given Transaction, it recovers the address that sent it
+authorizationFields :: Authorization -> [RLP]
+authorizationFields a =
+  [rlpWord256 a.chainId, rlpAddrFull a.address, rlpWord256 (into a.nonce)]
+
+authorizationRLP :: Authorization -> RLP
+authorizationRLP a = List $ authorizationFields a <>
+  [rlpWord256 (into a.yParity), rlpWord256 a.r, rlpWord256 a.s]
+
+-- EIP-2's restriction applies to transactions and EIP-7702 authorizations,
+-- not to the ECRECOVER precompile itself.
+recoverSigner :: W256 -> W256 -> W256 -> ByteString -> Maybe Addr
+recoverSigner parity r s message = do
+  let order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141
+  guard (parity <= 1 && 0 < r && r < order && 0 < s && s <= order `div` 2)
+  ecrec (27 + parity) r s (keccak' message)
+
+authority :: Authorization -> Maybe Addr
+authority a = recoverSigner (into a.yParity) a.r a.s $
+  BS.cons 0x05 (rlpList $ authorizationFields a)
+
+-- Legacy signatures use 27/28 or EIP-155's chain-dependent v. For typed
+-- transactions the signed payload includes chainId and v is just parity.
 sender :: Transaction -> Maybe Addr
-sender tx = ecrec v' tx.r  tx.s hash
-  where hash = keccak' (signingData tx)
-        v    = tx.v
-        v'   = if v == 27 || v == 28 then v
-               else if v >= 35 then 28 - (v `mod` 2) -- EIP155
-               else 27 + v
+sender tx = do
+  parity <- case tx.txtype of
+    LegacyTransaction{}
+      | tx.v == 27 || tx.v == 28 -> pure (tx.v - 27)
+      | tx.v >= 35 && (tx.v - 35) `div` 2 == tx.chainId -> pure ((tx.v - 35) `mod` 2)
+      | otherwise -> Nothing
+    _ -> pure tx.v
+  recoverSigner parity tx.r tx.s (signingData tx)
 
 sign :: Integer -> Transaction -> Transaction
-sign sk tx = tx { v = into v, r = r, s = s}
+sign sk tx = tx { v = v, r = r, s = s }
   where
-    hash = keccak' $ signingData tx
-    (v, r, s) = EVM.Sign.sign hash sk
+    (recId, r, s) = EVM.Sign.sign (keccak' $ signingData tx) sk
+    parity = into recId - 27
+    v = case tx.txtype of
+      LegacyTransaction{} | tx.v >= 35 -> 35 + 2 * tx.chainId + parity
+                          | otherwise -> into recId
+      _ -> parity
+
+-- The ordered, unsigned fields common to signing and wire encoding.
+payload :: Transaction -> [RLP]
+payload tx = prefix <> body <> suffix
+  where
+    caps = feeCaps tx.txtype
+    prefix = case tx.txtype of
+      LegacyTransaction price -> [rlpWord256 tx.nonce, rlpWord256 price]
+      AccessListTransaction price -> typed <> [rlpWord256 price]
+      _ -> typed <> [rlpWord256 caps.priority, rlpWord256 caps.maximumFee]
+    typed = [rlpWord256 tx.chainId, rlpWord256 tx.nonce]
+    body =
+      [ rlpWord256 (into tx.gasLimit)
+      , maybe (BS mempty) rlpAddrFull tx.toAddr
+      , rlpWord256 tx.value
+      , BS tx.txdata
+      ]
+    access = List [List [rlpAddrFull a.address, List (map rlpWordFull a.storageKeys)] | a <- tx.accessList]
+    suffix = case tx.txtype of
+      LegacyTransaction{} -> []
+      EIP4844Transaction _ cap hashes -> [access, rlpWord256 cap, List (map rlpWordFull hashes)]
+      EIP7702Transaction _ auths -> [access, List (map authorizationRLP auths)]
+      _ -> [access]
+
+envelope :: TxType -> [RLP] -> ByteString
+envelope LegacyTransaction{} = rlpList
+envelope ty = BS.cons (txTypeByte ty) . rlpList
 
 signingData :: Transaction -> ByteString
-signingData tx =
-  case tx.txtype of
-    LegacyTransaction -> if v == (tx.chainId * 2 + 35) || v == (tx.chainId * 2 + 36)
-      then eip155Data
-      else normalData
-    AccessListTransaction -> eip2930Data
-    EIP1559Transaction -> eip1559Data
-    EIP4844Transaction -> eip4844Data
-    EIP7702Transaction -> eip7702Data
-  where v          = tx.v
-        to'        = case tx.toAddr of
-          Just a  -> BS $ word160Bytes a
-          Nothing -> BS mempty
-        maxFee = fromJust tx.maxFeePerGas
-        maxPrio = fromJust tx.maxPriorityFeeGas
-        gasPrice = fromJust tx.gasPrice
-        accessList = tx.accessList
-        rlpAccessList = EVM.RLP.List $ map (\accessEntry ->
-          EVM.RLP.List [BS $ word160Bytes accessEntry.address,
-                        EVM.RLP.List $ map rlpWordFull accessEntry.storageKeys]
-          ) accessList
-        normalData = rlpList
-          [ rlpWord256 tx.nonce
-          , rlpWord256 gasPrice
-          , rlpWord256 (into tx.gasLimit)
-          , to'
-          , rlpWord256 tx.value
-          , BS tx.txdata
-          ]
-        eip155Data = rlpList
-          [ rlpWord256 tx.nonce
-          , rlpWord256 gasPrice
-          , rlpWord256 (into tx.gasLimit)
-          , to'
-          , rlpWord256 tx.value
-          , BS tx.txdata
-          , rlpWord256 tx.chainId
-          , rlpWord256 0x0
-          , rlpWord256 0x0
-          ]
-        eip1559Data = cons 0x02 $ rlpList
-          [ rlpWord256 tx.chainId
-          , rlpWord256 tx.nonce
-          , rlpWord256 maxPrio
-          , rlpWord256 maxFee
-          , rlpWord256 (into tx.gasLimit)
-          , to'
-          , rlpWord256 tx.value
-          , BS tx.txdata
-          , rlpAccessList
-          ]
-        eip2930Data = cons 0x01 $ rlpList
-          [ rlpWord256 tx.chainId
-          , rlpWord256 tx.nonce
-          , rlpWord256 gasPrice
-          , rlpWord256 (into tx.gasLimit)
-          , to'
-          , rlpWord256 tx.value
-          , BS tx.txdata
-          , rlpAccessList
-          ]
-        eip4844Data = cons 0x03 $ rlpList
-          [ rlpWord256 tx.chainId
-          , rlpWord256 tx.nonce
-          , rlpWord256 maxPrio
-          , rlpWord256 maxFee
-          , rlpWord256 (into tx.gasLimit)
-          , to'
-          , rlpWord256 tx.value
-          , BS tx.txdata
-          , rlpAccessList
-          , rlpWord256 $ undefined -- TODO EIP4844 max_fee_per_blob_gas
-          , undefined -- TODO EIP4844 blob_versioned_hashes
-          ]
-        eip7702Data = cons 0x04 $ rlpList
-          [ rlpWord256 tx.chainId
-          , rlpWord256 tx.nonce
-          , rlpWord256 maxPrio
-          , rlpWord256 maxFee
-          , rlpWord256 (into tx.gasLimit)
-          , to'
-          , rlpWord256 tx.value
-          , BS tx.txdata
-          , rlpAccessList
-          , undefined -- TODO EIP4844 authorization_list
-          ]
+signingData tx = envelope tx.txtype $ payload tx <> case tx.txtype of
+  LegacyTransaction{} | tx.v >= 35 -> map rlpWord256 [tx.chainId, 0, 0]
+  _ -> []
+
+encodeTransaction :: Transaction -> ByteString
+encodeTransaction tx = envelope tx.txtype $
+  payload tx <> map rlpWord256 [tx.v, tx.r, tx.s]
 
 accessListPrice :: FeeSchedule Word64 -> [AccessListEntry] -> Word64
 accessListPrice fs al =
@@ -244,48 +219,110 @@ txdataFloorGas fs tx =
       tokens       = unsafeInto zeroBytes + unsafeInto nonZeroBytes * 4
   in baseCost + floorCost * tokens
 
+-- RPC quantities may be padded in blockchain fixtures. Check the bounds
+-- before converting: reading directly into a finite word may wrap.
+quantity :: forall a. (Integral a, Bounded a) => JSON.Value -> JSON.Parser a
+quantity = JSON.withText "unsigned transaction quantity" $ \txt ->
+  case readMaybe (Text.unpack txt) of
+    Just n | n >= 0 && n <= toInteger (maxBound @a) -> pure $! fromInteger n
+    _ -> fail $ "Invalid transaction quantity: " <> Text.unpack txt
+
+fixedBytes :: Int -> JSON.Value -> JSON.Parser W256
+fixedBytes size val = do
+  ByteStringS bytes <- parseJSON val
+  unless (BS.length bytes == size) $ fail $ "Expected " <> show size <> " bytes"
+  pure $! word bytes
+
+addressField :: JSON.Object -> JSON.Key -> JSON.Parser Addr
+addressField obj key = unsafeInto <$> (obj .: key >>= fixedBytes 20)
+
 instance FromJSON AccessListEntry where
-  parseJSON (JSON.Object val) = do
-    accessAddress_ <- addrField val "address"
-    accessStorageKeys_ <- (val JSON..: "storageKeys") >>= parseJSONList
-    pure $ AccessListEntry accessAddress_ accessStorageKeys_
-  parseJSON invalid =
-    JSON.typeMismatch "AccessListEntry" invalid
+  parseJSON = JSON.withObject "AccessListEntry" $ \obj ->
+    AccessListEntry <$> addressField obj "address"
+                    <*> (obj .: "storageKeys" >>= traverse (fixedBytes 32))
+
+instance FromJSON Authorization where
+  parseJSON = JSON.withObject "Authorization" $ \obj -> do
+    chainId <- obj .: "chainId" >>= quantity
+    address <- addressField obj "address"
+    nonce <- obj .: "nonce" >>= quantity
+    v <- obj .:? "v" >>= traverse quantity
+    yParity <- obj .:? "yParity" >>= \case
+      Just p -> do
+        y <- quantity p
+        unless (maybe True (== y) v) $ fail "Inconsistent authorization parity"
+        pure y
+      Nothing -> maybe (fail "Missing authorization parity") pure v
+    r <- obj .: "r" >>= quantity
+    s <- obj .: "s" >>= quantity
+    pure Authorization{..}
 
 instance FromJSON Transaction where
-  parseJSON (JSON.Object val) = do
-    tdata    <- hexText <$> (val JSON..: "data")
-    gasLimit <- word64Field val "gasLimit"
-    gasPrice <- fmap read <$> val JSON..:? "gasPrice"
-    maxPrio  <- fmap read <$> val JSON..:? "maxPriorityFeePerGas"
-    maxFee   <- fmap read <$> val JSON..:? "maxFeePerGas"
-    nonce    <- wordField val "nonce"
-    r        <- wordField val "r"
-    s        <- wordField val "s"
-    toAddr   <- addrFieldMaybe val "to"
-    v        <- wordField val "v"
-    value    <- wordField val "value"
-    txType   <- fmap (read :: String -> Int) <$> val JSON..:? "type"
-    case txType of
-      Just 0x00 -> pure $ Transaction tdata gasLimit gasPrice nonce r s toAddr v value LegacyTransaction [] Nothing Nothing 1
-      Just 0x01 -> do
-        accessListEntries <- (val JSON..: "accessList") >>= parseJSONList
-        pure $ Transaction tdata gasLimit gasPrice nonce r s toAddr v value AccessListTransaction accessListEntries Nothing Nothing 1
-      Just 0x02 -> do
-        accessListEntries <- (val JSON..: "accessList") >>= parseJSONList
-        pure $ Transaction tdata gasLimit gasPrice nonce r s toAddr v value EIP1559Transaction accessListEntries maxPrio maxFee 1
-      Just 0x03 -> do
-        accessListEntries <- (val JSON..: "accessList") >>= parseJSONList
-        -- TODO: capture max_fee_per_blob_gas and blob_versioned_hashes EIP4844
-        pure $ Transaction tdata gasLimit gasPrice nonce r s toAddr v value EIP4844Transaction accessListEntries maxPrio maxFee 1
-      Just 0x04 -> do
-        accessListEntries <- (val JSON..: "accessList") >>= parseJSONList
-        -- TODO: capture authorization_list EIP7702
-        pure $ Transaction tdata gasLimit gasPrice nonce r s toAddr v value EIP7702Transaction accessListEntries maxPrio maxFee 1
-      Just _ -> fail "unrecognized custom transaction type"
-      Nothing -> pure $ Transaction tdata gasLimit gasPrice nonce r s toAddr v value LegacyTransaction [] Nothing Nothing 1
-  parseJSON invalid =
-    JSON.typeMismatch "Transaction" invalid
+  parseJSON = JSON.withObject "Transaction" $ \obj -> do
+    ty <- maybe (pure 0) (quantity @Word8) =<< obj .:? "type"
+    let getWord key = obj .: key >>= quantity @W256
+        caps = FeeCaps <$> getWord "maxPriorityFeePerGas" <*> getWord "maxFeePerGas"
+    txtype <- case ty of
+      0 -> LegacyTransaction <$> getWord "gasPrice"
+      1 -> AccessListTransaction <$> getWord "gasPrice"
+      2 -> EIP1559Transaction <$> caps
+      3 -> EIP4844Transaction <$> caps <*> getWord "maxFeePerBlobGas"
+             <*> (obj .: "blobVersionedHashes" >>= traverse (fixedBytes 32))
+      4 -> EIP7702Transaction <$> caps <*> obj .: "authorizationList"
+      _ -> fail $ "Unknown transaction type " <> show ty
+    accessList <- if ty == 0 then pure [] else obj .: "accessList"
+    v <- getWord "v"
+    chainId <- if ty /= 0 then getWord "chainId" else
+      pure $ if v >= 35 then (v - 35) `div` 2 else 0
+    nonce <- getWord "nonce"
+    gasLimit <- obj .: "gasLimit" >>= quantity
+    value <- getWord "value"
+    r <- getWord "r"
+    s <- getWord "s"
+    toAddr <- obj .: "to" >>= \case
+      JSON.Null -> pure Nothing
+      JSON.String "" -> pure Nothing
+      JSON.String "0x" -> pure Nothing
+      addr -> Just . unsafeInto <$> fixedBytes 20 addr
+    ByteStringS txdata <- obj .: "data"
+    pure Transaction{..}
+
+instance JSON.ToJSON Authorization where
+  toJSON a = JSON.object
+    [ "chainId" .= show a.chainId
+    , "address" .= a.address
+    , "nonce" .= show (into @W256 a.nonce)
+    , "yParity" .= show (into @W256 a.yParity)
+    , "r" .= show a.r
+    , "s" .= show a.s
+    ]
+
+-- Geth's transaction JSON uses input/gas in place of data/gasLimit.
+instance JSON.ToJSON Transaction where
+  toJSON tx = JSON.object $
+    [ "input" .= ByteStringS tx.txdata
+    , "gas" .= show (into @W256 tx.gasLimit)
+    , "v" .= show tx.v
+    , "r" .= show tx.r
+    , "s" .= show tx.s
+    , "to" .= tx.toAddr
+    , "nonce" .= show tx.nonce
+    , "value" .= show tx.value
+    , "type" .= show (into @W256 $ txTypeByte tx.txtype)
+    , "chainId" .= show tx.chainId
+    ] <> case tx.txtype of
+      LegacyTransaction price -> ["gasPrice" .= show price]
+      AccessListTransaction price -> ["gasPrice" .= show price, "accessList" .= tx.accessList]
+      EIP1559Transaction caps -> dynamic caps
+      EIP4844Transaction caps cap hashes -> dynamic caps <>
+        ["maxFeePerBlobGas" .= show cap, "blobVersionedHashes" .= hashes]
+      EIP7702Transaction caps auths -> dynamic caps <> ["authorizationList" .= auths]
+    where
+      dynamic caps =
+        [ "maxPriorityFeePerGas" .= show caps.priority
+        , "maxFeePerGas" .= show caps.maximumFee
+        , "accessList" .= tx.accessList
+        ]
 
 accountAt :: Expr EAddr -> Getter (Map (Expr EAddr) Contract) Contract
 accountAt a = (at a) % (to $ fromMaybe newAccount)
