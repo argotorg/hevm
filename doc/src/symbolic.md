@@ -4,7 +4,7 @@
 Usage: hevm symbolic [--code TEXT] [--code-file STRING] [--calldata TEXT] [--address ADDR]
                      [--caller ADDR] [--origin ADDR] [--coinbase ADDR]
                      [--value W256] [--nonce WORD64] [--gas WORD64]
-                     [--number W256] [--timestamp W256] [--basefee W256]
+                     [--number W256] [--timestamp W256] [--slot-number WORD64] [--basefee W256]
                      [--blobbasefee W256] [--blob-hashes TEXT] ...
 ```
 
@@ -40,6 +40,9 @@ specialized to concrete functions with their corresponding flags. So is the
 timestamp (`--timestamp`), and, unless `--rpc` is given, the block number, base
 fee and prevrandao (`--number`, `--basefee`, `--prev-randao`). The gas price is
 0 unless `--gasprice` is given.
+
+`SLOTNUM` reads an independent symbolic uint64 unless fixed by
+[`--slot-number`](./exec.md#slot-number) or the RPC block's `slotNumber`.
 
 The blob base fee is symbolic unless supplied by RPC or `--blobbasefee`.
 `BLOBHASH` reads a symbolic list of zero to six versioned hashes, except

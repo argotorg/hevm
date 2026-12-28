@@ -180,6 +180,7 @@ stateKey vm = StateKey vm.cheats.arbitraryAccounts accounts context origin (Set.
     -- at different depths from matching. Only pay that where code reads it.
     readable = readsContext (Map.elems vm.env.contracts)
     context = [vm.block.timestamp | readable OpTimestamp] <> [vm.block.number | readable OpNumber]
+      <> [vm.block.slotNumber | readable OpSlotnum]
     origin = if readable OpOrigin then Just vm.tx.origin else Nothing
     seed = foldMap accountAtoms accounts <> foldMap (foldExpr atom mempty) context
       <> foldMap (foldExpr atom mempty) origin
@@ -199,6 +200,7 @@ stateKey vm = StateKey vm.cheats.arbitraryAccounts accounts context origin (Set.
       e@Balance {} -> Set.singleton (T.pack (show e))
       e@Gas {} -> Set.singleton (T.pack (show e))
       TxValue -> Set.singleton "txvalue"
+      SlotNumber -> Set.singleton "slotnumber"
       _ -> mempty
 
 -- | Whether any of the contracts may execute the opcode. BLOCKHASH counts as
@@ -214,6 +216,7 @@ readsContext contracts = \op -> unknown || maybe False (`Set.member` found) (opB
     opByte = \case
       OpTimestamp -> Just 0x42
       OpNumber -> Just 0x43
+      OpSlotnum -> Just 0x4b
       OpOrigin -> Just 0x32
       _ -> Nothing
     codeBytes = \case

@@ -110,7 +110,7 @@ tests = testGroup "Blobs"
             ]) Fetch.QueryBlock
       Right blk <- fetch "0x5f5e100"
       blk.blobBaseFee @?= Lit 5209
-      fmap (.blobBaseFee) (decode (encode blk) :: Maybe Block) @?= Just (Lit 5209)
+      fmap (.blobBaseFee) (decode (encode blk) :: Maybe RpcBlock) @?= Just (Lit 5209)
       forM_ ["invalid", "0x10000000000000000", "0xffffffffffffffff"] $ \bad -> do
         res <- fetch bad
         assertBool "invalid excess" (isLeft res)

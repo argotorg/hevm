@@ -185,6 +185,7 @@ data CommonExecOptions = CommonExecOptions
   , gas           ::Maybe Word64
   , number        ::Maybe W256
   , timestamp     ::Maybe W256
+  , slotNumber    ::Maybe W256
   , basefee       ::Maybe W256
   , blobbasefee   ::Maybe W256
   , blobHashes    ::Maybe [W256]
@@ -198,6 +199,14 @@ data CommonExecOptions = CommonExecOptions
   , block         ::Maybe W256
 }
 
+slotNumberParser :: Parser (Maybe W256)
+slotNumberParser = optional $ option (eitherReader readSlot) $
+  long "slot-number" <> help "Block: uint64 SLOTNUM (overrides RPC; default zero for exec, symbolic otherwise)"
+  where
+    readSlot s = case readMaybe s :: Maybe Integer of
+      Just n | n >= 0 && n <= toInteger (maxBound :: Word64) -> Right (fromInteger n)
+      _ -> Left "expected a uint64 slot number"
+
 commonExecOptions :: Parser CommonExecOptions
 commonExecOptions = CommonExecOptions
   <$> (optional $ option auto $ long "address"       <> help "Tx: address")
@@ -209,6 +218,7 @@ commonExecOptions = CommonExecOptions
   <*> (optional $ option auto $ long "gas"           <> help "Tx: gas amount")
   <*> (optional $ option auto $ long "number"        <> help "Block: number")
   <*> (optional $ option auto $ long "timestamp"     <> help "Block: timestamp")
+  <*> slotNumberParser
   <*> (optional $ option auto $ long "basefee"       <> help "Block: base fee")
   <*> (optional $ option (eitherReader readBlobFee) $ long "blobbasefee" <> help "Block: blob base fee (overrides the RPC price derived with Amsterdam parameters)")
   <*> (optional $ option (eitherReader readBlobHashes) $ long "blob-hashes" <> help "Tx: comma-separated versioned hashes, empty for no blobs (default: none for exec, unknown for symbolic)")
@@ -262,6 +272,7 @@ data TestOptions = TestOptions
   { projectType   ::ProjectType
   , rpc           ::Maybe URL
   , number        ::Maybe W256
+  , slotNumber    ::Maybe W256
   , match         ::Maybe Text
   , prefix        ::Text
   , ffi           ::Bool
@@ -274,6 +285,7 @@ testOptions = TestOptions
   <$> projectTypeParser
   <*> rpcParser
   <*> (optional $ option auto $ long "number" <> help "Block: number")
+  <*> slotNumberParser
   <*> (optional $ strOption $ long "match" <> help "Test case filter - only run methods matching regex")
   <*> (strOption $ long "prefix"  <> showDefault <> value "prove" <> help "Prefix for test cases to prove")
   <*> (switch $ long "ffi" <> help "Allow the usage of the hevm.ffi() cheatcode (WARNING: this allows test authors to execute arbitrary code on your machine)")
@@ -782,8 +794,8 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
   let sess = fromMaybe (internalError "vmFromCommand: RPC configured without a session") preSess
   conf <- readConfig
   checkBlobCreation cExecOpts execOpts.create
-  (miner,ts,baseFee,blobFee,blockNum,prevRan) <- case cExecOpts.rpc of
-    Nothing -> pure (LitAddr 0,Lit 0,Lit 0,Lit 1,Lit 0,Lit 0)
+  (miner,ts,baseFee,blobFee,blockNum,prevRan,slot) <- case cExecOpts.rpc of
+    Nothing -> pure (LitAddr 0,Lit 0,Lit 0,Lit 1,Lit 0,Lit 0,Lit 0)
     Just url -> liftIO $ Fetch.fetchBlockWithSession conf sess block url >>= \case
       Nothing -> do
         putStrLn $ "Error, Could not fetch block" <> show block <> " from URL: " <> show url
@@ -794,6 +806,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
                              , blobBaseFee
                              , number
                              , prevRandao
+                             , fromMaybe (Lit 0) slotNumber
                              )
 
   codeWrapped <- getCode cFileOpts.codeFile cFileOpts.code
@@ -848,7 +861,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
     putStrLn $ "Error, invalid calldata: " <> show calldata
     exitFailure
   else liftIO $ do
-    vm <- stToIO $ vm0 baseFee blobFee miner ts' blockNum prevRan contract
+    vm <- stToIO $ vm0 baseFee blobFee miner ts' blockNum prevRan slot contract
     pure $ EVM.Transaction.initTx vm
   where
         bsCallData = bytes (.calldata) (pure "")
@@ -865,7 +878,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
                   then addr (.address) (Concrete.createAddress (fromJust $ maybeLitAddrSimp origin) (W64 $ word64 (.nonce) 0))
                   else addr (.address) (LitAddr 0xacab)
 
-        vm0 baseFee blobFee miner ts blockNum prevRan c = makeVm $ (defaultVMOpts @Concrete)
+        vm0 baseFee blobFee miner ts blockNum prevRan slot c = makeVm $ (defaultVMOpts @Concrete)
           { contract       = c
           , calldata       = (calldata, [])
           , value          = Lit val
@@ -881,6 +894,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
           , coinbase       = addr (.coinbase) miner
           , number         = maybe blockNum Lit cExecOpts.number
           , timestamp      = Lit $ word (.timestamp) ts
+          , slotNumber     = maybe slot Lit cExecOpts.slotNumber
           , blockGaslimit  = word64 (.gaslimit) 0xffffffffffffffff
           , gasprice       = word (.gasprice) 0
           , maxCodeSize    = word (.maxcodesize) amsterdamCodeSize
@@ -900,8 +914,8 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
   let sess = fromMaybe (internalError "symvmFromCommand: RPC configured without a session") preSess
   conf <- readConfig
   checkBlobCreation cExecOpts sOpts.create
-  (miner,blockNum,baseFee,blobFee,prevRan) <- case cExecOpts.rpc of
-    Nothing -> pure (SymAddr "miner",BlockNumber,BaseFee,BlobBaseFee,PrevRandao)
+  (miner,blockNum,baseFee,blobFee,prevRan,slot) <- case cExecOpts.rpc of
+    Nothing -> pure (SymAddr "miner",BlockNumber,BaseFee,BlobBaseFee,PrevRandao,SlotNumber)
     Just url -> liftIO $ Fetch.fetchBlockWithSession conf sess block url >>= \case
       Nothing -> do
         putStrLn $ "Error, Could not fetch block" <> show block <> " from URL: " <> show url
@@ -911,6 +925,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
                              , baseFee
                              , blobBaseFee
                              , prevRandao
+                             , fromMaybe SlotNumber slotNumber
                              )
 
   let
@@ -957,7 +972,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
       exitFailure
 
   checkInitCode cExecOpts contract
-  vm <- liftIO $ stToIO $ vm0 baseFee blobFee miner ts blockNum prevRan calldata callvalue caller contract storageBase
+  vm <- liftIO $ stToIO $ vm0 baseFee blobFee miner ts blockNum prevRan slot calldata callvalue caller contract storageBase
   pure $ EVM.Transaction.initTx vm
 
   where
@@ -970,7 +985,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
     address = eaddr (.address) (SymAddr "entrypoint")
     originAddr = eaddr (.origin) (SymAddr "origin")
     originContr = abstractContract (RuntimeCode (SymbolicRuntimeCode mempty)) originAddr
-    vm0 baseFee blobFee miner ts blockNum prevRan cd callvalue caller c baseState = makeVm $ defaultVMOpts
+    vm0 baseFee blobFee miner ts blockNum prevRan slot cd callvalue caller c baseState = makeVm $ defaultVMOpts
       { contract       = c
       , otherContracts = [(originAddr, originContr)]
       , calldata       = cd
@@ -986,6 +1001,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
       , coinbase       = eaddr (.coinbase) miner
       , number         = maybe blockNum Lit cExecOpts.number
       , timestamp      = ts
+      , slotNumber     = maybe slot Lit cExecOpts.slotNumber
       , blockGaslimit  = word64 (.gaslimit) 0xffffffffffffffff
       , gasprice       = word (.gasprice) 0
       , maxCodeSize    = word (.maxcodesize) amsterdamCodeSize
@@ -1038,7 +1054,7 @@ unitTestOptions testOpts cOpts solvers sess buildOutput = do
     , smtTimeout = Just cOpts.smtTimeout
     , methodFilter = \(TestMethodInfo _ (Sig name _)) -> (testOpts.prefix `T.isPrefixOf` name || "invariant_" `T.isPrefixOf` name)
         && maybe True (\match -> regexMatches match name) testOpts.match
-    , testParams = params
+    , testParams = params { slotNumber = testOpts.slotNumber <|> params.slotNumber }
     , dapp = srcInfo
     , ffiAllowed = testOpts.ffi
     , allowInternalExpectRevert = internalReverts

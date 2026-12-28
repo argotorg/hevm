@@ -128,7 +128,7 @@ data BlockContext = BlockContext
 
 blockContext :: Blob.BlobSchedule -> Chain -> Header -> Either BlockError BlockContext
 blockContext schedule parent header = do
-  _ <- first BadHeader $ validateParent schedule parent.tip header
+  extension <- first BadHeader $ validateParent schedule parent.tip header
   blobPrice <- first ExecutionFailure $ Blob.blobBaseFee schedule header.excessBlobGas
   let options = defaultVMOpts
         { baseFee = Lit header.baseFeePerGas
@@ -137,6 +137,7 @@ blockContext schedule parent header = do
         , blockGaslimit = header.gasLimit
         , number = Lit (fromIntegral header.number)
         , timestamp = Lit (fromIntegral header.timestamp)
+        , slotNumber = Lit (fromIntegral extension.slotNumber)
         , coinbase = LitAddr header.coinbase
         , prevRandao = Lit header.mixHash
         , beaconRoot = header.parentBeaconBlockRoot

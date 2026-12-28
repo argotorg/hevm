@@ -59,6 +59,7 @@ vmOptsToTestVMParams v =
         Lit x -> x
         _ -> 0,
       blobBaseFee = forceLit v.blobBaseFee,
+      slotNumber = Just (forceLit v.slotNumber),
       priorityFee = v.priorityFee,
       balanceCreate = case v.value of
         Lit x -> x

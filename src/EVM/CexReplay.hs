@@ -145,6 +145,7 @@ eqReplayVmOpts cex others code calldata = (defaultVMOpts @Concrete)
   , coinbase = addr "coinbase" (LitAddr 0)
   , timestamp = Lit (ctx Timestamp cex.blockContext)
   , number = Lit (ctx BlockNumber cex.blockContext)
+  , slotNumber = Lit (ctx SlotNumber cex.blockContext)
   , gas = 0xffffffffffffffff
   , gaslimit = 0xffffffffffffffff
   , prevRandao = Lit (ctx PrevRandao cex.blockContext)
@@ -222,6 +223,7 @@ replaySymCex fetcher post vm0 leaf cex' = case setup of
       value <- concWord "callvalue" vm0.state.callEnv.callvalue
       timestamp <- concWord "timestamp" vm0.block.timestamp
       number <- concWord "block number" vm0.block.number
+      slotNumber <- concWord "slot number" vm0.block.slotNumber
       prevRandao <- concWord "prevrandao" vm0.block.prevRandao
       baseFee <- concWord "basefee" vm0.block.baseFee
       blobBaseFee <- concWord "blobbasefee" vm0.block.blobBaseFee
@@ -239,6 +241,7 @@ replaySymCex fetcher post vm0 leaf cex' = case setup of
         , coinbase
         , timestamp = Lit timestamp
         , number = Lit number
+        , slotNumber = Lit slotNumber
         , gas = 0xffffffffffffffff
         , gaslimit = vm0.tx.gaslimit
         , blockGaslimit = vm0.block.gaslimit

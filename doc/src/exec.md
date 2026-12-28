@@ -6,7 +6,7 @@ Run an EVM computation using specified parameters.
 Usage: hevm exec [--code ARG] [--code-file ARG] [--project-type ARG] [--create]
                  [--json-trace] [--address ARG] [--caller ARG] [--origin ARG]
                  [--coinbase ARG] [--value ARG] [--nonce ARG] [--gas ARG]
-                 [--number ARG] [--timestamp ARG] [--basefee ARG]
+                 [--number ARG] [--timestamp ARG] [--slot-number ARG] [--basefee ARG]
                  [--blobbasefee ARG] [--blob-hashes ARG]
                  [--priority-fee ARG] [--gaslimit ARG] [--gasprice ARG]
                  [--maxcodesize ARG] [--prev-randao ARG] [--chainid ARG]
@@ -62,6 +62,12 @@ An oversized creation transaction is invalid. Oversized input to
 `CREATE` or `CREATE2` instead halts the frame executing that opcode.
 If the child returns too much runtime code, creation fails and the
 parent can continue with a zero result.
+
+## Slot number
+
+`SLOTNUM` (`0x4b`) reads the block's consensus slot, not its timestamp or
+block number. `--slot-number` accepts a decimal or hexadecimal uint64 and
+overrides `slotNumber` from RPC. If neither supplies a slot, `exec` uses zero.
 
 ## Blob context
 

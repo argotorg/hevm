@@ -345,6 +345,7 @@ test-suite test
   other-modules:
     EVM.BlobTests
     EVM.CodeSizeTests
+    EVM.SlotNumberTests
     EVM.Block.HeaderTests
     EVM.Test.BlockExpectationsTests
     EVM.Equivalence.EquivalenceTests

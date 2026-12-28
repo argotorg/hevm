@@ -160,6 +160,7 @@ vmFromRpc sess blockNum calldata callvalue caller address = do
     , coinbase       = blk.coinbase
     , number         = blk.number
     , timestamp      = blk.timestamp
+    , slotNumber     = fromMaybe (Lit 0) blk.slotNumber
     , blockGaslimit  = blk.gaslimit
     , maxCodeSize    = blk.maxCodeSize
     , prevRandao     = blk.prevRandao

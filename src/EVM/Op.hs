@@ -71,6 +71,7 @@ intToOpName a =
     0x48 -> "BASEFEE"
     0x49 -> "BLOBHASH"
     0x4A -> "BLOBBASEFEE"
+    0x4B -> "SLOTNUM"
     0x50 -> "POP"
     0x51 -> "MLOAD"
     0x52 -> "MSTORE"
@@ -232,6 +233,7 @@ opString (i, o) = let showPc x | x < 0x10 = '0' : showHex x ""
   OpBaseFee -> "BASEFEE"
   OpBlobhash -> "BLOBHASH"
   OpBlobBaseFee -> "BLOBBASEFEE"
+  OpSlotnum -> "SLOTNUM"
   OpPop -> "POP"
   OpMcopy -> "MCOPY"
   OpMload -> "MLOAD"
@@ -328,6 +330,7 @@ getOp x = case x of
   0x48 -> OpBaseFee
   0x49 -> OpBlobhash
   0x4A -> OpBlobBaseFee
+  0x4B -> OpSlotnum
   0x50 -> OpPop
   0x51 -> OpMload
   0x52 -> OpMstore

@@ -29,6 +29,7 @@ import EVM.Invariant.Driver (concreteAddr)
 import EVM.Invariant.Driver qualified as Invariant
 import EVM.Keccak.Preimages qualified as Preimages
 
+import Control.Applicative ((<|>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 import Control.Concurrent.STM.TVar (newTVarIO, readTVarIO)
@@ -97,6 +98,7 @@ data TestVMParams = TestVMParams
   , coinbase      :: Expr EAddr
   , number        :: W256
   , timestamp     :: W256
+  , slotNumber    :: Maybe W256
   , gaslimit      :: Word64
   , gasprice      :: W256
   , maxCodeSize   :: W256
@@ -232,7 +234,9 @@ symbolicSetup opts contract = do
 -- model. Setup can store those addresses or branch on them before the test.
 replaySetup :: App m => UnitTestOptions -> SolcContract -> SMTCex -> m (Err (VM Concrete))
 replaySetup opts contract cex = do
-  let concrete = replayOptions opts cex.addrs
+  let resolved = replayOptions opts cex.addrs
+      slot = opts.testParams.slotNumber <|> Map.lookup SlotNumber cex.blockContext
+      concrete = resolved { testParams = resolved.testParams { slotNumber = slot } }
   vm <- liftIO $ stToIO $ initialUnitTestVm concrete contract
   let replayVm = vm & set (#config % #arbitraryStorage)
                         (Map.fromList [(addr, slots) | (LitAddr addr, slots) <- Map.toList cex.store])
@@ -560,6 +564,7 @@ symFailure UnitTestOptions {..} testName calldata before failure = do
         ([maybe "Assertion failure in a call:   " (const "Counterexample:   ") calldata <> reproToText repro] <> before <>
         ["  calldata: " <> let ?context = dappContext (traceContext leaf)
                            in prettyCalldata cex cd testName types | Just (cd, types) <- [calldata]] <>
+        ["  SlotNumber: " <> pack (show slot) | Just slot <- [Map.lookup SlotNumber cex.blockContext]] <>
         ["  result:   " <> showRes (replayed leaf repro)
         ]) <> verbText conf leaf
       -- symbolic assertions render their operands as expressions, the replay has the values
@@ -705,6 +710,7 @@ initialUnitTestVm (UnitTestOptions {..}) theContract = do
            , coinbase = testParams.coinbase
            , number = Lit testParams.number
            , timestamp = Lit testParams.timestamp
+           , slotNumber = maybe (defaultVMOpts @t).slotNumber Lit testParams.slotNumber
            , blockGaslimit = testParams.gaslimit
            , gasprice = testParams.gasprice
            , baseFee = Lit testParams.baseFee
@@ -745,8 +751,8 @@ makeSrcLookup dapp srcCache = SrcLookup $ \contracts addr pc ->
 
 paramsFromRpc :: forall m . App m => Fetch.RpcInfo -> Maybe Fetch.Session -> m TestVMParams
 paramsFromRpc rpcInfo preSess = do
-  (miner,ts,blockNum,ran,limit,base,blobFee) <- case rpcInfo.blockNumURL of
-    Nothing -> pure (SymAddr "miner", Lit 0, Lit 0, Lit 0, 0, Lit 0, Lit 1)
+  (miner,ts,blockNum,ran,limit,base,blobFee,slot) <- case rpcInfo.blockNumURL of
+    Nothing -> pure (SymAddr "miner", Lit 0, Lit 0, Lit 0, 0, Lit 0, Lit 1, Nothing)
     Just (Fetch.Latest, url) -> fetch Fetch.Latest url
     Just (Fetch.BlockNumber block, url) -> fetch (Fetch.BlockNumber block) url
   let ts' = fromMaybe (internalError "received unexpected symbolic timestamp via rpc") (maybeLitWordSimp ts)
@@ -763,6 +769,7 @@ paramsFromRpc rpcInfo preSess = do
     , coinbase = miner
     , number = forceLit blockNum
     , timestamp = ts'
+    , slotNumber = forceLit <$> slot
     , gaslimit = limit
     , gasprice = 0
     , maxCodeSize = defaultMaxCodeSize
@@ -782,6 +789,7 @@ paramsFromRpc rpcInfo preSess = do
                                , gaslimit
                                , baseFee
                                , blobBaseFee
+                               , slotNumber
                                )
 
 

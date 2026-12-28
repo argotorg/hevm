@@ -2,7 +2,7 @@
 
 ```plain
 Usage: hevm test [--root STRING] [--project-type PROJECTTYPE] [--rpc TEXT]
-                 [--number W256] [--verb INT] [--match STRING]
+                 [--number W256] [--slot-number WORD64] [--verb INT] [--match STRING]
                  [--solver TEXT] [--num-solvers NATURAL] ...
 
 ```
@@ -15,7 +15,9 @@ see `hevm test --help`. For common options, see [here](./common-options.md).
 
 hevm runs the constructor and `setUp()` symbolically, including gas reads.
 Each proof starts from every feasible setup path. Counterexample validation
-replays setup and the test with the model's concrete addresses.
+replays setup and the test with the model's concrete addresses and slot.
+The slot is a single symbolic uint64 throughout the test, including invariant
+calls, unless fixed by [`--slot-number`](./exec.md#slot-number) or RPC.
 
 ## Simple example usage
 

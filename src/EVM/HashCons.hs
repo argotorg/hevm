@@ -171,7 +171,7 @@ data Shape a
 shape :: Expr a -> Shape a
 shape = \case
   Lit x -> ew (PW x); Var t -> ew (PT t); Gas p i -> ew (PGas p i)
-  Origin -> ew P0; Coinbase -> ew P0; Timestamp -> ew P0; BlockNumber -> ew P0
+  Origin -> ew P0; Coinbase -> ew P0; Timestamp -> ew P0; BlockNumber -> ew P0; SlotNumber -> ew P0
   PrevRandao -> ew P0; GasLimit -> ew P0; ChainId -> ew P0; BaseFee -> ew P0
   BlobBaseFee -> ew P0; BlobCount -> ew P0; BlobHash i -> ew (PInt i)
   TxValue -> ew P0

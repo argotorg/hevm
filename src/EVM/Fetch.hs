@@ -81,6 +81,7 @@ import qualified EVM.Expr as Expr
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, newMVar, newEmptyMVar, putMVar, readMVar, modifyMVar, modifyMVar_)
 import Data.IORef (IORef, newIORef, readIORef, atomicModifyIORef')
+import Data.Word (Word64)
 import Data.Time.Clock (UTCTime, getCurrentTime, diffUTCTime, addUTCTime)
 import System.Random (randomRIO)
 
@@ -120,7 +121,7 @@ type InFlight k a = MVar (Map.Map k (MVar (Either SomeException a)))
 data FetchCache = FetchCache
   { contractCache :: Map.Map Addr RPCContract
   , slotCache     :: Map.Map (Addr, W256) W256
-  , blockCache    :: Map.Map W256 Block
+  , blockCache    :: Map.Map W256 RpcBlock
   } deriving (Generic)
 
 
@@ -156,7 +157,7 @@ showDec signed (W256 w) = T.pack (show (i :: Integer))
 -- | Abstract representation of an RPC fetch request
 data RpcQuery a where
   QueryCode    :: Addr         -> RpcQuery BS.ByteString
-  QueryBlock   ::                 RpcQuery Block
+  QueryBlock   ::                 RpcQuery RpcBlock
   QueryBalance :: Addr         -> RpcQuery W256
   QueryNonce   :: Addr         -> RpcQuery W64
   QuerySlot    :: Addr -> W256 -> RpcQuery W256
@@ -252,21 +253,14 @@ maybeToRight :: b -> Maybe a -> Either b a
 maybeToRight _ (Just x) = Right x
 maybeToRight y Nothing  = Left y
 
-parseBlock :: (AsValue s, Show s) => s -> Maybe Block
+parseBlock :: (AsValue s, Show s) => s -> Maybe RpcBlock
 parseBlock j = do
   coinbase   <- LitAddr . readText <$> j ^? key "miner" % _String
   timestamp  <- Lit . readText <$> j ^? key "timestamp" % _String
   number     <- Lit . readText <$> j ^? key "number" % _String
   gasLimit   <- readText <$> j ^? key "gasLimit" % _String
-  excess <- case j ^? key "excessBlobGas" of
-    Nothing -> Just 0
-    Just (String x) -> do
-      digits <- T.stripPrefix "0x" x
-      -- Bound the quantity before parsing as uint64, which would wrap.
-      if T.length digits > 16 then Nothing else case readHex (unpack digits) of
-        [(n, "")] -> Just n
-        _ -> Nothing
-    _ -> Nothing
+  slotNumber <- traverse uint64 (j ^? key "slotNumber")
+  excess <- fromMaybe 0 <$> traverse uint64 (j ^? key "excessBlobGas")
   blobFee <- either (const Nothing) Just (Blob.blobBaseFee Blob.amsterdamBlobSchedule excess)
   let
    baseFee = readText <$> j ^? key "baseFeePerGas" % _String
@@ -282,14 +276,24 @@ parseBlock j = do
      (Nothing, Just _, Just d) -> d
      _ -> internalError "block contains both difficulty and prevRandao"
   -- default codesize, default gas limit, default feescedule
-  pure $ Block coinbase timestamp number (Lit prd) gasLimit (Lit (fromMaybe 0 baseFee)) (Lit blobFee) amsterdamCodeSize feeSchedule
+  pure $ Block coinbase timestamp number (Lit . fromIntegral <$> slotNumber) (Lit prd) gasLimit (Lit (fromMaybe 0 baseFee)) (Lit blobFee) amsterdamCodeSize feeSchedule
+  where
+    uint64 :: Value -> Maybe Word64
+    uint64 (String x) = do
+      digits <- T.stripPrefix "0x" x
+      -- Bound the quantity before parsing as uint64, which would wrap.
+      if T.length digits > 16 then Nothing else case readHex (unpack digits) of
+        [(n, "")] -> Just n
+        _ -> Nothing
+    uint64 _ = Nothing
 
-instance ToJSON Block where
-  toJSON (Block coinbase timestamp number prevRandao gaslimit baseFee blobBaseFee maxCodeSize _) =
+instance ToJSON RpcBlock where
+  toJSON Block{..} =
     object
       [ "coinbase" .= unExpr coinbase
       , "timestamp" .= unExpr2 timestamp
       , "number" .= unExpr2 number
+      , "slotNumber" .= fmap (toInteger . unExpr2) slotNumber
       , "prevRandao" .= unExpr2 prevRandao
       , "gaslimit" .= gaslimit
       , "baseFee" .= unExpr2 baseFee
@@ -304,12 +308,13 @@ instance ToJSON Block where
       unExpr (LitAddr a) = a
       unExpr _           = internalError "Block fields must be concrete"
 
-instance FromJSON Block where
+instance FromJSON RpcBlock where
   parseJSON = withObject "Block" $ \v ->
     Block
       <$> (LitAddr <$> v .: "coinbase")
       <*> (Lit <$> v .: "timestamp")
       <*> (Lit <$> v .: "number")
+      <*> (fmap (Lit . fromIntegral @Word64) <$> v .:? "slotNumber")
       <*> (Lit <$> v .: "prevRandao")
       <*> v .: "gaslimit"
       <*> (Lit <$> v .: "baseFee")
@@ -577,7 +582,7 @@ fetchSlotWithSession :: NetSession.Session -> BlockNumber -> Text -> Addr -> W25
 fetchSlotWithSession sess n url addr slot =
   fetchQuery n (fetchWithSession url sess) (QuerySlot addr slot)
 
-fetchBlockWithSession :: Config -> Session  -> BlockNumber -> Text -> IO (Maybe Block)
+fetchBlockWithSession :: Config -> Session  -> BlockNumber -> Text -> IO (Maybe RpcBlock)
 fetchBlockWithSession conf sess nPre url = do
   n <- getLatestBlockNum conf sess nPre url
   case n of
@@ -590,7 +595,7 @@ fetchBlockWithSession conf sess nPre url = do
           pure (Just b)
         Nothing -> internalBlockFetch conf sess n url
 
-internalBlockFetch :: Config -> Session -> BlockNumber -> Text -> IO (Maybe Block)
+internalBlockFetch :: Config -> Session -> BlockNumber -> Text -> IO (Maybe RpcBlock)
 internalBlockFetch conf sess n url = do
   when (conf.debug) $ putStrLn $ "Fetching block " ++ show n ++ " from " ++ unpack url
   ret <- fetchQuery n (fetchWithRetry conf.debug url sess) QueryBlock

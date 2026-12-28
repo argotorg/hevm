@@ -214,6 +214,7 @@ defaultSymbolicValues = \case
       a@Coinbase -> Map.singleton a 0
       a@Timestamp -> Map.singleton a 0
       a@BlockNumber -> Map.singleton a 0
+      a@SlotNumber -> Map.singleton a 0
       a@PrevRandao -> Map.singleton a 0
       a@GasLimit -> Map.singleton a 0
       a@ChainId -> Map.singleton a 0
@@ -252,6 +253,7 @@ subVars model b = Map.foldlWithKey subVar b model
           v@Coinbase -> if v == var then Lit val else v
           v@Timestamp -> if v == var then Lit val else v
           v@BlockNumber -> if v == var then Lit val else v
+          v@SlotNumber -> if v == var then Lit val else v
           v@PrevRandao -> if v == var then Lit val else v
           v@GasLimit -> if v == var then Lit val else v
           v@ChainId -> if v == var then Lit val else v

@@ -85,7 +85,7 @@ amsterdamCodeSize = 65536
 initCodeLimit :: W256 -> W256
 initCodeLimit runtime = if runtime > maxBound `div` 2 then maxBound else runtime * 2
 
-defaultVMOpts :: VMOps t => VMOpts t
+defaultVMOpts :: forall t. VMOps t => VMOpts t
 defaultVMOpts = VMOpts
   { contract       = emptyContract
   , otherContracts = []
@@ -103,6 +103,7 @@ defaultVMOpts = VMOpts
   , coinbase       = LitAddr 0
   , number         = Lit 0
   , timestamp      = Lit 0
+  , slotNumber     = asExprWord (defaultSlotNumber @t)
   , blockGaslimit  = maxBound
   , gasprice       = 0
   , maxCodeSize    = amsterdamCodeSize
@@ -162,6 +163,14 @@ currentContract vm =
 --
 makeVm :: VMOps t => VMOpts t -> ST RealWorld (VM t)
 makeVm o = do
+  -- SlotNumber is bounded when declared in SMT. Constrain custom
+  -- symbolic inputs without adding unused block variables.
+  slotConstraints <- case o.slotNumber of
+    SlotNumber -> pure []
+    Lit n
+      | n > fromIntegral (maxBound :: Word64) -> internalError "VMOpts.slotNumber must fit in uint64"
+      | otherwise -> pure []
+    slot -> pure [Expr.inRange 64 slot]
   let txaccessList = o.txAccessList
       txorigin = o.origin
       txtoAddr = o.address
@@ -216,7 +225,7 @@ makeVm o = do
     , env = env
     , burned = initialGas
     , exploration = emptyExploration
-    , constraints = snd o.calldata
+    , constraints = slotConstraints <> snd o.calldata
     , config = RuntimeConfig
       { allowFFI = o.allowFFI
       , allowInternalExpectRevert = False
@@ -250,6 +259,7 @@ makeVm o = do
     block = Block
       { coinbase = o.coinbase
       , timestamp = o.timestamp
+      , slotNumber = o.slotNumber
       , number = o.number
       , prevRandao = o.prevRandao
       , maxCodeSize = o.maxCodeSize
@@ -867,6 +877,9 @@ exec1 conf = do
         OpBlobBaseFee -> {-# SCC "OpBlobBaseFee" #-}
           limitStack 1 . burn g_base $
             next >> pushSym vm.block.blobBaseFee
+
+        OpSlotnum -> {-# SCC "OpSlotnum" #-}
+          burn g_base . limitStack 1 $ next >> pushSym vm.block.slotNumber
 
         OpPop -> {-# SCC "OpPop" #-}
           case stk of
@@ -4228,6 +4241,7 @@ instance VMOps Symbolic where
   burnReturndatacopy _ continue = continue
   burnLog _ _ continue = continue
 
+  defaultSlotNumber = SlotNumber
   initialGas = ()
   ensureGas _ continue = continue
   gasTryFrom _ = Right ()
@@ -4401,6 +4415,7 @@ instance VMOps Concrete where
         burn (g_log + g_logdata * sz + (into n) * g_logtopic) continue
       _ -> vmError IllegalOverflow
 
+  defaultSlotNumber = 0
   initialGas = 0
 
   ensureGas amount continue = do
