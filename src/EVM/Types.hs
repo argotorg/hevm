@@ -808,7 +808,8 @@ data VM (t :: VMType) = VM
   , logs           :: [Expr Log]
   , traces         :: Zipper.TreePos Zipper.Empty Trace
   , burned         :: !(Gas t)
-  -- ^ Gas consumed across all frames, before transaction refunds.
+  -- ^ Execution gas consumed across all frames, including outstanding
+  -- state spill, before transaction refunds.
   , exploration    :: ExplorationState
   , constraints    :: [Prop]
   , config         :: RuntimeConfig
@@ -917,6 +918,7 @@ data RuntimeConfig = RuntimeConfig
 -- | An entry in the VM's "call/create stack"
 data Frame (t :: VMType) = Frame
   { context :: FrameContext
+  , accountCharge :: !Word64 -- ^ Parent's state charge, returned if the child fails
   , state   :: FrameState t
   , logs    :: [Expr Log] -- ^ the logs when the frame was entered, restored if it fails
   , iterations :: Map CodeLocation BranchVisit
@@ -974,6 +976,7 @@ data FrameState (t :: VMType) = FrameState
   , returndata   :: Expr Buf
   , prank        :: PrankState
   , lastGasReading :: Maybe (Expr EWord) -- ^ previous symbolic GAS reading in this frame
+  , mayRefill :: !Bool -- ^ A symbolic state credit could repay an ancestor's spill
   }
   deriving (Generic)
 
@@ -1114,7 +1117,6 @@ class StackWord w where
 
 class StackWord (Operand t) => VMOps (t :: VMType) where
   burn' :: Gas t -> EVM t () -> EVM t ()
-  capCallGas :: Gas t -> Gas t -> Gas t
   burnExp :: Operand t -> EVM t () -> EVM t ()
   burnSha3 :: Expr EWord -> EVM t () -> EVM t ()
   burnCalldatacopy :: Expr EWord -> EVM t () -> EVM t ()
@@ -1143,7 +1145,11 @@ class StackWord (Operand t) => VMOps (t :: VMType) where
     :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> Gas t -> (Expr EAddr, Maybe Addr)
     -> (Word64 -> Word64 -> EVM t ()) -> EVM t ()
 
-  reclaimRemainingGasAllowance :: VM t -> EVM t ()
+  capCallGas :: Gas t -> Gas t -> Gas t
+  -- Forwarding and reclaiming unused allowances do not change burned.
+  forwardGas :: Gas t -> EVM t () -> EVM t ()
+  reclaimGas :: Gas t -> EVM t ()
+  creditGas :: Word64 -> EVM t ()
   payRefunds :: EVM t ()
   pushGas :: EVM t ()
   enoughGas :: Word64 -> Gas t -> Bool

@@ -144,6 +144,7 @@ blankState = do
     , returndata   = mempty
     , prank = noPrank
     , lastGasReading = Nothing
+    , mayRefill = False
     }
 
 -- | An "external" view of a contract's bytecode, appropriate for
@@ -224,6 +225,7 @@ makeVm o = do
       , returndata = mempty
       , prank = noPrank
       , lastGasReading = Nothing
+      , mayRefill = False
       }
     , env = env
     , burned = initialGas
@@ -1853,10 +1855,11 @@ finalize = do
   addAliasConstraints
   use #result >>= \case
     Just (VMFailure (Revert _)) -> do
+      updateReservoir StateGas.restore
       revertContracts
       revertSubstate
     Just (VMFailure _) -> do
-      burnRemainingGas
+      -- finishFrame already charged the exceptional halt.
       revertContracts
       revertSubstate
     Just (VMSuccess output) -> do
@@ -2008,6 +2011,7 @@ unknownCode n = unexpectedSymArg "call target has unknown code" [n]
 freshBufFallback :: (?conf :: Config, VMOps t, ?op :: Word8)
   => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Bool -> [Operand t] -> EVM t ()
 freshBufFallback target value inOffset inSize outOffset outSize changesState xs = do
+  when changesState possibleStateCredit
   self <- use (#state % #callEnv % #contract)
   caller <- fromMaybe self <$> use (#state % #prank % #overrideCaller)
   callee <- use (#env % #contracts % at self)
@@ -2248,7 +2252,7 @@ cheat
   :: forall t . (?conf :: Config, ?op :: Word8, VMOps t, Typeable t)
   => Gas t -> (Expr EWord, Expr EWord) -> (Expr EWord, Expr EWord) -> [Operand t]
   -> EVM t ()
-cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
+cheat requested (inOffset, inSize) (outOffset, outSize) xs = do
   vm <- get
   input <- readMemory (Expr.add inOffset (Lit 4)) (Expr.sub inSize (Lit 4))
   calldata <- readMemory inOffset inSize
@@ -2258,16 +2262,18 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
   pushTrace $ FrameTrace newContext
   next
   available <- use (#state % #gas)
-  let allowance = capCallGas available gas
+  let allowance = capCallGas available requested
   forwardGas allowance $ do
-    caller <- get
+    vm1 <- get
     pushTo #frames $ Frame
-      { state = caller.state { stack = xs }
+      { state = vm1.state { stack = xs }
+      , accountCharge = 0
       , context = newContext
-      , logs = caller.logs
-      , iterations = caller.exploration.iterations
+      , logs = vm1.logs
+      , iterations = vm1.exploration.iterations
       }
     assign (#state % #gas) allowance
+    assign (#state % #reservoir) (StateGas.child vm1.state.reservoir)
     assign (#exploration % #iterations) mempty
     case maybeLitWordSimp abi of
       -- 4-byte function selector
@@ -3114,6 +3120,7 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
           vm1 <- get
           pushTo #frames $ Frame
             { state = vm1.state { stack = xs }
+            , accountCharge = 0
             , context = newContext
             , logs = vm1.logs
             , iterations = vm1.exploration.iterations
@@ -3127,6 +3134,9 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
           newMemory <- ConcreteMemory <$> VS.Mutable.new 0
           zoom #state $ do
             assign #gas xGas
+            assign #reservoir (StateGas.child vm1.state.reservoir)
+            assign #lastGasReading Nothing
+            assign #mayRefill False
             assign #pc 0
             assign #code (clearInitCode target.code)
             assign #stack mempty
@@ -3263,6 +3273,7 @@ create' self xGas xValue xs newAddr initCode = do
             vm1 <- get
             pushTo #frames $ Frame
               { context = newContext
+              , accountCharge = 0
               , state   = vm1.state { stack = xs }
               , logs    = vm1.logs
               , iterations = vm1.exploration.iterations
@@ -3275,6 +3286,7 @@ create' self xGas xValue xs newAddr initCode = do
                   { contract = newAddr, codeContract = newAddr, callvalue = xValue, caller = self }
               , code = c
               , gas          = xGas
+              , reservoir    = StateGas.child vm1.state.reservoir
               }
 
 -- | Parses a raw Buf into an InitCode
@@ -3480,6 +3492,29 @@ finishFrame how = do
     poppingCheatFrame (Frame { context = CallContext { target } } : _) = target == cheatCode
     poppingCheatFrame _ = False
 
+-- | No ordering of symbolic GAS readings is sound across a possible
+-- state refund. A successful child can repay spill in its caller too.
+possibleStateCredit :: EVM t ()
+possibleStateCredit = do
+  assign (#state % #lastGasReading) Nothing
+  assign (#state % #mayRefill) True
+
+-- | The caller is already restored, including its saved reservoir.
+-- Success replaces the snapshot with the child's remainder. On failure
+-- keep the snapshot and undo any charge made to create the recipient.
+settleFrameGas :: VMOps t => FrameResult -> Word64 -> FrameState t -> EVM t ()
+settleFrameGas how accountCharge child =
+  case how of
+    FrameReturned _ -> do
+      reclaimGas child.gas
+      updateReservoir (\m -> StateGas.merge m child.reservoir)
+      when child.mayRefill possibleStateCredit
+    FrameReverted _ -> do
+      reclaimGas child.gas
+      creditGas child.reservoir.spill
+      refundStateGas accountCharge
+    FrameErrored _ -> refundStateGas accountCharge
+
 -- | The non-interception body of finishFrame
 finishFrameNoExpectation :: VMOps t => FrameResult -> EVM t ()
 finishFrameNoExpectation how = do
@@ -3513,6 +3548,7 @@ finishFrameNoExpectation how = do
       assign #frames remainingFrames
       -- Install the state of the frame to which we shall return.
       assign #state nextFrame.state
+      settleFrameGas how nextFrame.accountCharge oldVm.state
       assign (#exploration % #iterations) nextFrame.iterations
 
       -- Now dispatch on whether we were creating or calling,
@@ -3541,7 +3577,6 @@ finishFrameNoExpectation how = do
             FrameReturned output -> do
               assign (#state % #returndata) output
               copyCallBytesToMemory output outSize outOffset
-              reclaimRemainingGasAllowance oldVm
               push 1
 
             -- Case 2: Reverting during a call?
@@ -3550,7 +3585,6 @@ finishFrameNoExpectation how = do
               revertSubstate
               assign (#state % #returndata) output
               copyCallBytesToMemory output outSize outOffset
-              reclaimRemainingGasAllowance oldVm
               push 0
 
             -- Case 3: Error during a call?
@@ -3576,7 +3610,6 @@ finishFrameNoExpectation how = do
               let onContractCode contractCode = do
                     replaceCode createe contractCode
                     assign (#state % #returndata) mempty
-                    reclaimRemainingGasAllowance oldVm
                     pushAddr createe
               case output of
                 ConcreteBuf bs ->
@@ -3598,7 +3631,6 @@ finishFrameNoExpectation how = do
               revertContracts
               revertSubstate
               assign (#state % #returndata) output
-              reclaimRemainingGasAllowance oldVm
               push 0
 
             -- Case 6: Error during a creation?
@@ -4270,6 +4302,8 @@ instance VMOps Symbolic where
 
   burn' _ continue = continue
   capCallGas _ _ = ()
+  forwardGas _ continue = continue
+  reclaimGas _ = pure ()
   burnExp _ continue = continue
   burnSha3 _ continue = continue
   burnCalldatacopy _ continue = continue
@@ -4284,13 +4318,13 @@ instance VMOps Symbolic where
   gasTryFrom _ = Right ()
   costOfCreate _ _ _ _ = ((), ())
   costOfCall _ _ _ _ _ _ continue = continue 0 0
-  reclaimRemainingGasAllowance _ = pure ()
+  creditGas _ = pure ()
   payRefunds = pure ()
   pushGas = do
     modifying' (#env % #freshGasVals) (+ 1)
     n <- use (#env % #freshGasVals)
     let g = Expr.Gas "" n
-    -- GAS costs gas, so the readings within one call frame strictly decrease
+    -- GAS readings decrease between possible state credits.
     prev <- use (#state % #lastGasReading)
     mapM_ (\p -> pushTo #constraints (PGT p g)) prev
     assign (#state % #lastGasReading) (Just g)
@@ -4399,17 +4433,22 @@ instance VMOps Concrete where
     mem <- lift $ VS.thaw (byteStringToVector bytes)
     assign (#state % #memory) (ConcreteMemory mem)
 
-  burn' n continue = do
+  burn' n continue = forwardGas n $ do
+    #burned %= (+ n)
+    continue
+
+  capCallGas available requested = min requested (allButOne64th available)
+
+  forwardGas n continue = do
     available <- use (#state % #gas)
     if n <= available
       then do
-        #state % #gas %= (subtract n)
-        #burned %= (+ n)
+        #state % #gas %= subtract n
         continue
       else
         vmError (OutOfGas available n)
 
-  capCallGas available requested = min requested (allButOne64th available)
+  reclaimGas amount = modifying' (#state % #gas) (+ amount)
 
   burnExp exponent continue = do
     FeeSchedule {..} <- gets (.block.schedule)
@@ -4499,8 +4538,9 @@ instance VMOps Concrete where
             c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
         continue (c_gascap + c_extra) c_callgas
 
-  reclaimRemainingGasAllowance oldVm =
-    modifying' (#state % #gas) (+ oldVm.state.gas)
+  creditGas amount = do
+    modifying #burned (subtract amount)
+    modifying' (#state % #gas) (+ amount)
 
   payRefunds = do
     -- compute and pay the refund to the caller and the
@@ -4559,14 +4599,11 @@ symbolifyResult result =
 burn :: VMOps t => Word64 -> EVM t () -> EVM t ()
 burn = burn' . toGas
 
-forwardGas :: VMOps t => Gas t -> EVM t () -> EVM t ()
-forwardGas allowance continue = do
-  -- The child accounts for this gas as it spends it.
-  burnedBefore <- use #burned
-  burn' allowance $ assign #burned burnedBefore >> continue
-
+-- | Roll back state costs before forfeiting the entire execution remainder,
+-- including any spill just repaid. An intercepted halt must not return it.
 burnRemainingGas :: VMOps t => EVM t ()
 burnRemainingGas = do
+  updateReservoir StateGas.restore
   remaining <- use (#state % #gas)
   burn' remaining (pure ())
 
@@ -4586,14 +4623,10 @@ chargeStateGas amount continue = do
 refundStateGas :: VMOps t => Word64 -> EVM t ()
 refundStateGas amount = updateReservoir (StateGas.credit amount)
 
--- | Return execution gas repaid from a state charge or an unused grant.
+-- | Return execution gas repaid from a state charge.
 updateReservoir :: VMOps t => (StateGas.Meter -> (Word64, StateGas.Meter)) -> EVM t ()
 updateReservoir f = do
-  state <- use #state
-  case gasWord state.gas of
-    Nothing -> pure ()
-    Just gas -> do
-      let (paid, meter) = f state.reservoir
-      assign (#state % #reservoir) meter
-      assign (#state % #gas) (toGas (gas + paid))
-      modifying #burned (toGas . subtract paid . fromJust . gasWord)
+  meter <- use (#state % #reservoir)
+  let (paid, updated) = f meter
+  assign (#state % #reservoir) updated
+  creditGas paid
