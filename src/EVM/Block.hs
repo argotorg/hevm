@@ -90,6 +90,13 @@ decodeBlock bytes = do
   first BadEncoding (decodeRLP bytes) >>= \case
     List [h, List txs, List uncles, List ws] -> do
       unless (null uncles) $ Left UnexpectedOmmers
+      -- Distinguish the two possible omissions in a 22-field header.
+      case h of
+        List fields | [BS lastField] <- drop 21 fields ->
+          if BS.length lastField <= 8
+            then Left (BadHeader MissingAccessListHash)
+            else Left (BadHeader InvalidHeaderFormat)
+        _ -> pure ()
       first BadEncoding $ ExecutionBlock <$> decodeHeader h
         <*> traverse decodeTransaction txs <*> traverse withdrawal ws
     _ -> Left (BadEncoding "Expected header, transactions, ommers and withdrawals")
@@ -121,7 +128,7 @@ data BlockContext = BlockContext
 
 blockContext :: Blob.BlobSchedule -> Chain -> Header -> Either BlockError BlockContext
 blockContext schedule parent header = do
-  first BadHeader $ validateParent schedule parent.tip header
+  _ <- first BadHeader $ validateParent schedule parent.tip header
   blobPrice <- first ExecutionFailure $ Blob.blobBaseFee schedule header.excessBlobGas
   let options = defaultVMOpts
         { baseFee = Lit header.baseFeePerGas

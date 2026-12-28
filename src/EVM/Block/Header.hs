@@ -39,7 +39,8 @@ data Header = Header
   , extension :: Maybe HeaderExtension
   } deriving (Eq, Show)
 
--- | In the pinned Amsterdam format these two fields always occur together.
+-- | Mandatory for every executed block. An initial parent supplied
+-- solely for its hash and gas parameters can predate these fields.
 data HeaderExtension = HeaderExtension
   { blockAccessListHash :: W256
   , slotNumber :: Word64
@@ -122,6 +123,7 @@ validateBlockSize size =
 
 data HeaderError
   = InvalidHeaderFormat
+  | MissingAccessListHash
   | InvalidParentHash
   | InvalidBlockNumber
   | InvalidTimestamp
@@ -139,20 +141,20 @@ data HeaderError
   | BlobCalculationError String
   deriving (Eq, Show)
 
--- | Osaka and BPO: validate the child against its parent using the child's
+-- | Validate the child against its parent using the child's
 -- schedule. The caller must also reject nonempty ommers and compare the
 -- commitments and actual gas usage (including blob gas) with the body.
 validateHeader :: BlobSchedule -> Header -> Header -> Either HeaderError ()
 validateHeader schedule parent child = do
-  validateParent schedule parent child
+  _ <- validateParent schedule parent child
   validateDeclaredBlobGas schedule child
 
 -- Block execution checks blob usage after admitting the transactions.
 -- An actual excess is a transaction error even when the header reports
 -- the same excess; a false declaration is a header error.
-validateParent :: BlobSchedule -> Header -> Header -> Either HeaderError ()
+validateParent :: BlobSchedule -> Header -> Header -> Either HeaderError HeaderExtension
 validateParent schedule parent child = do
-  unless (child.extension == Nothing) $ Left InvalidHeaderFormat
+  extension <- maybe (Left InvalidHeaderFormat) Right child.extension
   unless (child.parentHash == headerHash parent) $ Left InvalidParentHash
   unless (toInteger child.number == toInteger parent.number + 1) $ Left InvalidBlockNumber
   unless (child.timestamp > parent.timestamp) $ Left InvalidTimestamp
@@ -165,6 +167,7 @@ validateParent schedule parent child = do
   excess <- first BlobCalculationError $
     calcExcessBlobGas schedule parent.excessBlobGas parent.blobGasUsed parent.baseFeePerGas
   unless (child.excessBlobGas == excess) $ Left IncorrectExcessBlobGas
+  pure extension
 
 validateDeclaredBlobGas :: BlobSchedule -> Header -> Either HeaderError ()
 validateDeclaredBlobGas schedule child = do
@@ -172,7 +175,7 @@ validateDeclaredBlobGas schedule child = do
   unless (child.blobGasUsed `mod` gasPerBlob == 0) $ Left IncorrectBlobGasUsed
 
 -- | EIP-1559. Use unbounded intermediates for both limit and fee arithmetic.
--- As in Osaka fork.py:check_gas_limit, there is no extra 2^63 - 1 cap.
+-- The pinned fork.py:check_gas_limit has no extra 2^63 - 1 cap.
 validateGas :: Header -> Header -> Either HeaderError ()
 validateGas parent child = do
   when (child.gasUsed > child.gasLimit) $ Left InvalidGasUsed

@@ -1,6 +1,6 @@
 module EVM.Blob
   ( BlobSchedule(..)
-  , osakaBlobSchedule
+  , amsterdamBlobSchedule
   , gasPerBlob, maxBlobsPerTx
   , blobBaseFee, calcExcessBlobGas
   ) where
@@ -15,8 +15,8 @@ data BlobSchedule = BlobSchedule
   , baseFeeUpdateFraction :: Word64
   } deriving (Eq, Show)
 
-osakaBlobSchedule :: BlobSchedule
-osakaBlobSchedule = BlobSchedule 6 9 5007716
+amsterdamBlobSchedule :: BlobSchedule
+amsterdamBlobSchedule = BlobSchedule 14 21 11684671
 
 gasPerBlob :: Word64
 gasPerBlob = 131072

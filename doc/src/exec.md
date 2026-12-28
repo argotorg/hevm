@@ -55,7 +55,7 @@ hevm exec --caller $(cast tx $TXHASH from) --address $(cast tx $TXHASH to) \
 up to six 32-byte hex hashes starting with `01`. The default is no blobs.
 `--blobbasefee` sets the positive price per unit of blob gas returned by
 `BLOBBASEFEE`, even for transactions without blobs. It defaults to 1, or
-with `--rpc` is computed from `excessBlobGas` using the Osaka schedule.
+with `--rpc` is computed from `excessBlobGas` using the Amsterdam schedule.
 For a block using other parameters, override the price explicitly.
 
 ## RPC cache

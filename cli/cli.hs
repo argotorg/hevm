@@ -210,7 +210,7 @@ commonExecOptions = CommonExecOptions
   <*> (optional $ option auto $ long "number"        <> help "Block: number")
   <*> (optional $ option auto $ long "timestamp"     <> help "Block: timestamp")
   <*> (optional $ option auto $ long "basefee"       <> help "Block: base fee")
-  <*> (optional $ option (eitherReader readBlobFee) $ long "blobbasefee" <> help "Block: blob base fee (overrides the RPC price derived with Osaka parameters)")
+  <*> (optional $ option (eitherReader readBlobFee) $ long "blobbasefee" <> help "Block: blob base fee (overrides the RPC price derived with Amsterdam parameters)")
   <*> (optional $ option (eitherReader readBlobHashes) $ long "blob-hashes" <> help "Tx: comma-separated versioned hashes, empty for no blobs (default: none for exec, unknown for symbolic)")
   <*> (optional $ option auto $ long "priority-fee"  <> help "Tx: priority fee")
   <*> (optional $ option auto $ long "gaslimit"      <> help "Tx: gas limit")

@@ -267,7 +267,7 @@ parseBlock j = do
         [(n, "")] -> Just n
         _ -> Nothing
     _ -> Nothing
-  blobFee <- either (const Nothing) Just (Blob.blobBaseFee Blob.osakaBlobSchedule excess)
+  blobFee <- either (const Nothing) Just (Blob.blobBaseFee Blob.amsterdamBlobSchedule excess)
   let
    baseFee = readText <$> j ^? key "baseFeePerGas" % _String
    -- It seems unclear as to whether this field should still be called mixHash or renamed to prevRandao
