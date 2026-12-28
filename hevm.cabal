@@ -382,6 +382,7 @@ test-suite test
     EVM.Test.Helpers
     EVM.Encoding.CommitmentTests
     EVM.Encoding.EncodingTests
+    EVM.FactoryTests
     EVM.RequestsTests
     EVM.StateGasTests
     EVM.StorageGasTests

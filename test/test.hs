@@ -35,6 +35,7 @@ import EVM.Test.FoundryTests qualified as FoundryTests
 import EVM.Invariant.InvariantTests qualified as InvariantTests
 import EVM.Invariant.DriverFuzz qualified as DriverFuzz
 import EVM.Encoding.EncodingTests qualified as EncodingTests
+import EVM.FactoryTests qualified as FactoryTests
 import EVM.RequestsTests qualified as RequestsTests
 import EVM.StateGasTests qualified as StateGasTests
 import EVM.StorageGasTests qualified as StorageGasTests
@@ -79,6 +80,7 @@ tests = testGroup "hevm" $
   , SlotNumberTests.tests
   , HeaderTests.tests
   , BlockExpectationsTests.tests
+  , FactoryTests.tests
   , RequestsTests.tests
   , StateGasTests.tests
   , StorageGasTests.tests
