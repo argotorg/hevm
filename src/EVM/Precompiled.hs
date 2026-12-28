@@ -17,13 +17,13 @@ foreign import ccall unsafe "ethjet_init"
   ethjet_init :: IO (Ptr EthjetContext)
 foreign import ccall unsafe "&ethjet_free"
   ethjet_free :: FunPtr (Ptr EthjetContext -> IO ())
-foreign import ccall unsafe "ethjet"
-  ethjet
-    :: Ptr EthjetContext     -- initialized context
-    -> CInt                  -- operation
-    -> Ptr CChar -> CSize    -- input
-    -> Ptr CChar -> CSize    -- output
-    -> IO CInt               -- 1 if good
+
+type Ethjet = Ptr EthjetContext -> CInt -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> IO CInt
+
+-- BLS calls may be long-running. Preserve the existing FFI convention
+-- for the legacy adapters (in particular libff's global initialization).
+foreign import ccall unsafe "ethjet" ethjet :: Ethjet
+foreign import ccall safe "ethjet" ethjetBls :: Ethjet
 
 -- Lazy evaluation ensures this context is only initialized once,
 -- and `unsafePerformIO` in such situations is a common pattern.
@@ -71,6 +71,7 @@ execute contract input outputSize = unsafePerformIO $
           run f = withForeignPtr globalContext $ \ctx -> invoke (f ctx (fromIntegral contract))
       status <- case contract of
         0x0a -> withForeignPtr kzgSettings $ \settings -> invoke (ethjet_point_evaluation settings)
+        _ | contract >= 0x0b && contract <= 0x11 -> run ethjetBls
         _ -> run ethjet
       case status of
         1 -> Just <$> BS.packCStringLen (outputPtr, outputSize)

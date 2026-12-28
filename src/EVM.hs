@@ -20,7 +20,7 @@ import EVM.Keccak (concreteKeccakValues)
 import EVM.Keccak.Preimages qualified as Preimages
 import EVM.HashCons qualified as HashCons
 import EVM.FeeSchedule (FeeSchedule (..))
-import EVM.FeeSchedule qualified as Fees (feeSchedule)
+import EVM.FeeSchedule qualified as Fees (blsG1MsmDiscountTable, blsG2MsmDiscountTable, blsMsmCost, feeSchedule)
 import EVM.Merge qualified as Merge
 import EVM.Op
 import EVM.Requests (systemAddress)
@@ -1493,7 +1493,7 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
         -- A direct precompile call has no bytecode to look up an opcode in.
         _ -> partial $ UnexpectedSymbolicArg vm.state.pc vm.state.callEnv.contract name
                "symbolic precompile input" (wrap [input])
-  if preCompileAddr /= 0x100 && not (0 < preCompileAddr && preCompileAddr <= 0x0a) then notImplemented
+  if not (isPrecompileAddr' preCompileAddr) then notImplemented
   else if not (enoughGas cost gasCap) then
     burn' gasCap $ do
       assign' (#state % #stack) (literalWord 0 : xs)
@@ -1632,6 +1632,13 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
             _ -> precompileFail
 
       0x0a -> nativePrecompile "POINT_EVALUATION" 64
+      0x0b -> nativePrecompile "BLS_G1ADD" 128
+      0x0c -> nativePrecompile "BLS_G1MSM" 128
+      0x0d -> nativePrecompile "BLS_G2ADD" 256
+      0x0e -> nativePrecompile "BLS_G2MSM" 256
+      0x0f -> nativePrecompile "BLS_PAIRING" 32
+      0x10 -> nativePrecompile "BLS_MAP_FP_TO_G1" 128
+      0x11 -> nativePrecompile "BLS_MAP_FP2_TO_G2" 256
       -- P256VERIFY (EIP-7951): invalid input is an empty success.
       0x100 ->
         let finish valid = do
@@ -4193,6 +4200,13 @@ costOfPrecompile (FeeSchedule {..}) precompileAddr input =
              ConcreteBuf i -> g_fround * (unsafeInto $ asInteger $ lazySlice 0 4 i)
              _ -> internalError "Unsupported symbolic blake2 gas calc"
     0x0a -> g_point_evaluation
+    0x0b -> g_bls_g1add
+    0x0c -> Fees.blsMsmCost Fees.blsG1MsmDiscountTable g_bls_g1msm_base (inputLen `div` 160)
+    0x0d -> g_bls_g2add
+    0x0e -> Fees.blsMsmCost Fees.blsG2MsmDiscountTable g_bls_g2msm_base (inputLen `div` 288)
+    0x0f -> g_bls_pairing_base + g_bls_pairing_point * (inputLen `div` 384)
+    0x10 -> g_bls_map_fp_to_g1
+    0x11 -> g_bls_map_fp2_to_g2
     -- P256VERIFY
     0x100 -> g_p256_verify
     _ -> internalError $ "unimplemented precompiled contract " ++ show precompileAddr

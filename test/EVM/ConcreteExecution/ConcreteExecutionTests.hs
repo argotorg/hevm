@@ -369,8 +369,7 @@ tests = testGroup "Concrete execution tests"
               vm <- liftIO $ stToIO $ vmForEthrunCreation code
               vm' <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher vm EVM.Stepper.runFully
               case vm'.result of
-                Just (VMFailure (NonexistentPrecompile a')) | a == 0x10 || a == 0x11 -> assertEqualM "wrong address" a a'
-                Just (VMSuccess _) | a == 0x0a || a == 0x100 -> assertEqualM "wrong status" [if a == 0x100 then 1 else 0] vm'.state.stack
+                Just (VMSuccess _) -> assertEqualM "wrong status" [if a == 0x100 then 1 else 0] vm'.state.stack
                 r -> liftIO $ assertFailure $ "unexpected result for " <> show a <> ": " <> show r
           , test "symbolic-call-with-empty-input-succeeds" $ do
               Just c <- solcRuntime "C" [i|
