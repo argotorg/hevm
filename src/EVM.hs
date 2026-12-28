@@ -52,7 +52,7 @@ import Data.Either (partitionEithers)
 import Data.Either.Extra (maybeToEither)
 import Data.Foldable (Foldable(..))
 import Data.Containers.ListUtils (nubOrdOn)
-import Data.List (delete, find, isPrefixOf)
+import Data.List (delete, isPrefixOf)
 import Data.List.Split (splitOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -183,7 +183,7 @@ makeVm o = do
         ++ (fmap LitAddr ([1..0x11] ++ [0x100]))
         ++ (Map.keys txaccessList)
       initialAccessedStorageKeys = fromList $ foldMap (uncurry (map . (,))) (Map.toList txaccessList)
-      touched = if o.create then [txorigin] else [txorigin, txtoAddr]
+      touched = if o.create || o.value == Lit 0 then [txorigin] else [txorigin, txtoAddr]
   memory <- ConcreteMemory <$> VS.Mutable.new 0
   pure $ setEIP2935Storage o $ setEIP4788Storage o $ VM
     { result = Nothing
@@ -506,15 +506,8 @@ exec1 conf = do
     vmx <- get
     case vmx.state.stack of
       Args1 x _ -> case x of
-        Lit 0 ->
-          fetchAccount self $ \_ -> do
-            touchAccount self
-            vmError PrecompileFailure
-        Lit _ ->
-          fetchAccount self $ \_ -> do
-            touchAccount self
-            out <- use (#state % #returndata)
-            finishFrame (FrameReturned out)
+        Lit 0 -> vmError PrecompileFailure
+        Lit _ -> use (#state % #returndata) >>= finishFrame . FrameReturned
         e -> unexpectedSymArg "precompile returned a symbolic value" [e]
       _ ->
         underrun
@@ -1181,8 +1174,6 @@ exec1 conf = do
                               assign #callvalue xValue
                               assign #caller from'
                               assign #contract callee
-                            touchAccount from'
-                            touchAccount callee
                             transfer from' callee xValue
               where fallback = freshBufFallback xTo' xValue xInOffset xInSize xOutOffset xOutSize True xs
                     -- without a target, delegateCall doesn't run to expand the memory
@@ -1284,8 +1275,6 @@ exec1 conf = do
                         assign #caller $ fromMaybe self overrideC
                         assign #contract callee
                         assign #static True
-                      touchAccount self
-                      touchAccount callee
                 where
                   fallback = freshBufFallback xTo (Lit 0) xInOffset xInSize xOutOffset xOutSize False xs
                   -- without a target, delegateCall doesn't run to expand the memory
@@ -1366,6 +1355,8 @@ transfer src dst val = do
       branch (?conf).maxDepth (Expr.gt val srcBal) $ \case
         True -> vmError $ BalanceTooLow val srcBal
         False -> do
+          touchAccount src
+          touchAccount dst
           modify' (recordTransfer src dst val)
           (#env % #contracts % ix src % #balance) %= (`Expr.sub` val)
           (#env % #contracts % ix dst % #balance) %= (`Expr.add` val)
@@ -1456,9 +1447,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
                 Mismatch -> setResult False (assertionFailedBuf "expected revert did not match")
                 Indeterminate reason -> unexpectedSymArg ("expectRevert: " <> reason) [x]
             (Just 1, Nothing) ->
-              fetchAccount (LitAddr recipient) $ \_ -> do
-                touchAccount self
-                touchAccount (LitAddr recipient)
+              fetchAccount (LitAddr recipient) $ \_ ->
                 transfer self (LitAddr recipient) xValue
             (Just 1, Just _) -> do
               refundStateGas accountCharge
@@ -1892,11 +1881,16 @@ finalize = do
           | otherwise = Just (emptyContract & #balance .~ c.balance)
     modifying (#env % #contracts) $ \world ->
       foldl' (\acc addr -> Map.update clear addr acc) world destroyed
-  -- then, clear any remaining empty and touched addresses
+  -- A lookup can cache a missing account as an empty contract.
+  -- Account liveness ignores storage, but a cache miss must not be
+  -- confused with an RPC account or a test writing storage directly
+  -- (e.g. forge-std's fail flag). Real writes still prune dead leaves.
   touchedAddresses <- use (#tx % #subState % #touchedAccounts)
-  modifying (#env % #contracts)
-    (Map.filterWithKey
-      (\k a -> not ((k `elem` touchedAddresses) && accountEmpty a)))
+  before <- use (#tx % #txReversion)
+  let keep addr c = not (accountEmpty c) ||
+        (addr `notElem` touchedAddresses &&
+          (Map.member addr before || c.external || c.storage /= ConcreteStore mempty))
+  modifying (#env % #contracts) (Map.filterWithKey keep)
 
 -- | Loads the selected contract as the current contract to execute
 loadContract :: Expr EAddr -> State (VM t) ()
@@ -3554,19 +3548,9 @@ finishFrameNoExpectation how = do
         -- Were we calling?
         CallContext _ _ outOffset outSize _ _ _ reversion subState' -> do
 
-          -- Excerpt K.1. from the yellow paper:
-          -- K.1. Deletion of an Account Despite Out-of-gas.
-          -- At block 2675119, in the transaction 0xcf416c536ec1a19ed1fb89e4ec7ffb3cf73aa413b3aa9b77d60e4fd81a4296ba,
-          -- an account at address 0x03 was called and an out-of-gas occurred during the call.
-          -- Against the equation (197), this added 0x03 in the set of touched addresses, and this transaction turned σ[0x03] into ∅.
-
-          -- In other words, we special case address 0x03 and keep it in the set of touched accounts during revert
-          touched <- use (#tx % #subState % #touchedAccounts)
-
           let
-            subState'' = over #touchedAccounts (maybe id cons (find (LitAddr 3 ==) touched)) subState'
             revertContracts = assign (#env % #contracts) reversion
-            revertSubstate  = assign (#tx % #subState) subState'' >> assign #logs nextFrame.logs
+            revertSubstate  = assign (#tx % #subState) subState' >> assign #logs nextFrame.logs
 
           case how of
             -- Case 1: Returning from a call?
@@ -4528,8 +4512,10 @@ instance VMOps Concrete where
 
     modifying (#env % #contracts)
        (Map.adjust (over #balance (Expr.add (Lit originPay))) tx.origin)
-    modifying (#env % #contracts)
-       (Map.adjust (over #balance (Expr.add (Lit minerPay))) block.coinbase)
+    -- Only create the fee recipient at settlement. A placeholder
+    -- during preparation would make a missing authority look present.
+    when (minerPay /= 0) $ modifying (#env % #contracts) $
+      Map.alter (Just . over #balance (Expr.add (Lit minerPay)) . fromMaybe emptyContract) block.coinbase
 
   pushGas = do
     vm <- get

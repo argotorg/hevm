@@ -182,6 +182,20 @@ tests = testGroup "Transaction admission"
       assertBool "cleared" $ EVM.codeEmpty updated
       usedState vm @?= 35190
       vm.state.reservoir.spill @?= 0
+  , testCase "empty authority has a leaf but an absent fee recipient does not" $ do
+      let tx = setCodeTx [authorize 2 1 0 43]
+          prepare accounts = beginWith (\opts -> opts{gas = 9000, stateGas = 35190, coinbase = address 2}) accounts tx
+      allocated <- prepare (Map.singleton (address 2) newAccount)
+      ready allocated
+      usedState allocated @?= 35190
+      (allocated.env.contracts Map.! address 2).nonce @?= Just 1
+      absent <- prepare mempty
+      outOfGas absent (9000 + 35190) 183600
+  , testCase "zero-value calls do not modify an allocated empty leaf" $ do
+      result <- begin (Map.singleton (LitAddr 42) newAccount) transfer >>= execute
+      assertBool "allocated recipient vanished" $ Map.member (LitAddr 42) result.env.contracts
+      absent <- begin mempty transfer >>= execute
+      assertBool "lookup created a recipient" $ Map.notMember (LitAddr 42) absent.env.contracts
   , testCase "warm on recovery, even when nonce or code disqualifies the authority" $ do
       let auths = [authorize 2 1 2 42, authorize 3 1 0 43, authorize 4 2 0 44,
                    authorize 5 0 maxBound 45, (authorize 6 1 0 46){yParity = 2}]

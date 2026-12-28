@@ -126,7 +126,7 @@ encodeWithdrawal (Withdrawal i validator address amount) =
 -- Withdrawals follow transactions, before any of the request calls.
 creditWithdrawal :: World -> Withdrawal -> World
 creditWithdrawal accounts (Withdrawal _ _ addr amount)
-  | amount == 0 = accounts
+  | amount == 0 = Map.update (\c -> if accountEmpty c then Nothing else Just c) (LitAddr addr) accounts
   | otherwise = Map.alter (Just . credit . maybe newAccount id) (LitAddr addr) accounts
   where
     credit :: Contract -> Contract
@@ -183,11 +183,7 @@ newVM context accounts options = do
             & #tx % #txReversion .~ world
 
 runMessage :: App m => VM Concrete -> Transition m (VM Concrete)
-runMessage vm = do
-  result <- lift $ Stepper.interpret noRpcConcreteFetcher vm Stepper.runFully
-  -- Reads of missing accounts can install an empty cache entry in hevm.
-  -- Neither those nor other touched empty accounts belong in the trie.
-  pure $ result & #env % #contracts %~ Map.filter (not . accountEmpty)
+runMessage vm = lift $ Stepper.interpret noRpcConcreteFetcher vm Stepper.runFully
 
 -- The final world alone cannot tell us which slots were read, or
 -- which addresses were accessed on a path that later failed.

@@ -534,7 +534,10 @@ applyAuthorization :: AuthorityCharges -> Authorization -> Preparation Authority
 applyAuthorization paid auth = validateAuthorization auth >>= \case
   Nothing -> pure paid
   Just (addr, old) -> do
-    when (accountEmpty old) $ chargeState StateGas.newAccountCost
+    -- EELS account_exists tests trie membership, not liveness.
+    -- An explicitly allocated empty authority already owns a leaf.
+    exists <- gets (Map.member addr . (.env.contracts))
+    unless exists $ chargeState StateGas.newAccountCost
     unless (Set.member addr paid.paidWrites) $
       gets (.block.schedule.g_account_write) >>= chargeExecution
     -- Remember a pre-existing indicator even when the first successful
@@ -633,7 +636,7 @@ chargeTx blobCharge vm =
   let deposit = vm.tx.gasprice * into vm.tx.gaslimit + blobCharge
       pay = over #nonce (fmap (+ 1)) . over #balance (`Expr.sub` Lit deposit)
   in vm & #env % #contracts %~
-       (Map.adjust pay vm.tx.origin . touchAccount vm.tx.origin . touchAccount vm.block.coinbase)
+       (Map.adjust pay vm.tx.origin . touchAccount vm.tx.origin)
 
 -- | The frame's rollback preserves authorizations, but not deployment
 -- or value transfer.

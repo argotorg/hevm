@@ -124,6 +124,11 @@ systemCalls = testGroup "checked system calls"
       result.receipts @?= []
       result.blockAccessList @?= bal
       Map.keys result.chain.accounts @?= Map.keys world
+  , testCase "empty allocations survive unrelated execution and zero-value reads" $ do
+      forM_ [LitAddr 42, LitAddr beaconRootsAddress] $ \addr -> do
+        let allocated = Map.insert addr (contract "") world
+        result <- run allocated >>= either (assertFailure . show) pure
+        Map.keys result.chain.accounts @?= Map.keys allocated
   , testCase "header commitment is mandatory without a sidecar" $ do
       result <- apply world Nothing 0
       case result of
