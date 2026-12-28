@@ -611,6 +611,7 @@ formatTestLogs events xs =
 -- with the intent to then present them in a separate view to the
 -- regular trace output.
 formatTestLog :: (?context :: DappContext) => Map W256 Event -> Expr Log -> Maybe Text
+formatTestLog _ TransferLog{} = Nothing
 formatTestLog _ (LogEntry _ _ []) = Nothing
 formatTestLog _ (GVar _) = internalError "unexpected global variable"
 formatTestLog events (LogEntry _ args (topic:_)) =

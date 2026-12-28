@@ -321,6 +321,9 @@ data Expr (a :: EType) where
 
   -- logs
 
+  -- A conditional ETH log, pending substitution of symbolic inputs.
+  -- Concrete execution produces only ordinary LogEntry values.
+  TransferLog    :: Expr EAddr -> Expr EAddr -> Expr EWord -> Expr Log
   LogEntry       :: Expr EWord         -- address
                  -> Expr Buf           -- data
                  -> [Expr EWord]       -- topics
@@ -476,6 +479,7 @@ exprType = \case
   Gas {} -> WordRep
   CodeSize {} -> WordRep
   CodeHash {} -> WordRep
+  TransferLog {} -> LogRep
   LogEntry {} -> LogRep
   C {} -> ContractRep
   SymAddr {} -> AddrRep

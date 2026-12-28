@@ -23,6 +23,7 @@ import EVM.FeeSchedule (FeeSchedule (..))
 import EVM.FeeSchedule qualified as Fees (feeSchedule)
 import EVM.Merge qualified as Merge
 import EVM.Op
+import EVM.Requests (systemAddress)
 import EVM.Precompiled qualified
 import EVM.Types
 import EVM.Types qualified as Expr (Expr(Gas))
@@ -602,7 +603,7 @@ exec1 conf = do
                     logs'         = (LogEntry (WAddr self) bytes (map asExprWord topics)) : vm.logs
                 burnLog xSize n $
                   accessMemoryRange xOffset xSize $ do
-                    traceTopLog logs'
+                    traceLog (WAddr self) bytes (map asExprWord topics)
                     next
                     assign' (#state % #stack) xs'
                     assign #logs logs'
@@ -1349,6 +1350,27 @@ exec1 conf = do
 
         OpInvalid -> {-# SCC "OpInvalid" #-} vmError $ UnrecognizedOpcode 0xfe
         OpUnknown xxx -> {-# SCC "OpUnknown" #-} vmError $ UnrecognizedOpcode xxx
+
+-- | EIP-7708. Keep unresolved transfers conditional without forking
+-- every symbolic call on zero value and address equality. Once inputs
+-- are concrete, produce either no entry or a standard three-topic log.
+resolveLog :: Expr Log -> [Expr Log]
+resolveLog event@(TransferLog src dst amount)
+  | src == dst = []
+  | otherwise = case (src, dst, maybeLitWordSimp amount) of
+      (_, _, Just 0) -> []
+      (LitAddr a, LitAddr b, Just n) ->
+        [LogEntry (WAddr (LitAddr systemAddress)) (ConcreteBuf (word256Bytes n))
+          [Lit transferTopic, Lit (into a), Lit (into b)]]
+      _ -> [event]
+  where
+    transferTopic = keccak' "Transfer(address,address,uint256)"
+resolveLog event = [event]
+
+-- The transfer itself pays for the log. It is not a LOG3 instruction.
+recordTransfer :: Expr EAddr -> Expr EAddr -> Expr EWord -> VM t -> VM t
+recordTransfer src dst amount =
+  over #logs (resolveLog (TransferLog src dst amount) <>)
 
 transfer :: (VMOps t, ?conf::Config) => Expr EAddr -> Expr EAddr -> Expr EWord -> EVM t ()
 transfer _ _ (Lit 0) = pure ()
@@ -3827,13 +3849,11 @@ traceContext (Partial _ c _) = c
 traceContext (Failure _ c _) = c
 traceContext (GVar {}) = internalError"Internal Error: Unexpected GVar"
 
-traceTopLog :: [Expr Log] -> EVM t ()
-traceTopLog [] = noop
-traceTopLog ((LogEntry addr bytes topics) : _) = do
+traceLog :: Expr EWord -> Expr Buf -> [Expr EWord] -> EVM t ()
+traceLog addr bytes topics = do
   trace <- withTraceLocation (EventTrace addr bytes topics)
   modifying #traces $
     \t -> Zipper.nextSpace (Zipper.insert (Node trace []) t)
-traceTopLog ((GVar _) : _) = internalError "unexpected global variable"
 
 -- * Stack manipulation
 

@@ -384,6 +384,7 @@ test-suite test
     EVM.Encoding.EncodingTests
     EVM.RequestsTests
     EVM.StateGasTests
+    EVM.TransferTests
     EVM.TransactionTests
     EVM.Transaction.DecodeTests
     EVM.Solidity.SolidityTests

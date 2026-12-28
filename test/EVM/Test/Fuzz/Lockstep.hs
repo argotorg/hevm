@@ -32,7 +32,7 @@ import Data.Vector.Storable qualified as VS
 import Optics.Core hiding (pre, elements)
 import Test.Tasty.QuickCheck hiding (Failure, Success)
 import Witch (unsafeInto)
-import EVM (exec1, traceForest)
+import EVM (exec1, resolveLog, traceForest)
 import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Op (intToOpName)
@@ -449,7 +449,7 @@ compareEnds c vc vs = do
       void $ compareBufs "revert data, simplified" c a (Expr.simplify b)
     (Just (VMFailure a), Just (VMFailure b)) | hevmErrorKind a == hevmErrorKind b -> pure ()
     (a, b) -> Left $ "the runs ended differently: concrete " <> show a <> ", symbolic " <> show b
-  let logs = map (concretize c c.inputs) vs.logs
+  let logs = concatMap (resolveLog . concretize c c.inputs) vs.logs
   when (all concreteLog logs && logs /= vc.logs) $ Left $ "logs differ: concrete " <> show vc.logs <> ", symbolic " <> show logs
   void $ compareStorage id c vc vs
   void $ compareStorage Expr.simplify c vc vs
