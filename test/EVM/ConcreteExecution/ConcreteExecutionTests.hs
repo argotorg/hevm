@@ -351,8 +351,9 @@ tests = testGroup "Concrete execution tests"
                 Nothing
                 (execute 1 (h <> v <> r <> s) 32)
           ]
-      , testGroup "Unimplemented"
-          [ test "concrete-call-gives-nonexistent-precompile" $ forM_ [0x0a, 0x10, 0x11, 0x100 :: Addr] $ \a -> do
+      , p256Tests
+      , testGroup "Precompile dispatch"
+          [ test "concrete-empty-input-status" $ forM_ [0x0a, 0x10, 0x11, 0x100 :: Addr] $ \a -> do
               let code = BS.pack . mapMaybe maybeLitByteSimp $ V.toList $ assemble
                     [ OpPush (Lit 0)
                     , OpPush (Lit 0)
@@ -366,18 +367,19 @@ tests = testGroup "Concrete execution tests"
               vm <- liftIO $ stToIO $ vmForEthrunCreation code
               vm' <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher vm EVM.Stepper.runFully
               case vm'.result of
-                Just (VMFailure (NonexistentPrecompile a')) -> assertEqualM "wrong address" a a'
+                Just (VMFailure (NonexistentPrecompile a')) | a /= 0x100 -> assertEqualM "wrong address" a a'
+                Just (VMSuccess _) | a == 0x100 -> assertEqualM "wrong status" [1] vm'.state.stack
                 r -> liftIO $ assertFailure $ "unexpected result for " <> show a <> ": " <> show r
-          , test "symbolic-call-gives-partial" $ do
+          , test "symbolic-call-with-empty-input-succeeds" $ do
               Just c <- solcRuntime "C" [i|
                   contract C {
                     function fun() public {
-                      (bool success, ) = address(0x10).staticcall("");
+                      (bool success, ) = address(0x100).staticcall("");
                       assert(success);
                     }
                   } |]
-              (e, _) <- withDefaultSolver $ \s -> checkAssert s defaultPanicCodes c (Just $ Sig "fun()" []) [] defaultVeriOpts
-              assertBoolM "expected a PrecompileMissing partial" $ any isPartial e
+              (e, []) <- withDefaultSolver $ \s -> checkAssert s defaultPanicCodes c (Just $ Sig "fun()" []) [] defaultVeriOpts
+              assertBoolM "unexpected partial precompile" $ not (any isPartial e)
           ]
       ]
   ]
@@ -493,6 +495,62 @@ delegationTests = testGroup "EIP-7702 delegated calls"
       case result.result of
         Just (VMSuccess _) -> pure result
         other -> assertFailure ("expected caller success, got " <> show other)
+
+p256Tests :: TestTree
+p256Tests = testGroup "P256VERIFY"
+  [ testCase "direct-call-charges-6900-even-for-invalid-input" $
+      forM_ [(valid, one), (BS.init valid, mempty), (valid <> "\x00", mempty), (invalid, mempty)] $ \(input, expected) -> do
+        vm :: VM Concrete <- stToIO $ makeVm (defaultVMOpts @Concrete)
+          { address = LitAddr 0x100, calldata = (ConcreteBuf input, []), gas = 6901 }
+        result <- stToIO $ execStateT (EVM.exec1 Effects.defaultConfig) vm
+        assertEqual "remaining gas" 1 result.state.gas
+        case result.result of
+          Just (VMSuccess out) -> assertEqual "return data" expected out
+          other -> assertFailure $ show other
+  , test "staticcall-copies-only-returned-bytes" $
+      forM_ [ (valid,   6900, 64, 1, one,    1)
+            , (valid,   6900, 31, 1, one,    0xaa)
+            , (valid,   6899, 64, 0, mempty, 0xaa)
+            , (invalid, 6900, 64, 1, mempty, 0xaa)
+            ] $ \(input, gas, size, status, expected, first) -> do
+        let push = OpPush . Lit
+            code = assembleBytes
+              [ OpCalldatasize, push 0, push 0, OpCalldatacopy
+              , push 0xaa, push 160, OpMstore, push 0xbb, push 192, OpMstore
+              , push size, push 160, OpCalldatasize, push 0, push 0x100, push gas, OpStaticcall
+              , push 160, OpMload, push 192, OpMload, OpStop ]
+        vm :: VM Concrete <- liftIO $ stToIO $ makeVm defaultVMOpts
+          { contract = initialContract (RuntimeCode (ConcreteRuntimeCode code)), calldata = (ConcreteBuf input, []) }
+        result <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher
+          vm { state = vm.state { returndata = ConcreteBuf "stale" } } EVM.Stepper.runFully
+        assertEqualM "sentinels and call status" [0xbb, first, status] result.state.stack
+        assertEqualM "full return data" expected result.state.returndata
+  , testCase "symbolic-execution-resolves-known-results" $
+      forM_ [(ConcreteBuf valid, one), (WriteWord (Lit 0) (Var "hash") mempty, mempty)] $ \(input, expected) ->
+        runSymbolic input >>= \case
+          Just (VMSuccess out) -> assertEqual "return data" expected out
+          other -> assertFailure $ show other
+  , testCase "symbolic-input-stops-with-a-partial" $
+      forM_ [AbstractBuf "data", WriteWord (Lit 0) (Var "hash") (ConcreteBuf valid)] $ \input ->
+        runSymbolic input >>= \case
+          Just (Unfinished UnexpectedSymbolicArg{opcode = "P256VERIFY"}) -> pure ()
+          other -> assertFailure $ show other
+  ]
+  where
+    runSymbolic input = stToIO $ do
+      vm :: VM Symbolic <- makeVm defaultVMOpts { address = LitAddr 0x100, calldata = (input, []) }
+      result <- execStateT (EVM.exec1 Effects.defaultConfig) vm
+      pure result.result
+    -- Wycheproof ecdsa_secp256r1_sha256_p1363 #200: high s, trailing
+    -- zero bytes in y. Padding or truncating the length cases would pass.
+    valid = BS.concat $ map hex
+      [ "2f77668a9dfbf8d5848b9eeb4a7145ca94c6ed9236e4a773f6dcafa5132b2f91"
+      , "4cd0429bbabd2827009d6fcd843d4ce39c3e42e2d1631fd001985a79d1fd8b43"
+      , "9638bf12dd682f60be7ef1d0e0d98f08b7bca77a1a2b869ae466189d2acdabe3"
+      , "3cf03d614d8939cfd499a07873fac281618f06b8ff87e8015c3f497265004935"
+      , "84fa174d791c72bf2ce3880a8960dd2a7c7a1338a82f85a9e59cdbde80000000" ]
+    invalid = BS.cons 0 (BS.tail valid)
+    one = ConcreteBuf (word256Bytes 1)
 
 expectValue :: AbiValue -> ExecResult -> IO ()
 expectValue expectedVal res = do

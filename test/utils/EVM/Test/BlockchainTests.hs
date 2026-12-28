@@ -176,7 +176,7 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 2019) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 1586) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
@@ -186,7 +186,6 @@ enabledCases index = do
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/invalid_inputs.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/valid_inputs.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile_gas/"
-      , "for_amsterdam/osaka/eip7951_p256verify_precompiles/"
       , "for_amsterdam/ported_static/stSpecialTest/failed_tx_xcf416c53_paris/"
       , "for_amsterdam/prague/eip2537_bls_12_381_precompiles/"
       ]
@@ -200,8 +199,7 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e"
         , "precompile_0x000000000000000000000000000000000000000f"
         , "precompile_0x0000000000000000000000000000000000000010"
-        , "precompile_0x0000000000000000000000000000000000000011"
-        , "precompile_0x0000000000000000000000000000000000000100" ])
+        , "precompile_0x0000000000000000000000000000000000000011" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_precompile_call_opcode.json",
         [ "precompile_0x000000000000000000000000000000000000000a"
         , "precompile_0x000000000000000000000000000000000000000b"
@@ -210,8 +208,7 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e"
         , "precompile_0x000000000000000000000000000000000000000f"
         , "precompile_0x0000000000000000000000000000000000000010"
-        , "precompile_0x0000000000000000000000000000000000000011"
-        , "precompile_0x0000000000000000000000000000000000000100" ])
+        , "precompile_0x0000000000000000000000000000000000000011" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_precompile_funded.json",
         [ "precompile_0x000000000000000000000000000000000000000a"
         , "precompile_0x000000000000000000000000000000000000000b"
@@ -220,13 +217,9 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e"
         , "precompile_0x000000000000000000000000000000000000000f"
         , "precompile_0x0000000000000000000000000000000000000010"
-        , "precompile_0x0000000000000000000000000000000000000011"
-        , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_account.json",
-        [ "scenario_precompile" ])
+        , "precompile_0x0000000000000000000000000000000000000011" ])
       , ("for_amsterdam/berlin/eip2929_gas_cost_increases/call/call_precompile_range_boundaries.json",
-        [ "address_0x0000000000000000000000000000000000000011"
-        , "address_0x0000000000000000000000000000000000000100" ])
+        [ "address_0x0000000000000000000000000000000000000011" ])
       , ("for_amsterdam/byzantium/eip214_staticcall/staticcall/staticcall_call_to_precompile.json",
         [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
         , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
@@ -235,8 +228,7 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
         , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value" ])
       , ("for_amsterdam/byzantium/eip214_staticcall/staticcall/staticcall_call_to_precompile_from_contract_init.json",
         [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
         , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
@@ -246,7 +238,6 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
         , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
         , "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
         , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
         , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
@@ -254,8 +245,7 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
         , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value" ])
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value" ])
       , ("for_amsterdam/byzantium/eip214_staticcall/staticcall/staticcall_nested_call_to_precompile.json",
         [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
         , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
@@ -264,8 +254,7 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
         , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value" ])
       , ("for_amsterdam/byzantium/eip214_staticcall/staticcall/staticcall_reentrant_call_to_precompile.json",
         [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
         , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
@@ -274,12 +263,9 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
         , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value" ])
       , ("for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/tx_entry_point.json",
         [ "-correct_proof-exact_gas]", "-correct_proof-extra_gas]" ])
-      , ("for_amsterdam/frontier/precompiles/precompiles/precompile_as_coinbase.json",
-        [ "precompile_0x0000000000000000000000000000000000000100" ])
       , ("for_amsterdam/frontier/precompiles/precompiles/precompiles.json",
         [ "address_0x000000000000000000000000000000000000000a"
         , "address_0x000000000000000000000000000000000000000b"
@@ -288,8 +274,7 @@ enabledCases index = do
         , "address_0x000000000000000000000000000000000000000e"
         , "address_0x000000000000000000000000000000000000000f"
         , "address_0x0000000000000000000000000000000000000010"
-        , "address_0x0000000000000000000000000000000000000011"
-        , "address_0x0000000000000000000000000000000000000100" ])
+        , "address_0x0000000000000000000000000000000000000011" ])
       , ("for_amsterdam/ported_static/stPreCompiledContracts/precomps_eip2929_cancun/precomps_eip2929_cancun.json",
         [ "yes23", "yes27", "yes38", "yes41", "yes52", "yes63", "yes74", "yes85", "yes96"
         , "yes107", "yes118", "yes129", "yes140", "yes151", "yes162", "yes173", "-yes10]"
@@ -309,8 +294,7 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e"
         , "precompile_0x000000000000000000000000000000000000000f"
         , "precompile_0x0000000000000000000000000000000000000010"
-        , "precompile_0x0000000000000000000000000000000000000011"
-        , "precompile_0x0000000000000000000000000000000000000100" ])
+        , "precompile_0x0000000000000000000000000000000000000011" ])
       , ("for_amsterdam/prague/eip7702_set_code_tx/set_code_txs_2/pointer_to_precompile.json",
         [ "precompile_0x000000000000000000000000000000000000000a"
         , "precompile_0x000000000000000000000000000000000000000b"
@@ -319,10 +303,7 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e"
         , "precompile_0x000000000000000000000000000000000000000f"
         , "precompile_0x0000000000000000000000000000000000000010"
-        , "precompile_0x0000000000000000000000000000000000000011"
-        , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/shanghai/eip4895_withdrawals/withdrawals/withdrawing_to_precompiles.json",
-        [ "precompile_0x0000000000000000000000000000000000000100" ])
+        , "precompile_0x0000000000000000000000000000000000000011" ])
       , ("for_amsterdam/spurious_dragon/eip161_state_trie_clearing/touched_account_emptiness/extcodehash_after_precompile_touch.json",
         [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
         , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
@@ -332,7 +313,6 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
         , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
         , "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
         , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
         , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
@@ -340,8 +320,7 @@ enabledCases index = do
         , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
         , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-funded_False-touch_zero_value_call" ])
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-funded_False-touch_zero_value_call" ])
       ]
 
 -- Parse cases separately so an unsupported block or malformed transaction
