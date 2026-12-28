@@ -14,6 +14,7 @@ import EVM.BlobTests qualified as BlobTests
 import EVM.CodeSizeTests qualified as CodeSizeTests
 import EVM.SlotNumberTests qualified as SlotNumberTests
 import EVM.Block.HeaderTests qualified as HeaderTests
+import EVM.BlockAccessListTests qualified as BlockAccessListTests
 import EVM.Test.BlockExpectationsTests qualified as BlockExpectationsTests
 import EVM.Test.FuzzSymExec qualified as FuzzSymExec
 import EVM.Expr.ExprTests qualified as ExprTests
@@ -79,6 +80,7 @@ tests = testGroup "hevm" $
   , CodeSizeTests.tests
   , SlotNumberTests.tests
   , HeaderTests.tests
+  , BlockAccessListTests.tests
   , BlockExpectationsTests.tests
   , FactoryTests.tests
   , RequestsTests.tests

@@ -115,6 +115,7 @@ library
     EVM.Blob,
     EVM.Block,
     EVM.Block.Header,
+    EVM.BlockAccessList,
     EVM.Commitments,
     EVM.Concrete,
     EVM.Dapp,
@@ -348,6 +349,7 @@ test-suite test
     EVM.CodeSizeTests
     EVM.SlotNumberTests
     EVM.Block.HeaderTests
+    EVM.BlockAccessListTests
     EVM.Test.BlockExpectationsTests
     EVM.Equivalence.EquivalenceTests
     EVM.Equivalence.EquivFuzz
