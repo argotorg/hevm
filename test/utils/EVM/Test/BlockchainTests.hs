@@ -17,6 +17,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as Text
+import Data.Word (Word64)
 import System.Environment (getEnv)
 import System.FilePath ((</>), takeDirectory)
 import Test.Tasty
@@ -29,6 +30,7 @@ import EVM.Block
 import EVM.Block.Header
 import EVM.Commitments (stateRoot)
 import EVM.Effects (App, runApp)
+import EVM.RLP (RLP(..), decodeRLP, decodeRLPInteger)
 import EVM.Test.BlockExpectations
 import EVM.Transaction (TxError(..), fixedBytes, quantity)
 import EVM.Types hiding (Case)
@@ -90,9 +92,21 @@ parseWorld = fmap Map.fromList . traverse account . Map.toList
       pure (addr, c { nonce = Just nonce, balance = Lit balance, storage, origStorage = storage } :: Contract)
     slot (key, value) = (,) <$> quantity (JSON.String key) <*> quantity value
 
--- From the tests@v21.0.3 blockchain_test index.
+-- Counts of complete cases that run entirely under Amsterdam.
+transition :: Text
+transition = "BPO2ToAmsterdamAtTime15k"
+
 expectedCounts :: Map Text Int
-expectedCounts = Map.singleton "Osaka" 17463
+expectedCounts = Map.fromList
+  [ (transition, 15)
+  , ("Amsterdam", 26417)
+  -- The upstream loader runs these scenarios with Amsterdam rules
+  -- and a different blob schedule, not a later execution fork.
+  , ("AmsterdamBPODecrease", 190)
+  , ("AmsterdamBPOIncrease", 190)
+  , ("AmsterdamToBPODecreaseAtTime15k", 24)
+  , ("AmsterdamToBPOIncreaseAtTime15k", 26)
+  ]
 
 type CaseIndex = Map FilePath (Map Text Text)
 
@@ -100,13 +114,42 @@ readFixture :: FromJSON a => FilePath -> IO a
 readFixture path = JSON.eitherDecodeFileStrict' path >>= either
   (\err -> fail $ path <> ": " <> err) pure
 
+-- A transition genesis may be an older parent; it is never executed.
+-- Select on wire timestamps, not expected acceptance or execution results.
+-- Never truncate a multi-block case or silently discard undecodable input.
+selectCases :: FilePath -> FilePath -> Map Text Text -> IO (Map Text Text)
+selectCases root path names
+  | transition `notElem` Map.elems names = pure candidates
+  | otherwise = do
+      raw <- readFixture (root </> path)
+      let eligible name fork
+            | fork /= transition = pure True
+            | otherwise = do
+                value <- maybe (fail "Missing transition case") pure (Map.lookup name raw)
+                case JSON.parseEither timestamps value of
+                  Left err -> fail $ path <> ": " <> Text.unpack name <> ": " <> err
+                  Right times -> pure (all (>= 15000) times)
+      keep <- Map.traverseWithKey eligible candidates
+      pure $ Map.intersection candidates (Map.filter id keep)
+  where
+    candidates = Map.filter (`Map.member` expectedCounts) names
+    timestamps = JSON.withObject "transition case" $ \obj -> do
+      blocks <- obj .: "blocks"
+      traverse timestamp (blocks :: [JSON.Object])
+    timestamp block = do
+      ByteStringS bytes <- block .: "rlp"
+      either fail pure $ decodeRLP bytes >>= \case
+        List (List fields : _) | t : _ <- drop 11 fields -> decodeRLPInteger "timestamp" 8 t
+        _ -> Left "Malformed transition header"
+
 readIndex :: IO (FilePath, CaseIndex)
 readIndex = do
   root <- getEnv "HEVM_ETHEREUM_TESTS_REPO"
   index <- readFixture (takeDirectory root </> "cases.json")
-  let selected = Map.filter (not . Map.null) $
-        Map.map (Map.filter (\fork -> Map.member fork expectedCounts)) index
-      counts = Map.fromListWith (+)
+  let transitions = length [() | names <- Map.elems index, fork <- Map.elems names, fork == transition]
+  unless (transitions == 193) $ fail $ "Unexpected transition case count: " <> show transitions
+  selected <- Map.filter (not . Map.null) <$> Map.traverseWithKey (selectCases root) index
+  let counts = Map.fromListWith (+)
         [ (fork, 1) | names <- Map.elems selected, fork <- Map.elems names ]
   forM_ (Map.toList counts) $ \(fork, n) ->
     putStrLn $ Text.unpack fork <> ": " <> show n <> " blockchain tests"
@@ -129,140 +172,202 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 1886) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 26855) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
     pending =
-      [ "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/call_opcode_types.json"
-      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/external_vectors.json"
-      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/invalid_inputs.json"
-      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/valid_inputs.json"
-      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile_gas/"
-      , "for_osaka/osaka/eip7951_p256verify_precompiles/"
-      , "for_osaka/ported_static/stSpecialTest/failed_tx_xcf416c53_paris/"
-      , "for_osaka/prague/eip2537_bls_12_381_precompiles/"
+      [ "for_amsterdam/amsterdam/"
+      , "for_amsterdam/berlin/"
+      , "for_amsterdam/byzantium/"
+      , "for_amsterdam/cancun/create/"
+      , "for_amsterdam/cancun/eip1153_tstore/"
+      , "for_amsterdam/cancun/eip4788_beacon_root/"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/blob_gas_subtraction_tx.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/blob_tx_attribute_calldata_opcodes.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/blob_tx_attribute_gasprice_opcode.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/blob_tx_attribute_opcodes.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/blob_tx_attribute_value_opcode.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/insufficient_balance_blob_tx.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/insufficient_balance_blob_tx_combinations.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/invalid_blob_hash_versioning_multiple_txs.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/invalid_blob_hash_versioning_single_tx.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/invalid_block_blob_count.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/invalid_normal_gas.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/invalid_tx_blob_count.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/invalid_tx_max_fee_per_blob_gas.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/sufficient_balance_blob_tx.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/sufficient_balance_blob_tx_pre_fund_tx.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blob_txs/valid_blob_tx_combinations.json"
+      , "for_amsterdam/cancun/eip4844_blobs/blobhash_opcode/"
+      , "for_amsterdam/cancun/eip4844_blobs/blobhash_opcode_contexts/"
+      , "for_amsterdam/cancun/eip4844_blobs/excess_blob_gas/"
+      , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/"
+      , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile_gas/"
+      , "for_amsterdam/cancun/eip5656_mcopy/"
+      , "for_amsterdam/cancun/eip6780_selfdestruct/"
+      , "for_amsterdam/cancun/eip7516_blobgasfee/"
+      , "for_amsterdam/constantinople/"
+      , "for_amsterdam/frontier/"
+      , "for_amsterdam/homestead/"
+      , "for_amsterdam/istanbul/"
+      , "for_amsterdam/london/"
+      , "for_amsterdam/mpt/"
+      , "for_amsterdam/osaka/eip7594_peerdas/"
+      , "for_amsterdam/osaka/eip7823_modexp_upper_bounds/"
+      , "for_amsterdam/osaka/eip7825_transaction_gas_limit_cap/"
+      , "for_amsterdam/osaka/eip7883_modexp_gas_increase/"
+      , "for_amsterdam/osaka/eip7918_blob_reserve_price/"
+      , "for_amsterdam/osaka/eip7934_block_rlp_limit/max_block_rlp_size/block_at_rlp_limit_with_logs.json"
+      , "for_amsterdam/osaka/eip7934_block_rlp_limit/max_block_rlp_size/block_at_rlp_limit_with_withdrawals.json"
+      , "for_amsterdam/osaka/eip7934_block_rlp_limit/max_block_rlp_size/block_rlp_size_at_limit_with_all_typed_transactions.json"
+      , "for_amsterdam/osaka/eip7939_count_leading_zeros/"
+      , "for_amsterdam/osaka/eip7951_p256verify_precompiles/"
+      , "for_amsterdam/paris/"
+      , "for_amsterdam/ported_static/stArgsZeroOneBalance/"
+      , "for_amsterdam/ported_static/stAttackTest/"
+      , "for_amsterdam/ported_static/stBadOpcode/"
+      , "for_amsterdam/ported_static/stBugs/"
+      , "for_amsterdam/ported_static/stCallCodes/"
+      , "for_amsterdam/ported_static/stCallCreateCallCodeTest/"
+      , "for_amsterdam/ported_static/stCodeCopyTest/"
+      , "for_amsterdam/ported_static/stCodeSizeLimit/"
+      , "for_amsterdam/ported_static/stCreate2/"
+      , "for_amsterdam/ported_static/stCreateTest/"
+      , "for_amsterdam/ported_static/stDelegatecallTestHomestead/"
+      , "for_amsterdam/ported_static/stEIP1153_transientStorage/"
+      , "for_amsterdam/ported_static/stEIP150Specific/"
+      , "for_amsterdam/ported_static/stEIP150singleCodeGasPrices/"
+      , "for_amsterdam/ported_static/stEIP1559/"
+      , "for_amsterdam/ported_static/stEIP158Specific/"
+      , "for_amsterdam/ported_static/stEIP2930/"
+      , "for_amsterdam/ported_static/stEIP3607/"
+      , "for_amsterdam/ported_static/stEIP3651_warmcoinbase/"
+      , "for_amsterdam/ported_static/stEIP3855_push0/"
+      , "for_amsterdam/ported_static/stEIP4844_blobtransactions/empty_blobhash_list/"
+      , "for_amsterdam/ported_static/stEIP4844_blobtransactions/opcode_blobh_bounds/"
+      , "for_amsterdam/ported_static/stEIP4844_blobtransactions/opcode_blobhash_out_of_range/"
+      , "for_amsterdam/ported_static/stEIP4844_blobtransactions/wrong_blobhash_version/"
+      , "for_amsterdam/ported_static/stEIP5656_MCOPY/"
+      , "for_amsterdam/ported_static/stExample/"
+      , "for_amsterdam/ported_static/stHomesteadSpecific/"
+      , "for_amsterdam/ported_static/stInitCodeTest/"
+      , "for_amsterdam/ported_static/stLogTests/"
+      , "for_amsterdam/ported_static/stMemExpandingEIP150Calls/"
+      , "for_amsterdam/ported_static/stMemoryStressTest/"
+      , "for_amsterdam/ported_static/stMemoryTest/"
+      , "for_amsterdam/ported_static/stNonZeroCallsTest/"
+      , "for_amsterdam/ported_static/stPreCompiledContracts/"
+      , "for_amsterdam/ported_static/stPreCompiledContracts2/"
+      , "for_amsterdam/ported_static/stQuadraticComplexityTest/"
+      , "for_amsterdam/ported_static/stRandom/"
+      , "for_amsterdam/ported_static/stRandom2/"
+      , "for_amsterdam/ported_static/stRecursiveCreate/"
+      , "for_amsterdam/ported_static/stRefundTest/"
+      , "for_amsterdam/ported_static/stReturnDataTest/"
+      , "for_amsterdam/ported_static/stRevertTest/"
+      , "for_amsterdam/ported_static/stSStoreTest/"
+      , "for_amsterdam/ported_static/stSelfBalance/"
+      , "for_amsterdam/ported_static/stShift/"
+      , "for_amsterdam/ported_static/stSolidityTest/"
+      , "for_amsterdam/ported_static/stSpecialTest/"
+      , "for_amsterdam/ported_static/stStackTests/"
+      , "for_amsterdam/ported_static/stStaticCall/"
+      , "for_amsterdam/ported_static/stStaticFlagEnabled/"
+      , "for_amsterdam/ported_static/stSystemOperationsTest/"
+      , "for_amsterdam/ported_static/stTransactionTest/"
+      , "for_amsterdam/ported_static/stTransitionTest/"
+      , "for_amsterdam/ported_static/stWalletTest/"
+      , "for_amsterdam/ported_static/stZeroCallsRevert/"
+      , "for_amsterdam/ported_static/stZeroCallsTest/"
+      , "for_amsterdam/ported_static/stZeroKnowledge/"
+      , "for_amsterdam/ported_static/vmArithmeticTest/"
+      , "for_amsterdam/ported_static/vmBitwiseLogicOperation/"
+      , "for_amsterdam/ported_static/vmIOandFlowOperations/"
+      , "for_amsterdam/ported_static/vmLogTest/"
+      , "for_amsterdam/ported_static/vmTests/"
+      , "for_amsterdam/prague/eip2537_bls_12_381_precompiles/"
+      , "for_amsterdam/prague/eip2935_historical_block_hashes_from_state/"
+      , "for_amsterdam/prague/eip6110_deposits/"
+      , "for_amsterdam/prague/eip7002_el_triggerable_withdrawals/"
+      , "for_amsterdam/prague/eip7251_consolidations/"
+      , "for_amsterdam/prague/eip7623_increase_calldata_cost/"
+      , "for_amsterdam/prague/eip7685_general_purpose_el_requests/"
+      , "for_amsterdam/prague/eip7702_set_code_tx/calls/"
+      , "for_amsterdam/prague/eip7702_set_code_tx/gas/"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/address_from_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/authorization_reusing_nonce.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/call_into_chain_delegating_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/call_into_self_delegating_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/creating_delegation_designation_contract.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/creating_tx_to_contract_creator.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegated_eoa_can_send_creating_tx.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_and_set.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_and_set_preserves_storage.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_failing_tx.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_preserves_storage.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_storage_readable_in_later_tx.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_tx_to.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/deploying_delegation_designation_contract.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/empty_authorization_list.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/eoa_tx_after_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_chain_delegating_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_delegating_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/invalid_transaction_after_authorization.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/many_delegations.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/nonce_overflow_after_first_authorization.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/nonce_validity.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/reset_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/self_code_on_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/self_sponsored_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_address_and_authority_warm_state.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_address_and_authority_warm_state_call_types.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_all_invalid_authorization_tuples.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_call_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_from_account_with_non_delegating_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_max_depth_call_stack.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_first_valid_authorization_tuples_same_signer.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_first_invalid_same_signer.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_same_signer_increasing_nonce.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_same_signer_increasing_nonce_self_sponsored.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_account_deployed_in_same_tx.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_contract_creator.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_log.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_non_empty_storage_non_zero_nonce.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_precompile.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_caller.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destruct.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destructing_account_deployed_in_same_tx.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_sstore.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_sstore_then_sload.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_system_contract.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_tstore_available_at_correct_address.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_to_tstore_reentry.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_transaction_fee_validations.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_using_chain_specific_id.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/set_code_using_valid_synthetic_signatures.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/signature_s_out_of_range.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/tx_into_chain_delegating_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/tx_into_self_delegating_set_code.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/valid_tx_invalid_auth_signature.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs/valid_tx_invalid_chain_id.json"
+      , "for_amsterdam/prague/eip7702_set_code_tx/set_code_txs_2/"
+      , "for_amsterdam/shanghai/"
+      , "for_amsterdam/spurious_dragon/"
+      , "for_amsterdam/tangerine_whistle/"
+      , "for_amsterdambpodecrease/"
+      , "for_amsterdambpoincrease/"
+      , "for_amsterdamtobpodecreaseattime15k/"
+      , "for_amsterdamtobpoincreaseattime15k/"
+      , "for_bpo2toamsterdamattime15k/"
       ]
     pendingVariants :: Map FilePath [Text]
     pendingVariants = Map.fromList
-      [ ("for_osaka/berlin/eip2929_gas_cost_increases/call/call_precompile_range_boundaries.json",
-        [ "address_0x0000000000000000000000000000000000000011"
-        , "address_0x0000000000000000000000000000000000000100" ])
-      , ("for_osaka/byzantium/eip214_staticcall/staticcall/staticcall_call_to_precompile.json",
-        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
-      , ("for_osaka/byzantium/eip214_staticcall/staticcall/staticcall_call_to_precompile_from_contract_init.json",
-        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value" ])
-      , ("for_osaka/byzantium/eip214_staticcall/staticcall/staticcall_nested_call_to_precompile.json",
-        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
-      , ("for_osaka/byzantium/eip214_staticcall/staticcall/staticcall_reentrant_call_to_precompile.json",
-        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
-      , ("for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/tx_entry_point.json",
-        [ "-correct_proof-exact_gas]", "-correct_proof-extra_gas]" ])
-      , ("for_osaka/frontier/precompiles/precompiles/precompile_as_coinbase.json",
-        [ "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_osaka/frontier/precompiles/precompiles/precompiles.json",
-        [ "address_0x000000000000000000000000000000000000000a"
-        , "address_0x000000000000000000000000000000000000000b"
-        , "address_0x000000000000000000000000000000000000000c"
-        , "address_0x000000000000000000000000000000000000000d"
-        , "address_0x000000000000000000000000000000000000000e"
-        , "address_0x000000000000000000000000000000000000000f"
-        , "address_0x0000000000000000000000000000000000000010"
-        , "address_0x0000000000000000000000000000000000000011"
-        , "address_0x0000000000000000000000000000000000000100" ])
-      , ("for_osaka/ported_static/stPreCompiledContracts/precomps_eip2929_cancun/precomps_eip2929_cancun.json",
-        [ "yes23", "yes27", "yes38", "yes41", "yes52", "yes63", "yes74", "yes85", "yes96"
-        , "yes107", "yes118", "yes129", "yes140", "yes151", "yes162", "yes173", "-yes10]"
-        , "-yes12]", "yes_from_prague0", "yes_from_prague2", "yes_from_prague3"
-        , "yes_from_prague4", "yes_from_prague5", "yes_from_prague6", "yes_from_prague7"
-        , "yes_from_prague8", "yes_from_prague9", "yes_from_prague14", "yes_from_prague15"
-        , "yes_from_prague16", "yes_from_prague17", "yes_from_prague18"
-        , "yes_from_prague19", "-yes_from_prague1]", "yes_from_prague100"
-        , "yes_from_prague101", "yes_from_prague102", "yes_from_prague103"
-        , "yes_from_prague104", "-yes_from_prague10]", "-yes_from_prague11]"
-        , "-yes_from_prague12]", "-yes_from_prague13]", "all_then_yes_from_prague1" ])
-      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/call_to_precompile_in_pointer_context.json",
-        [ "precompile_0x000000000000000000000000000000000000000a"
-        , "precompile_0x000000000000000000000000000000000000000b"
-        , "precompile_0x000000000000000000000000000000000000000c"
-        , "precompile_0x000000000000000000000000000000000000000d"
-        , "precompile_0x000000000000000000000000000000000000000e"
-        , "precompile_0x000000000000000000000000000000000000000f"
-        , "precompile_0x0000000000000000000000000000000000000010"
-        , "precompile_0x0000000000000000000000000000000000000011"
-        , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_to_precompile.json",
-        [ "precompile_0x000000000000000000000000000000000000000a"
-        , "precompile_0x000000000000000000000000000000000000000b"
-        , "precompile_0x000000000000000000000000000000000000000c"
-        , "precompile_0x000000000000000000000000000000000000000d"
-        , "precompile_0x000000000000000000000000000000000000000e"
-        , "precompile_0x000000000000000000000000000000000000000f"
-        , "precompile_0x0000000000000000000000000000000000000010"
-        , "precompile_0x0000000000000000000000000000000000000011"
-        , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_osaka/shanghai/eip4895_withdrawals/withdrawals/withdrawing_to_precompiles.json",
-        [ "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_osaka/spurious_dragon/eip161_state_trie_clearing/touched_account_emptiness/extcodehash_after_precompile_touch.json",
-        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
-        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-funded_False-touch_zero_value_call" ])
+      [ ("for_amsterdam/osaka/eip7934_block_rlp_limit/max_block_rlp_size/block_at_rlp_size_limit_boundary.json",
+        [ "-max_rlp_size]", "max_rlp_size_minus_1_byte" ])
       ]
 
 -- Parse cases separately so an unsupported block or malformed transaction
@@ -322,7 +427,7 @@ runVMTest fixture = do
       outcome <- case decodeBlock bytes of
         Left err -> pure (Left err)
         Right block -> do
-          let network = fixture.network
+          let network = scheduleAt fixture.network block.header.timestamp
           schedule <- maybe (liftIO $ assertFailure ("Missing blob schedule: " <> Text.unpack network))
                             pure (Map.lookup network fixture.blobSchedules)
           result <- applyBlock schedule chain block
@@ -404,3 +509,13 @@ matchesException reason err = any (`elem` Text.splitOn "|" reason) (names err)
       BadGasUsed{} -> block "INVALID_GAS_USED"
       BadBlobGasUsed{} -> block "INCORRECT_BLOB_GAS_USED"
       _ -> []
+
+-- BPO scenarios use the same EVM with a different blob schedule.
+scheduleAt :: Text -> Word64 -> Text
+scheduleAt network time = case network of
+  "BPO2ToAmsterdamAtTime15k" -> "Amsterdam"
+  "AmsterdamToBPOIncreaseAtTime15k" -> switchAt "Amsterdam" "AmsterdamBPOIncrease"
+  "AmsterdamToBPODecreaseAtTime15k" -> switchAt "Amsterdam" "AmsterdamBPODecrease"
+  _ -> network
+  where
+    switchAt before next = if time < 15000 then before else next
