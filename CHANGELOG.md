@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## Added
+- Amsterdam's `SLOTNUM`, `DUPN`, `SWAPN` and `EXCHANGE`, including assembler,
+  disassembler, debugger and symbolic execution support. Supply the consensus
+  slot via RPC or `--slot-number` on `exec`, `symbolic` and `test`.
+- Blob transactions and execution context (`--blob-hashes`, `--blobbasefee`),
+  EIP-7702 set-code transactions and one-hop delegation, KZG point evaluation,
+  BLS12-381 precompiles and P256VERIFY.
+- Block execution with signed transaction validation, receipts, withdrawals,
+  execution requests (including builder deposits and exits), block access lists
+  and header commitments.
 - The invariant driver exposes all counterexamples already found in the first
   failing state through `CheckResult.counterexamples`.
 - `hevm test` supports same-frame `vm.expectRevert` with Foundry's
@@ -182,6 +191,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes of zero.
 
 ## Changed
+- hevm now uses Amsterdam (Glamsterdam) execution rules unconditionally.
+  Deployment limits are 65,536 bytes of code and 131,072 bytes of initcode.
+  Transaction pricing, the calldata floor, state gas, refunds and block gas
+  accounting follow the combined Amsterdam rules. A state refund can increase
+  `GAS` even within a single frame.
+- Nonzero ETH transfers between distinct accounts produce EIP-7708 logs.
+  `SELFDESTRUCT` no longer burns a self-beneficiary's balance or funds
+  credited before account clearing.
+- `ethereum-tests` runs complete applicable cases from execution-specs
+  `tests@v21.0.3`. An invalid block must fail with the expected rejection;
+  malformed fixtures and missing results are errors, not skips.
 - The results of two keccaks are assumed to be at least 256 apart only if both are used as storage
   slots, or one is used as a slot and the other is concrete. `--keccak-distance-all` assumes it for
   every pair, as before.
