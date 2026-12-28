@@ -5,7 +5,7 @@ import Prelude hiding (Foldable(..))
 
 import Control.Monad (when, forM)
 import Control.Monad.ST (stToIO)
-import Control.Monad.State.Strict (liftIO, get)
+import Control.Monad.State.Strict (execStateT, liftIO, get)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as JSON
 import Data.Bits (shiftR)
@@ -23,7 +23,7 @@ import Data.Text qualified as T
 import Optics.Core
 import Witch (unsafeInto)
 
-import EVM (makeVm, initialContract, defaultVMOpts, exec1, isPrecompileAddr, isPrecompileAddr')
+import EVM (accessAndBurn, makeVm, initialContract, defaultVMOpts, exec1, isPrecompileAddr, isPrecompileAddr')
 import EVM.ABI
 import EVM.Effects
 import EVM.Expr qualified as Expr
@@ -164,7 +164,15 @@ replaySymCex :: App m => Fetch.Fetcher Concrete m -> Postcondition -> VM Symboli
 replaySymCex fetcher post vm0 leaf cex' = case setup of
   Left why -> pure (Left why)
   Right opts -> do
-    vm <- liftIO $ stToIO $ makeVm opts
+    vm <- liftIO $ stToIO $ do
+      initial <- makeVm opts
+      -- A delegated entrypoint keeps its designation in the world state.
+      -- Restore the resolved code and jump map, not a second delegation.
+      let target = vm0.state.callEnv.codeContract
+      if target == vm0.state.callEnv.contract then pure initial
+      else execStateT (accessAndBurn target 0 (pure ())) $ initial
+        & #state % #code .~ vm0.state.code
+        & #state % #callEnv % #codeContract .~ target
     conf <- readConfig
     (_, _, end) <- Stepper.interpret fetcher vm (runTraced conf 32)
     let ctx = TraceContext mempty mempty mempty

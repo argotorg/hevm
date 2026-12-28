@@ -1,6 +1,6 @@
 module EVM.Transaction where
 
-import EVM (accountEmpty, ceilDiv, codeEmpty, collision, initialContract, initCodeLimit,
+import EVM (accessAndBurn, accountEmpty, ceilDiv, codeEmpty, collision, initialContract, initCodeLimit,
             isCreation, isPrecompileAddr', recordTransfer, vmError)
 import EVM.Blob (gasPerBlob, maxBlobsPerTx)
 import EVM.Concrete qualified as Concrete
@@ -26,7 +26,7 @@ import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Control.Monad (foldM_, guard, mfilter, unless, when)
 import Control.Monad.Except (ExceptT, runExceptT, throwError)
-import Control.Monad.ST (RealWorld, ST)
+import Control.Monad.ST (RealWorld, ST, stToIO)
 import Control.Monad.State.Strict (State, execStateT, get, gets, modify', runState)
 import Data.Word (Word8, Word64)
 import GHC.Generics (Generic)
@@ -617,6 +617,33 @@ initSystemCall :: VM Concrete -> ST RealWorld (VM Concrete)
 initSystemCall vm = prepareFrame [] $
   vm & #tx % #isSystem .~ True
      & #tx % #subState % #touchedAccounts .~ []
+
+-- | Standalone call to a fetched account. As in loadDestination, charge
+-- before reading the implementation, and follow exactly one designation.
+initRpcTx :: VMOps t => (Addr -> IO Contract) -> VM t -> IO (VM t)
+initRpcTx fetch vm
+  | not vm.tx.isCreate, Just addr <- delegationTarget destination = do
+      let target = LitAddr addr
+          -- On OOG revert to sender setup, before the value transfer.
+          snapshot = (chargeTx 0 vm).env.contracts
+      metered <- stToIO $ execStateT (accessAndBurn target 0 (pure ())) $
+        vm & #tx % #txReversion .~ snapshot
+      case metered.result of
+        Just _ -> pure metered
+        Nothing -> do
+          -- A delegated precompile executes empty bytes. Keep any loaded
+          -- account metadata without requesting it solely to read code.
+          implementation <- if isPrecompileAddr' addr || target == vm.tx.toAddr
+            then pure $ view (accountAt target) vm.env.contracts
+            else fetch addr
+          let code = if isPrecompileAddr' addr then newAccount.code else implementation.code
+          pure $ initTx $ metered
+            & #env % #contracts % at target .~ Just implementation
+            & #state % #callEnv % #codeContract .~ target
+            & #state % #code .~ code
+  | otherwise = pure $ initTx vm
+  where
+    destination = view (accountAt vm.tx.toAddr) vm.env.contracts
 
 -- | An already configured VM without a signed transaction envelope.
 -- makeVm may have installed the initcode itself at the deployment address.
