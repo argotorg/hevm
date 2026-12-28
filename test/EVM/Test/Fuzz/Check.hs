@@ -21,7 +21,7 @@ import Data.List (isInfixOf, isPrefixOf, tails)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Monoid (Any(..))
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (unpack)
@@ -74,7 +74,7 @@ hevmErrorKind = errorKind . evmErrToString
 
 -- | Symbolic execution does not track gas, so its outcome is unknown when gas ran out anywhere
 gasDependent :: GethRun -> Bool
-gasDependent g = any isGas (g.error : map (.error) g.trace) || any lowGasPrecompile (zip g.trace (drop 1 g.trace)) || callsModexp g
+gasDependent g = any isGas (g.error : map (.error) g.trace) || any lowGasPrecompile (zip g.trace (drop 1 g.trace))
   where
     isGas = maybe False (\e -> "out of gas" `isInfixOf` e || "gas uint64 overflow" `isInfixOf` e)
     -- geth does not trace precompiles, and one that fails burns its gas whether it ran out or not.
@@ -84,16 +84,9 @@ gasDependent g = any isGas (g.error : map (.error) g.trace) || any lowGasPrecomp
         && b.depth == a.depth && headMay (reverse b.stack) == Just 0 && min gas a.gas < 0x100000
       _ -> False
 
-callsModexp :: GethRun -> Bool
-callsModexp g = any (\t -> t.op `elem` [0xf1, 0xf2, 0xf4, 0xfa] && take 1 (drop 1 (reverse t.stack)) == [5]) g.trace
-
 compareTraces :: [VMTraceStep] -> [EVMToolTrace] -> Either String ()
-compareTraces hs gs = go hs (dedup gs)
+compareTraces = go
   where
-    -- geth traces a failing step once more, with its error
-    dedup (a:b:rest) | isJust b.error, a.pc == b.pc, a.op == b.op, a.depth == b.depth = dedup (a : rest)
-    dedup (a:rest) = a : dedup rest
-    dedup [] = []
     go [] [] = Right ()
     -- hevm steps into code-less accounts, geth does not
     go (a:ax) bs
@@ -142,17 +135,15 @@ checkConcrete how c i g h = do
             <> "\ngeth trace: "
             <> ops [(t.pc, intToOpName t.op <> maybe "" withParens t.error) | t <- g.trace]
       withParens e = "(" <> e <> ")"
-  -- geth 1.16.1 prices modexp before EIP-7883 was final, so gas and what depends on it differ
-  unless (callsModexp g) $ do
-    either (fails . (<> traces)) pure (compareTraces h.trace g.trace)
-    let ho = hevmOutcome h
-        go = gethOutcome g
-    unless (ho == go || gasDependent g && failed ho && failed go) $
-      fails $ "concrete outcome mismatch\nhevm: " <> show ho <> "\ngeth: " <> show go
-    when (succeeded go && not (logsMatch h.logs g.logs)) $
-      fails $ "logs mismatch\nhevm: " <> show h.logs <> "\ngeth: " <> show g.logs
-    when (h.gasUsed /= g.gasUsed) $
-      fails $ "gas used mismatch\nhevm: " <> show h.gasUsed <> "\ngeth: " <> show g.gasUsed
+  either (fails . (<> traces)) pure (compareTraces h.trace g.trace)
+  let ho = hevmOutcome h
+      go = gethOutcome g
+  unless (ho == go || gasDependent g && failed ho && failed go) $
+    fails $ "concrete outcome mismatch\nhevm: " <> show ho <> "\ngeth: " <> show go
+  when (succeeded go && not (logsMatch h.logs g.logs)) $
+    fails $ "logs mismatch\nhevm: " <> show h.logs <> "\ngeth: " <> show g.logs
+  when (h.gasUsed /= g.gasUsed) $
+    fails $ "gas used mismatch\nhevm: " <> show h.gasUsed <> "\ngeth: " <> show g.gasUsed
   where
     failed = \case OSuccess {} -> False; _ -> True
     succeeded = \case OSuccess {} -> True; _ -> False

@@ -126,10 +126,9 @@ createInitCode = BS.singleton 0
 sizedInitCode :: ByteString
 sizedInitCode = BS.pack [0x60, 0x0f, 0x34, 0x16, 0x5f, 0xf3]
 
--- | Addresses the account opcodes query, including one that does not exist. No 0x100:
--- the evm in nixpkgs (1.16.1) predates its P256VERIFY precompile (EIP-7951).
+-- | Addresses the account opcodes query, including one that does not exist.
 accountTargets :: [Addr]
-accountTargets = [a | (a, _, _, _) <- extraAccounts] <> [0xe0a5, contractAddr, calleeAddr, coinbaseAddr, 1, 4, 0x0a, 0x11]
+accountTargets = [a | (a, _, _, _) <- extraAccounts] <> [0xe0a5, contractAddr, calleeAddr, coinbaseAddr, 1, 4, 0x0a, 0x11, 0x100]
 
 coinbaseAddr :: Addr
 coinbaseAddr = 0xff
@@ -157,9 +156,8 @@ opTable = concat
       , (3, OpAnd), (3, OpOr), (3, OpXor), (3, OpByte)
       , (3, OpShl), (3, OpShr), (3, OpSar), (3, OpSha3)
       ]
-    -- no CLZ: the evm in nixpkgs (1.16.1) does not implement it yet
     unary =
-      [ (3, OpIszero), (3, OpNot), (25, OpCalldataload), (2, OpBlockhash)
+      [ (3, OpIszero), (3, OpNot), (3, OpClz), (25, OpCalldataload), (2, OpBlockhash)
       , (1, OpBlobhash), (8, OpMload), (8, OpSload), (4, OpTload)
       ]
     env =

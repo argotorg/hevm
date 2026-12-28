@@ -2,7 +2,7 @@
 Module      : EVM.Test.Fuzz.Geth
 Description : Running a fuzzed case in geth's evm
 
-Writes the pre-state and transaction as JSON, runs @evm transition@ with
+Writes the pre-state and transaction as JSON, runs @evm t8n@ with
 tracing, and reads back the outcome, storage, logs and step trace.
 -}
 module EVM.Test.Fuzz.Geth
@@ -173,14 +173,14 @@ runGeth dir c i = do
   JSON.encodeFile (dir </> "txs.json") [EVM.Transaction.sign secretKey (mkTx c i)]
   JSON.encodeFile (dir </> "alloc.json") alloc
   JSON.encodeFile (dir </> "env.json") env
-  let cmd = (proc "evm" [ "transition"
+  let cmd = (proc "evm" [ "t8n"
                         , "--state.fork", "Osaka"
                         , "--input.alloc", "alloc.json"
                         , "--input.env", "env.json"
                         , "--input.txs", "txs.json"
                         , "--output.alloc", "alloc-out.json"
                         , "--trace.returndata=true"
-                        , "--trace", "trace.json"
+                        , "--trace"
                         , "--output.result", "result.json"
                         ]) { cwd = Just dir }
   (exitCode, out, err) <- readCreateProcessWithExitCode cmd ""

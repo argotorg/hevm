@@ -61,10 +61,22 @@
           buildInputs = (old.buildInputs or [])
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.udev ];
         });
+        # Pin the Amsterdam t8n tracer independently of nixpkgs updates.
+        # Keep the Windows geth-alltools archive in build.yml in sync.
+        geth = pkgs.go-ethereum.overrideAttrs (final: _: {
+          version = "1.17.11";
+          src = pkgs.fetchFromGitHub {
+            owner = "ethereum";
+            repo = "go-ethereum";
+            rev = "v${final.version}";
+            hash = "sha256-0RFIawnGas1UUgZ6PlLAuQ4fnKuzuh+hoUBbsqjlfRc=";
+          };
+          vendorHash = "sha256-OUrjDuHqAReKTue35JXOfAx/y8cTEvQSXSrhuGSADnE=";
+        });
         testDeps = [
           solc
           foundry-bin
-          pkgs.go-ethereum
+          geth
           pkgs.z3
           pkgs.cvc5
           pkgs.git
@@ -195,6 +207,7 @@
         # --- packages ----
 
         packages.ci = pkgs.lib.pipe (hevmBase pkgs) (with hlib.compose; [doBenchmark dontHaddock disableLibraryProfiling]);
+        packages.geth = geth;
         packages.unwrapped = hlib.dontCheck (hevmBase pkgs);
         packages.hevm = hevmWrapped;
         packages.redistributable = hevmRedistributable;
