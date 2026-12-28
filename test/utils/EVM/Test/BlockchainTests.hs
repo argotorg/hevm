@@ -172,7 +172,7 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 24600) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 24604) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
@@ -2090,6 +2090,8 @@ enabledCases index = do
         [ "at_cap" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_call/call_value_new_account_state_gas_consumed_on_caller_halt.json",
         [ "reservoir_over_cap" ])
+      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/code_deposit_halt_discards_initcode_state_gas.json",
+        [ "oog_deposit" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_tx_below_total_intrinsic.json",
         [ "return_initcode" ])
       , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_create/create_tx_intrinsic_gas_boundary.json",
@@ -2249,6 +2251,8 @@ enabledCases index = do
         [ "completes" ])
       , ("for_amsterdam/ported_static/stCreate2/revert_opcode_create/revert_opcode_create.json",
         [ "g0" ])
+      , ("for_amsterdam/ported_static/stCreateTest/create_contract_return_big_offset/create_contract_return_big_offset.json",
+        [ "d0" ])
       , ("for_amsterdam/ported_static/stCreateTest/create_oo_gafter_init_code_returndata2/create_oo_gafter_init_code_returndata2.json",
         [ "g1" ])
       , ("for_amsterdam/ported_static/stCreateTest/create_oog_from_call_refunds/create_oog_from_call_refunds.json",

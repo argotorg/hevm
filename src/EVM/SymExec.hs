@@ -25,6 +25,7 @@ import Control.Monad.ST (RealWorld, stToIO, ST)
 import Control.Monad.State.Strict (liftIO, runStateT, lift)
 import Data.STRef (newSTRef, readSTRef, writeSTRef)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.DoubleWord (Word256)
 import Data.Foldable (length, foldl')
 import Data.List (sort)
@@ -49,7 +50,7 @@ import Options.Generic (ParseField, ParseFields, ParseRecord)
 import Text.Printf (printf)
 import Witch (into, unsafeInto)
 
-import EVM (makeVm, memoryBytes, abstractContract, initialContract, getCodeLocation, isValidJumpDest, defaultVMOpts)
+import EVM (amsterdamCodeSize, initCodeLimit, makeVm, memoryBytes, abstractContract, initialContract, getCodeLocation, isValidJumpDest, defaultVMOpts)
 import EVM.Exec (exec)
 import EVM.Fetch qualified as Fetch
 import EVM.ABI
@@ -122,6 +123,16 @@ extractCex :: VerifyResult -> Maybe (Expr End, SMTCex)
 extractCex (Cex c) = Just c
 extractCex _ = Nothing
 
+-- Constructor arguments are appended to the initcode, not exposed
+-- as calldata. Bound their length without a wrapping word addition.
+creationInputFits :: ByteString -> Expr Buf -> Prop
+creationInputFits prefix args
+  | size > limit = PBool False
+  | otherwise = Expr.pleq (Expr.bufLength args) (Lit (limit - size))
+  where
+    size = fromIntegral (BS.length prefix)
+    limit = initCodeLimit amsterdamCodeSize
+
 abstractVM
   :: (Expr Buf, [Prop])
   -> ByteString
@@ -131,7 +142,8 @@ abstractVM
 abstractVM cd contractCode maybepre create = do
   let value = TxValue
   let code = if create then InitCode contractCode (fst cd) else RuntimeCode (ConcreteRuntimeCode contractCode)
-  vm <- loadSymVM code value (if create then mempty else cd) create
+  let input = if create then (mempty, creationInputFits contractCode (fst cd) : snd cd) else cd
+  vm <- loadSymVM code value input create
   let precond = case maybepre of
                 Nothing -> []
                 Just p -> [p vm]

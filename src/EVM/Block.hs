@@ -139,7 +139,6 @@ blockContext schedule parent header = do
         , timestamp = Lit (fromIntegral header.timestamp)
         , coinbase = LitAddr header.coinbase
         , prevRandao = Lit header.mixHash
-        , maxCodeSize = 24576
         , beaconRoot = header.parentBeaconBlockRoot
         , parentHash = header.parentHash
         }

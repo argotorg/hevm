@@ -39,7 +39,7 @@ import Data.List.Split (splitOn)
 import Text.Read (readMaybe)
 import JSONL (jsonlBuilder, jsonLine)
 
-import EVM (initialContract, abstractContract, makeVm, defaultVMOpts)
+import EVM (initialContract, abstractContract, makeVm, defaultVMOpts, amsterdamCodeSize, initCodeLimit)
 import EVM.ABI (Sig(..))
 import EVM.Blob (maxBlobsPerTx)
 import EVM.Debugger (newSession, setSnapshotInterval, snapshotInterval)
@@ -215,7 +215,7 @@ commonExecOptions = CommonExecOptions
   <*> (optional $ option auto $ long "priority-fee"  <> help "Tx: priority fee")
   <*> (optional $ option auto $ long "gaslimit"      <> help "Tx: gas limit")
   <*> (optional $ option auto $ long "gasprice"      <> help "Tx: gas price")
-  <*> (optional $ option auto $ long "maxcodesize"   <> help "Block: max code size")
+  <*> (optional $ option auto $ long "maxcodesize"   <> help "Override the 65536-byte code limit (initcode limit is twice this value)")
   <*> (optional $ option auto $ long "prev-randao"   <> help "Block: prevRandao")
   <*> (optional $ option auto $ long "chainid"       <> help "Env: chainId")
   <*> rpcParser
@@ -233,6 +233,15 @@ commonExecOptions = CommonExecOptions
         readHash h = case hexByteString (strip0x (BC.pack h)) of
           Just bytes | BC.length bytes == 32 && BC.head bytes == '\x01' -> Right (EVM.Types.word bytes)
           _ -> Left "expected a 32-byte hex hash with version byte 01"
+
+checkInitCode :: App m => CommonExecOptions -> Contract -> m ()
+checkInitCode opts contract = case contract.code of
+  InitCode bytes _ | fromIntegral (BC.length bytes) > limit -> liftIO $ do
+    putStrLn $ "Error: initcode exceeds " <> show limit <> " bytes"
+    exitFailure
+  _ -> pure ()
+  where
+    limit = initCodeLimit $ fromMaybe amsterdamCodeSize opts.maxcodesize
 
 checkBlobCreation :: App m => CommonExecOptions -> Bool -> m ()
 checkBlobCreation opts create = when (create && maybe False (not . null) opts.blobHashes) $ liftIO $ do
@@ -830,6 +839,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
       putStrLn "Error, must provide at least (rpc + address) or code"
       exitFailure
 
+  checkInitCode cExecOpts contract
   let ts' = case maybeLitWordSimp ts of
         Just t -> t
         Nothing -> internalError "unexpected symbolic timestamp when executing vm test"
@@ -873,7 +883,7 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
           , timestamp      = Lit $ word (.timestamp) ts
           , blockGaslimit  = word64 (.gaslimit) 0xffffffffffffffff
           , gasprice       = word (.gasprice) 0
-          , maxCodeSize    = word (.maxcodesize) 0xffffffff
+          , maxCodeSize    = word (.maxcodesize) amsterdamCodeSize
           , prevRandao     = maybe prevRan Lit cExecOpts.prevRandao
           , chainId        = word (.chainid) 1
           , create         = (.create) execOpts
@@ -946,6 +956,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
       putStrLn "Error, must provide at least (rpc + address) or code"
       exitFailure
 
+  checkInitCode cExecOpts contract
   vm <- liftIO $ stToIO $ vm0 baseFee blobFee miner ts blockNum prevRan calldata callvalue caller contract storageBase
   pure $ EVM.Transaction.initTx vm
 
@@ -977,7 +988,7 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
       , timestamp      = ts
       , blockGaslimit  = word64 (.gaslimit) 0xffffffffffffffff
       , gasprice       = word (.gasprice) 0
-      , maxCodeSize    = word (.maxcodesize) 0xffffffff
+      , maxCodeSize    = word (.maxcodesize) amsterdamCodeSize
       , prevRandao     = maybe prevRan Lit cExecOpts.prevRandao
       , chainId        = word (.chainid) 1
       , create         = (.create) sOpts

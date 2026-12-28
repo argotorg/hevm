@@ -153,9 +153,12 @@ as the n-th such call in B.
 
 ## Creation code equivalence
 
-If you want to check the equivalence of not just the runtime code, but also the
-creation code of two contracts, you can use the `--creation` flag.  For example
-the following two contracts compare equal when compared with `--create` flag.
+Use `--create` to compare creation code as well as runtime code. Constructor
+arguments count towards Amsterdam's 131,072-byte initcode limit. Concrete
+inputs exceeding that limit are rejected, even for identical programs.
+Symbolic arguments are restricted to lengths that fit both programs.
+
+For example, the following two contracts compare equal with `--create`.
 Let's set the first contract to create1.sol:
 ```solidity
 contract C {

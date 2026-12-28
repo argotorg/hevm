@@ -113,6 +113,8 @@ defaultGasForInvoking = 0xffffffffffff
 defaultBalanceForTestContract :: W256
 defaultBalanceForTestContract = 0xffffffffffffffffffffffff
 
+-- Foundry test harnesses can exceed the protocol deployment limit.
+-- This override applies only to the test environment, not normal VMs.
 defaultMaxCodeSize :: W256
 defaultMaxCodeSize = 0xffffffff
 

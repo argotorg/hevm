@@ -24,11 +24,11 @@ context :: TxContext
 context = TxContext
   { chainId = 1
   , schedule = feeSchedule
-  , maxCodeSize = 24576
+  , maxCodeSize = EVM.amsterdamCodeSize
   , baseFee = 7
   , blobPrice = 2
   , gasAvailable = 30000000
-  , blobGasAvailable = 9 * gasPerBlob
+  , blobGasAvailable = 21 * gasPerBlob
   }
 
 tests :: TestTree

@@ -11,6 +11,7 @@ import Test.Tasty.Runners
 import EVM.Test.RunLog (runLogReporter)
 
 import EVM.BlobTests qualified as BlobTests
+import EVM.CodeSizeTests qualified as CodeSizeTests
 import EVM.Block.HeaderTests qualified as HeaderTests
 import EVM.Test.BlockExpectationsTests qualified as BlockExpectationsTests
 import EVM.Test.FuzzSymExec qualified as FuzzSymExec
@@ -69,6 +70,7 @@ tests = testGroup "hevm" $
   [ FuzzSymExec.tests
   , FuzzSymExec.lockstepTests
   , BlobTests.tests
+  , CodeSizeTests.tests
   , HeaderTests.tests
   , BlockExpectationsTests.tests
   , RequestsTests.tests

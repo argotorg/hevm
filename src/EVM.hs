@@ -77,6 +77,14 @@ import Crypto.Hash (Digest, SHA256, RIPEMD160)
 import Crypto.Hash qualified as Crypto
 import Crypto.Number.ModArithmetic (expFast)
 
+-- EIP-7954. A standalone VM may override this for testing. The initcode
+-- limit follows the runtime limit, without wrapping very large overrides.
+amsterdamCodeSize :: W256
+amsterdamCodeSize = 65536
+
+initCodeLimit :: W256 -> W256
+initCodeLimit runtime = if runtime > maxBound `div` 2 then maxBound else runtime * 2
+
 defaultVMOpts :: VMOps t => VMOpts t
 defaultVMOpts = VMOpts
   { contract       = emptyContract
@@ -97,7 +105,7 @@ defaultVMOpts = VMOpts
   , timestamp      = Lit 0
   , blockGaslimit  = maxBound
   , gasprice       = 0
-  , maxCodeSize    = 0xffffffff
+  , maxCodeSize    = amsterdamCodeSize
   , prevRandao     = Lit 0
   , schedule       = Fees.feeSchedule
   , chainId        = 1
@@ -1017,8 +1025,8 @@ exec1 conf = do
             target:xs | Just Refl <- eqT @t @Concrete ->
               burn g_mid $ concreteJump target xs
             Args1 x xs ->
-              burn g_mid $ withJumpTargetInRange conf x (vmError BadJumpDestination) $
-                forceConcreteLimitSz x 2 "JUMP: symbolic jumpdest" $ \x' ->
+              burn g_mid $ withJumpTargetInRange conf x (vmError BadJumpDestination) $ \width ->
+                forceConcreteLimitSz x width "JUMP: symbolic jumpdest" $ \x' ->
                   case tryInto x' of
                     Left _ -> vmError BadJumpDestination
                     Right i -> checkJump i xs
@@ -1034,8 +1042,8 @@ exec1 conf = do
             Args2 x cond xs -> withJumpTargetInRange conf x
               (burn g_high $ branch conf.maxDepth cond $ \case
                 False -> assign' (#state % #stack) xs >> next
-                True -> vmError BadJumpDestination) $
-              forceConcreteLimitSz x 2 "JUMPI: symbolic jumpdest" $ \maybeTarget ->
+                True -> vmError BadJumpDestination) $ \width ->
+              forceConcreteLimitSz x width "JUMPI: symbolic jumpdest" $ \maybeTarget ->
               burn g_high $
                 let jump :: Bool -> EVM t ()
                     jump False = assign' (#state % #stack) xs >> next
@@ -1113,7 +1121,7 @@ exec1 conf = do
         OpCreate -> {-# SCC "OpCreate" #-}
           notStatic $
           case stk of
-            Args3 xValue xOffset xSize xs ->
+            Args3 xValue xOffset size xs -> withInitCodeSize vm.block.maxCodeSize size $ \xSize ->
               accessMemoryRange xOffset xSize $ do
                 availableGas <- use (#state % #gas)
                 let (cost, gas') = costOfCreate fees availableGas xSize False
@@ -1131,7 +1139,7 @@ exec1 conf = do
                 newAddr <- createAddress from' nonce
                 burn' cost $ do
                   initCode <- readMemory xOffset xSize
-                  create from' xSize gas' xValue xs newAddr initCode
+                  create from' gas' xValue xs newAddr initCode
             _ -> underrun
 
         OpCall -> {-# SCC "OpCall" #-}
@@ -1225,7 +1233,7 @@ exec1 conf = do
 
         OpCreate2 -> {-# SCC "OpCreate2" #-} notStatic $
           case stk of
-            Args4 xValue xOffset xSize xSalt' xs ->
+            Args4 xValue xOffset size xSalt' xs -> withInitCodeSize vm.block.maxCodeSize size $ \xSize ->
               forceConcrete xSalt' "CREATE2" $ \(xSalt) ->
                 accessMemoryRange xOffset xSize $ do
                   availableGas <- use (#state % #gas)
@@ -1242,7 +1250,7 @@ exec1 conf = do
                       let (cost, gas') = costOfCreate fees availableGas xSize True
                       newAddr <- create2Address from' xSalt initCode
                       burn' cost $
-                        create from' xSize gas' xValue xs newAddr (ConcreteBuf initCode)
+                        create from' gas' xValue xs newAddr (ConcreteBuf initCode)
             _ -> underrun
 
         OpStaticcall -> {-# SCC "OpStaticcall" #-}
@@ -2098,17 +2106,24 @@ forkOnSubterm maxDepth atoms groups continue = do
       Lit i -> runCase (feasible !! fromIntegral i)
       _ -> internalError "forkOnSubterm: unexpected case index"
 
--- | A jump destination must be inside the code, which EIP-170 limits to 24,576 bytes
--- deployed and EIP-3860 to 49,152 bytes as initcode, so a target of 2^16 or more is
--- an invalid jump. Such targets get a path of their own, as the solutions for a
--- symbolic target only cover its low 2 bytes. hevm doesn't enforce these limits on
--- raw bytecode, where code longer than 64KB could jump past 2^16.
-withJumpTargetInRange :: VMOps t => Config -> Expr EWord -> EVM t () -> EVM t () -> EVM t ()
-withJumpTargetInRange conf x outOfRange inRange = case maybeLitWordSimp x of
-  Just _ -> inRange
-  Nothing -> branch conf.maxDepth (Expr.lt x (Lit 0x10000)) $ \case
-    True -> inRange
-    False -> outOfRange
+-- Symbolic solutions cover the low bytes only. Split off targets
+-- above that range before narrowing, including for an untaken JUMPI.
+-- EIP-7954 initcode can have valid destinations beyond 0xffff. Raw
+-- bytecode supplied outside the protocol can be even larger.
+withJumpTargetInRange :: VMOps t => Config -> Expr EWord -> EVM t () -> (Int -> EVM t ()) -> EVM t ()
+withJumpTargetInRange conf x outOfRange inRange = do
+  code <- use (#state % #code)
+  let width = case code of
+        InitCode _ suffix | suffix /= ConcreteBuf "" -> 32
+        _ | opslen code <= 0x10000 -> 2
+          | opslen code <= 0x1000000 -> 3
+          | otherwise -> 32
+  case maybeLitWordSimp x of
+    Just _ -> inRange width
+    Nothing | width == 32 -> inRange width
+            | otherwise -> branch conf.maxDepth (Expr.lt x (Lit (256 ^ width))) $ \case
+                True -> inRange width
+                False -> outOfRange
 
 forceConcrete :: (?conf :: Config, VMOps t) => Expr EWord -> String -> (W256 -> EVM t ()) -> EVM t ()
 forceConcrete n = forceConcreteLimitSz n 32
@@ -3115,10 +3130,24 @@ collision c' = case c' of
       SStore _ _ _ -> False     -- has writes, so non-empty
       GVar _ -> internalError "unexpected global variable"
 
+-- Check the limit before copying, hashing or fetching the new address.
+-- An oversized input faults the *parent*, unlike a code deposit failure.
+-- Split symbolic lengths at the limit before enumerating feasible sizes.
+withInitCodeSize :: (?conf :: Config, VMOps t)
+  => W256 -> Expr EWord -> (Expr EWord -> EVM t ()) -> EVM t ()
+withInitCodeSize runtime size k =
+  let limit = initCodeLimit runtime
+      fault = vmError (MaxInitCodeSizeExceeded limit size)
+  in case maybeLitWordSimp size of
+    Just n -> if n > limit then fault else k (Lit n)
+    Nothing -> branch (?conf).maxDepth (Expr.gt size (Lit limit)) $ \case
+      True -> fault
+      False -> forceConcrete size "symbolic initcode size" (k . Lit)
+
 create :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
   => Expr EAddr
-  -> Expr EWord -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
-create self xSize xGas xValue xs newAddr initCode = do
+  -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
+create self xGas xValue xs newAddr initCode = do
   known <- use (#env % #contracts % at newAddr)
   case (known, newAddr) of
     -- the address may hold an account on chain, which the collision check and the balance need;
@@ -3127,29 +3156,17 @@ create self xSize xGas xValue xs newAddr initCode = do
       unless (accountEmpty c && not c.chainStorage) $
         assign (#env % #contracts % at newAddr) (Just c)
       assign #result Nothing
-      create' self xSize xGas xValue xs newAddr initCode
-    _ -> create' self xSize xGas xValue xs newAddr initCode
+      create' self xGas xValue xs newAddr initCode
+    _ -> create' self xGas xValue xs newAddr initCode
 
 create' :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
   => Expr EAddr
-  -> Expr EWord -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
-create' self xSize xGas xValue xs newAddr initCode = do
+  -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
+create' self xGas xValue xs newAddr initCode = do
   vm0 <- get
   let creator = fromMaybe (internalError "missing CREATE caller")
         (Map.lookup self vm0.env.contracts)
-  -- are we exceeding the max init code size. Compared as a number: the derived Ord on
-  -- Expr is structural, and would take every symbolic size, e.g. end - start of a
-  -- buffer after a symbolic-length allocation, for an oversized one.
-  let litSize = Expr.maybeLitWordSimp xSize
-  if isNothing litSize
-  then unexpectedSymArg "init code size that does not simplify to a literal" [xSize]
-  else if litSize > Just (vm0.block.maxCodeSize * 2)
-  then do
-    assign' (#state % #stack) (literalWord 0 : xs)
-    assign (#state % #returndata) mempty
-    vmError $ MaxInitCodeSizeExceeded (vm0.block.maxCodeSize * 2) xSize
-  -- are we overflowing the nonce
-  else if creator.nonce == Just maxBound
+  if creator.nonce == Just maxBound
   then do
     assign' (#state % #stack) (literalWord 0 : xs)
     assign (#state % #returndata) mempty
@@ -3865,7 +3882,7 @@ noJumpIntoInitData idx cont = do
     InitCode _ (ConcreteBuf "") -> cont
     -- init code has a symbolic region, so check if we're trying to jump into
     -- the symbolic region and return partial if we are
-    InitCode ops _ -> if idx > BS.length ops
+    InitCode ops _ -> if idx >= BS.length ops
                       then partial $ JumpIntoSymbolicCode vm.state.pc vm.state.callEnv.contract idx
                       else cont
     -- we're not executing init code, so nothing to check here
@@ -4260,7 +4277,7 @@ instance VMOps Symbolic where
         (fork depthLimit exploreDepth ) . PleaseRunBoth $ (runBothPaths loc exploreDepth) . Case
 
   -- numBytes allows us to specify how many bytes of the returned value is relevant
-  -- if it's e.g.a JUMP, only 2 bytes can be relevant. This allows us to avoid
+  -- e.g. for JUMP, usually only 2 or 3 bytes can be relevant. Avoid
   -- getting solutions that are nonsensical
   manySolutions maxDepth maxWidth ewordExpr numBytes continue = do
     pathconds <- use #constraints

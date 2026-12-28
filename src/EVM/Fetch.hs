@@ -36,7 +36,7 @@ module EVM.Fetch
 
 import Prelude hiding (Foldable(..))
 
-import EVM (initialContract, unknownContract)
+import EVM (amsterdamCodeSize, initialContract, unknownContract)
 import EVM.ABI
 import EVM.Blob qualified as Blob
 import EVM.FeeSchedule (feeSchedule)
@@ -282,7 +282,7 @@ parseBlock j = do
      (Nothing, Just _, Just d) -> d
      _ -> internalError "block contains both difficulty and prevRandao"
   -- default codesize, default gas limit, default feescedule
-  pure $ Block coinbase timestamp number (Lit prd) gasLimit (Lit (fromMaybe 0 baseFee)) (Lit blobFee) 0xffffffff feeSchedule
+  pure $ Block coinbase timestamp number (Lit prd) gasLimit (Lit (fromMaybe 0 baseFee)) (Lit blobFee) amsterdamCodeSize feeSchedule
 
 instance ToJSON Block where
   toJSON (Block coinbase timestamp number prevRandao gaslimit baseFee blobBaseFee maxCodeSize _) =

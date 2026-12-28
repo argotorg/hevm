@@ -49,6 +49,20 @@ hevm exec --caller $(cast tx $TXHASH from) --address $(cast tx $TXHASH to) \
     --block $(($(cast tx $TXHASH blockNumber)-1)) --gas $(cast tx $TXHASH gas)
 ```
 
+## Contract creation
+
+`--create` runs initcode. Amsterdam permits up to 131,072 bytes of
+initcode and 65,536 bytes of deployed code, inclusive. For experiments
+with `exec` or `symbolic`, `--maxcodesize` overrides the deployment limit
+in bytes; the initcode limit is twice that value. These are limits on
+creation, not on calls to already deployed code. The Foundry test
+harness retains a separate, larger limit for test contracts.
+
+An oversized creation transaction is invalid. Oversized input to
+`CREATE` or `CREATE2` instead halts the frame executing that opcode.
+If the child returns too much runtime code, creation fails and the
+parent can continue with a zero result.
+
 ## Blob context
 
 `--blob-hashes` supplies the transaction's ordered, comma-separated list of

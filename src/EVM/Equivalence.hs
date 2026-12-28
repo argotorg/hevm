@@ -71,6 +71,8 @@ equivalenceCheck
 equivalenceCheck solvers sess bytecodeA bytecodeB opts calldata create = do
   conf <- readConfig
   case bytecodeA == bytecodeB of
+    _ | create && any (\bs -> creationInputFits bs (fst calldata) == PBool False) [bytecodeA, bytecodeB] ->
+      pure $ EqIssues [(Error "initcode including constructor arguments exceeds 131072 bytes", "invalid creation input")] []
     True -> liftIO $ do
       when conf.debug $ putStrLn "bytecodeA and bytecodeB are identical"
       pure mempty
@@ -95,7 +97,7 @@ equivalenceCheck solvers sess bytecodeA bytecodeB opts calldata create = do
     -- decompiles the given bytecode into a list of branches
     getBranches :: App m => ByteString -> m [Expr End]
     getBranches bs = do
-      let bytecode = if BS.null bs then BS.pack [0] else bs
+      let bytecode = if BS.null bs && not create then BS.pack [0] else bs
       prestate <- liftIO $ stToIO $ abstractVM calldata bytecode Nothing create
       interpret (Fetch.oracle solvers sess Fetch.noRpc) opts.iterConf prestate runExpr noopPathHandler
     filterQeds (EqIssues res partials) = EqIssues (filter (\(r, _) -> not . isQed $ r) res) partials
