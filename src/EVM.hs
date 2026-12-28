@@ -1004,27 +1004,25 @@ exec1 conf = do
                     currentVal = accessConcreteStorage c0.storage slot
                     newVal = forceLit new
                     originalVal = accessConcreteStorage c0.origStorage slot
-                  ensureGas g_callstipend $ do
-                    let storage_cost
-                          | (currentVal == newVal) = g_sload
-                          | (currentVal == originalVal) && (originalVal == 0) = g_sset
-                          | (currentVal == originalVal) = g_sreset
-                          | otherwise = g_sload
-
-                    acc <- accessStorageForGas self slot
-                    let cold_storage_cost = if acc then 0 else g_cold_sload
-                    burn (storage_cost + cold_storage_cost) $ do
-                      updateVMState
-                      case (originalVal, currentVal, newVal) of
-                        (o, c, n)
-                          | c == n -> pure ()
-                          | o /= 0 && n == 0 -> refund (g_sreset + g_access_list_storage_key)
-                          | o /= 0 && c == 0 -> do unRefund (g_sreset + g_access_list_storage_key); when (o == n) $ refund (g_sreset - g_sload)
-                          | o /= 0 && o == n -> refund (g_sreset - g_sload)
-                          | o == 0 && o == n -> refund (g_sset - g_sload)
-                          | otherwise -> pure ()
+                  let storage_cost
+                        | (currentVal == newVal) = g_sload
+                        | (currentVal == originalVal) && (originalVal == 0) = g_sset
+                        | (currentVal == originalVal) = g_sreset
+                        | otherwise = g_sload
+                  acc <- accessStorageForGas self slot
+                  let cold_storage_cost = if acc then 0 else g_cold_sload
+                  burn (storage_cost + cold_storage_cost) $ do
+                    updateVMState
+                    case (originalVal, currentVal, newVal) of
+                      (o, c, n)
+                        | c == n -> pure ()
+                        | o /= 0 && n == 0 -> refund (g_sreset + g_access_list_storage_key)
+                        | o /= 0 && c == 0 -> do unRefund (g_sreset + g_access_list_storage_key); when (o == n) $ refund (g_sreset - g_sload)
+                        | o /= 0 && o == n -> refund (g_sreset - g_sload)
+                        | o == 0 && o == n -> refund (g_sset - g_sload)
+                        | otherwise -> pure ()
               in
-                whenSymbolicElse updateVMState concreteSstore
+                whenSymbolicElse updateVMState $ ensureGas g_callstipend concreteSstore
             _ -> underrun
 
         OpTload -> {-# SCC "OpTload" #-}

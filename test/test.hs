@@ -37,6 +37,7 @@ import EVM.Invariant.DriverFuzz qualified as DriverFuzz
 import EVM.Encoding.EncodingTests qualified as EncodingTests
 import EVM.RequestsTests qualified as RequestsTests
 import EVM.StateGasTests qualified as StateGasTests
+import EVM.StorageGasTests qualified as StorageGasTests
 import EVM.TransferTests qualified as TransferTests
 import EVM.TransactionTests qualified as TransactionTests
 import EVM.Transaction.DecodeTests qualified as TransactionDecodeTests
@@ -80,6 +81,7 @@ tests = testGroup "hevm" $
   , BlockExpectationsTests.tests
   , RequestsTests.tests
   , StateGasTests.tests
+  , StorageGasTests.tests
   , TransferTests.tests
   , TransactionTests.tests
   , TransactionDecodeTests.tests
