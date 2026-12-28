@@ -64,6 +64,7 @@ import Options.Generic
 import Optics.TH
 import EVM.Keccak.Digest qualified as Digest
 import EVM.FeeSchedule (FeeSchedule (..))
+import EVM.StateGas qualified as StateGas
 import EVM.Types.TH (shortcutEq, shortcutCompare)
 import Data.Kind (Type)
 
@@ -969,6 +970,7 @@ data FrameState (t :: VMType) = FrameState
   , memorySize   :: Word64
   , symMemorySize :: Maybe (Expr EWord) -- ^ the memory size, once an access had a symbolic offset or size
   , gas          :: !(Gas t)
+  , reservoir    :: !StateGas.Meter
   , returndata   :: Expr Buf
   , prank        :: PrankState
   , lastGasReading :: Maybe (Expr EWord) -- ^ previous symbolic GAS reading in this frame
@@ -1244,6 +1246,7 @@ data VMOpts (t :: VMType) = VMOpts
   , caller :: Expr EAddr
   , origin :: Expr EAddr
   , gas :: Gas t
+  , stateGas :: Word64 -- ^ Additional reservoir, never visible to GAS
   , gaslimit :: Word64
   , number :: Expr EWord
   , slotNumber :: Expr EWord -- ^ uint64 consensus slot

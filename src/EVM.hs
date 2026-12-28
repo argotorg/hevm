@@ -27,6 +27,7 @@ import EVM.Precompiled qualified
 import EVM.Types
 import EVM.Types qualified as Expr (Expr(Gas))
 import EVM.Sign qualified
+import EVM.StateGas qualified as StateGas
 import EVM.Concrete qualified as Concrete
 import EVM.Concrete.Memory qualified as Memory
 import EVM.CheatsTH
@@ -94,6 +95,7 @@ defaultVMOpts = VMOpts
   , caller         = LitAddr 0
   , origin         = LitAddr 0
   , gas            = toGas maxBound
+  , stateGas       = 0
   , gaslimit       = maxBound
   , baseFee        = Lit 0
   , blobBaseFee    = Lit 1
@@ -138,6 +140,7 @@ blankState = do
     , memorySize   = 0
     , symMemorySize = Nothing
     , gas          = initialGas
+    , reservoir    = StateGas.open 0
     , returndata   = mempty
     , prank = noPrank
     , lastGasReading = Nothing
@@ -217,6 +220,7 @@ makeVm o = do
       , symMemorySize = Nothing
       , code = o.contract.code
       , gas = o.gas
+      , reservoir = StateGas.open o.stateGas
       , returndata = mempty
       , prank = noPrank
       , lastGasReading = Nothing
@@ -4565,3 +4569,31 @@ burnRemainingGas :: VMOps t => EVM t ()
 burnRemainingGas = do
   remaining <- use (#state % #gas)
   burn' remaining (pure ())
+
+-- | State costs may spill into execution gas. Like burn, do not run
+-- the continuation on failure, or concretize symbolic gas.
+chargeStateGas :: VMOps t => Word64 -> EVM t () -> EVM t ()
+chargeStateGas amount continue = do
+  state <- use #state
+  case gasWord state.gas of
+    Nothing -> continue
+    Just gas -> case StateGas.charge amount gas state.reservoir of
+      Nothing -> vmError (OutOfGas (gas + state.reservoir.left) amount)
+      Just (remaining, meter) -> burn (gas - remaining) $ do
+        assign (#state % #reservoir) meter
+        continue
+
+refundStateGas :: VMOps t => Word64 -> EVM t ()
+refundStateGas amount = updateReservoir (StateGas.credit amount)
+
+-- | Return execution gas repaid from a state charge or an unused grant.
+updateReservoir :: VMOps t => (StateGas.Meter -> (Word64, StateGas.Meter)) -> EVM t ()
+updateReservoir f = do
+  state <- use #state
+  case gasWord state.gas of
+    Nothing -> pure ()
+    Just gas -> do
+      let (paid, meter) = f state.reservoir
+      assign (#state % #reservoir) meter
+      assign (#state % #gas) (toGas (gas + paid))
+      modifying #burned (toGas . subtract paid . fromJust . gasWord)
