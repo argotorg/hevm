@@ -1,7 +1,7 @@
 module EVM.Block.Header
   ( Header(..), HeaderExtension(..), HeaderError(..)
   , decodeHeader, encodeHeader, headerHash
-  , validateHeader, validateBlockSize
+  , validateHeader, validateParent, validateDeclaredBlobGas, validateBlockSize
   ) where
 
 import Control.Monad (unless, when)
@@ -144,6 +144,14 @@ data HeaderError
 -- commitments and actual gas usage (including blob gas) with the body.
 validateHeader :: BlobSchedule -> Header -> Header -> Either HeaderError ()
 validateHeader schedule parent child = do
+  validateParent schedule parent child
+  validateDeclaredBlobGas schedule child
+
+-- Block execution checks blob usage after admitting the transactions.
+-- An actual excess is a transaction error even when the header reports
+-- the same excess; a false declaration is a header error.
+validateParent :: BlobSchedule -> Header -> Header -> Either HeaderError ()
+validateParent schedule parent child = do
   unless (child.extension == Nothing) $ Left InvalidHeaderFormat
   unless (child.parentHash == headerHash parent) $ Left InvalidParentHash
   unless (toInteger child.number == toInteger parent.number + 1) $ Left InvalidBlockNumber
@@ -157,6 +165,9 @@ validateHeader schedule parent child = do
   excess <- first BlobCalculationError $
     calcExcessBlobGas schedule parent.excessBlobGas parent.blobGasUsed parent.baseFeePerGas
   unless (child.excessBlobGas == excess) $ Left IncorrectExcessBlobGas
+
+validateDeclaredBlobGas :: BlobSchedule -> Header -> Either HeaderError ()
+validateDeclaredBlobGas schedule child = do
   when (child.blobGasUsed > schedule.maxBlobs * gasPerBlob) $ Left BlobGasAboveLimit
   unless (child.blobGasUsed `mod` gasPerBlob == 0) $ Left IncorrectBlobGasUsed
 

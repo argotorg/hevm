@@ -113,6 +113,7 @@ library
     EVM.ABI,
     EVM.Assembler,
     EVM.Blob,
+    EVM.Block,
     EVM.Block.Header,
     EVM.Commitments,
     EVM.Concrete,
@@ -321,6 +322,7 @@ library test-utils
   exposed-modules:
     EVM.Test.Utils
     EVM.Test.BlockchainTests
+    EVM.Test.BlockExpectations
 
 common test-common
   import: test-base
@@ -343,6 +345,7 @@ test-suite test
   other-modules:
     EVM.BlobTests
     EVM.Block.HeaderTests
+    EVM.Test.BlockExpectationsTests
     EVM.Equivalence.EquivalenceTests
     EVM.Equivalence.EquivFuzz
     EVM.Fetch.MockNode

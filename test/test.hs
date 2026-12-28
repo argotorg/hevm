@@ -12,6 +12,7 @@ import EVM.Test.RunLog (runLogReporter)
 
 import EVM.BlobTests qualified as BlobTests
 import EVM.Block.HeaderTests qualified as HeaderTests
+import EVM.Test.BlockExpectationsTests qualified as BlockExpectationsTests
 import EVM.Test.FuzzSymExec qualified as FuzzSymExec
 import EVM.Expr.ExprTests qualified as ExprTests
 import EVM.Expr.RewriteFuzz qualified as RewriteFuzz
@@ -69,6 +70,7 @@ tests = testGroup "hevm" $
   , FuzzSymExec.lockstepTests
   , BlobTests.tests
   , HeaderTests.tests
+  , BlockExpectationsTests.tests
   , RequestsTests.tests
   , TransactionTests.tests
   , TransactionDecodeTests.tests

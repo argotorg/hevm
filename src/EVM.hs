@@ -176,6 +176,7 @@ makeVm o = do
       , value = o.value
       , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
       , isCreate = o.create
+      , isSystem = False
       , txBlobHashes = o.txBlobHashes
       , authorizationRefund = 0
       , txReversion = Map.fromList ((o.address,o.contract):o.otherContracts)
@@ -1858,11 +1859,10 @@ finalize = do
 
   -- compute and pay the refund to the caller and the
   -- corresponding payment to the miner
-  block <- use #block
-
-  payRefunds
-
-  touchAccount block.coinbase
+  system <- use (#tx % #isSystem)
+  unless system $ do
+    payRefunds
+    use (#block % #coinbase) >>= touchAccount
 
   -- perform state trie clearing (EIP 161), of selfdestructs
   -- and touched accounts. addresses are cleared if they have
