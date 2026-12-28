@@ -35,7 +35,7 @@ import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 import Control.Concurrent.STM.TVar (newTVarIO, readTVarIO)
 import Control.Monad (when, unless, forM, forM_, mfilter)
 import Control.Monad.ST (RealWorld, ST, stToIO)
-import Control.Monad.State.Strict (execState, execStateT, get, put, liftIO, runStateT)
+import Control.Monad.State.Strict (execStateT, get, put, liftIO, modify', runStateT)
 import Optics.Core
 import Optics.State
 import Optics.State.Operators
@@ -168,6 +168,7 @@ unitTestResultsNamed opts bo@(BuildOutput (Contracts cs) _) = do
 initializeUnitTest :: VMOps t => UnitTestOptions -> SolcContract -> Stepper t ()
 initializeUnitTest opts theContract = do
   let addr = opts.testParams.address
+      hasSetup = Map.member (abiKeccak (encodeUtf8 "setUp()")) theContract.abiMap
 
   Stepper.evm $ do
     -- Make a trace entry for running the constructor
@@ -184,9 +185,7 @@ initializeUnitTest opts theContract = do
     #env % #contracts % ix addr % #balance %= (`Expr.add` (Lit opts.testParams.balanceCreate))
 
     -- call setUp(), if it exists, to initialize the test contract
-    let theAbi = theContract.abiMap
-        setUp  = abiKeccak (encodeUtf8 "setUp()")
-    when (isJust (Map.lookup setUp theAbi)) $ do
+    when hasSetup $ do
       abiCall opts.testParams (Left ("setUp()", emptyAbi))
       popTrace
       pushTrace (EntryTrace "setUp()")
@@ -195,6 +194,11 @@ initializeUnitTest opts theContract = do
   res <- Stepper.runFully
   Stepper.evm $ case res.result of
     Just (VMFailure e) -> pushTrace (ErrorTrace e)
+    Just VMSuccess{} | hasSetup -> do
+      -- Invariant target discovery needs deployments from both phases.
+      -- Combine them only after setUp has finalized, never during execution.
+      #tx % #subState % #createdContracts %= (<> vm.tx.subState.createdContracts)
+      popTrace
     _ -> popTrace
 
 -- Keep the final VM and its path conditions together. A failed or incomplete
@@ -682,22 +686,12 @@ abiCall params args =
   in makeTxCall params (ConcreteBuf cd, [])
 
 makeTxCall :: VMOps t => TestVMParams -> (Expr Buf, [Prop]) -> EVM t ()
-makeTxCall params (cd, cdProps) = do
-  resetState
-  assign (#exploration % #iterations) mempty
-  assign (#exploration % #pathsVisited) mempty
-  assign (#exploration % #exploreDepth) 0
-  assign (#tx % #isCreate) False
-  execState (loadContract params.address) <$> get >>= put
-  assign (#state % #callEnv % #calldata) cd
-  #constraints %= (<> cdProps)
-  assign (#state % #callEnv % #caller) params.caller
-  assign (#state % #gas) (toGas params.gasCall)
+makeTxCall params cd = do
+  resetCallState params.address params.caller params.gasCall (Lit 0) cd
   origin <- fromMaybe (initialContract (RuntimeCode (ConcreteRuntimeCode ""))) <$> use (#env % #contracts % at params.origin)
   let insufficientBal = maybe False (\b -> b < params.gasprice * (into params.gasCall)) (maybeLitWordSimp origin.balance)
   when insufficientBal $ internalError "insufficient balance for gas cost"
-  vm <- get
-  put $ initTx vm
+  modify' initTx
 
 initialUnitTestVm :: forall t. VMOps t => UnitTestOptions -> SolcContract -> ST RealWorld (VM t)
 initialUnitTestVm (UnitTestOptions {..}) theContract = do

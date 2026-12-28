@@ -13,9 +13,6 @@ import Test.Tasty
 import Test.Tasty.QuickCheck hiding (Failure, Success)
 import Test.Tasty.HUnit
 
-import Optics.Core hiding (pre, re, elements)
-import Optics.State
-
 import EVM
 import EVM.ABI
 import EVM.Exec
@@ -76,9 +73,7 @@ loadVM x = do
   where
     prepVm target targetCode = Stepper.evm $ do
       replaceCodeOfSelf (RuntimeCode $ ConcreteRuntimeCode targetCode)
-      resetState
-      assign (#state % #gas) 0xffffffffffffffff -- kludge
-      execState (loadContract target) <$> get >>= put
+      resetCallState target (LitAddr 0) maxBound (Lit 0) mempty
       get
 
 reachableUserAsserts :: App m => ByteString -> Maybe Sig -> m (Either [SMTCex] [Expr End])

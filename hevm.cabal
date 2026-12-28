@@ -376,6 +376,7 @@ test-suite test
     EVM.Test.FoundryTests
     EVM.Invariant.InvariantTests
     EVM.Invariant.DriverTests
+    EVM.Invariant.CallTests
     EVM.Invariant.DriverFuzz
     EVM.Test.Asm
     EVM.Debugger.DebuggerTests

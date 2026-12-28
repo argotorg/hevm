@@ -36,7 +36,7 @@ import EVM.Effects (Config (..))
 
 import Control.Monad (unless, when)
 import Control.Monad.ST (ST, RealWorld)
-import Control.Monad.State.Strict (MonadState, State, get, gets, lift, modify', put)
+import Control.Monad.State.Strict (MonadState, State, execState, get, gets, lift, modify', put)
 import Data.Bits (FiniteBits, countLeadingZeros, finiteBitSize)
 import Data.ByteArray qualified as BA
 import Data.ByteString (ByteString)
@@ -164,7 +164,16 @@ currentContract vm =
   Map.lookup vm.state.callEnv.codeContract vm.env.contracts
 
 -- * Data constructors
---
+
+initialSubState :: Expr EAddr -> Expr EAddr -> Expr EAddr -> Bool -> Expr EWord -> Map (Expr EAddr) [W256] -> SubState
+initialSubState origin target coinbase isCreate value accessList =
+  SubState mempty touched warmAddresses warmKeys mempty mempty
+  where
+    touched = if isCreate || value == Lit 0 then [origin] else [origin, target]
+    warmAddresses = fromList $ [origin, target, coinbase]
+      ++ map LitAddr ([1..0x11] ++ [0x100]) ++ Map.keys accessList
+    warmKeys = fromList $ foldMap (uncurry (map . (,))) (Map.toList accessList)
+
 makeVm :: VMOps t => VMOpts t -> ST RealWorld (VM t)
 makeVm o = do
   -- SlotNumber is bounded when declared in SMT. Constrain custom
@@ -175,15 +184,6 @@ makeVm o = do
       | n > fromIntegral (maxBound :: Word64) -> internalError "VMOpts.slotNumber must fit in uint64"
       | otherwise -> pure []
     slot -> pure [Expr.inRange 64 slot]
-  let txaccessList = o.txAccessList
-      txorigin = o.origin
-      txtoAddr = o.address
-      initialAccessedAddrs = fromList $
-           [txorigin, txtoAddr, o.coinbase]
-        ++ (fmap LitAddr ([1..0x11] ++ [0x100]))
-        ++ (Map.keys txaccessList)
-      initialAccessedStorageKeys = fromList $ foldMap (uncurry (map . (,))) (Map.toList txaccessList)
-      touched = if o.create || o.value == Lit 0 then [txorigin] else [txorigin, txtoAddr]
   memory <- ConcreteMemory <$> VS.Mutable.new 0
   pure $ setEIP2935Storage o $ setEIP4788Storage o $ VM
     { result = Nothing
@@ -192,10 +192,10 @@ makeVm o = do
       { gasprice = o.gasprice
       , gaslimit = o.gaslimit
       , priorityFee = o.priorityFee
-      , origin = txorigin
-      , toAddr = txtoAddr
+      , origin = o.origin
+      , toAddr = o.address
       , value = o.value
-      , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
+      , subState = initialSubState o.origin o.address o.coinbase o.create o.value o.txAccessList
       , isCreate = o.create
       , isSystem = False
       , accountReads = mempty
@@ -3347,6 +3347,44 @@ resetState :: VMOps t => EVM t ()
 resetState = do
   state <- lift blankState
   modify' $ \vm -> vm { result = Nothing, frames = [], state }
+
+-- | Prepare a new unsigned test call on a reused VM. The supplied gas is
+-- an execution budget, not a signed transaction limit with intrinsic costs.
+-- Keep path constraints, fresh names, traces and cheatcodes across calls.
+resetCallState :: VMOps t => Expr EAddr -> Expr EAddr -> Word64 -> Expr EWord -> (Expr Buf, [Prop]) -> EVM t ()
+resetCallState target caller gas value (cd, props) = do
+  resetState
+  -- Every account (including those on saved cheatcode forks) starts with
+  -- its last persistent store as the original for SSTORE and rollback.
+  let resetStores :: Contract -> Contract
+      resetStores c = c { origStorage = c.storage, tStorage = ConcreteStore mempty }
+  modifying (#env % #contracts) (fmap resetStores)
+  modifying (#cheats % #forks) (fmap (over (#env % #contracts) (fmap resetStores)))
+  modify' $ execState (loadContract target)
+  vm <- get
+  assign #tx vm.tx
+    { toAddr = target
+    , value
+    , gaslimit = gas
+    , txdataFloorGas = 0
+    , txBlobHashes = Just []
+    , isCreate = False
+    , isSystem = False
+    , subState = initialSubState vm.tx.origin target vm.block.coinbase False value mempty
+    , accountReads = mempty
+    , slotReads = mempty
+    , txReversion = vm.env.contracts
+    }
+  assign #burned initialGas
+  assign #logs []
+  assign (#state % #gas) (toGas gas)
+  assign (#state % #callEnv % #caller) caller
+  assign (#state % #callEnv % #callvalue) value
+  assign (#state % #callEnv % #calldata) cd
+  #constraints %= (<> props)
+  assign (#exploration % #iterations) mempty
+  assign (#exploration % #pathsVisited) mempty
+  assign (#exploration % #exploreDepth) 0
 
 -- * VM error implementation
 

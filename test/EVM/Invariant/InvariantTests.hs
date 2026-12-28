@@ -24,6 +24,7 @@ import EVM.Dapp (Code(..), TestMethodInfo(..), matchesTemplate)
 import EVM.Effects
 import EVM.Fetch qualified as Fetch
 import EVM.Invariant (simplifyDisjunction)
+import EVM.Invariant.CallTests qualified as CallTests
 import EVM.Invariant.DriverTests qualified as Driver
 import EVM.Solidity (Reference(..))
 import EVM.Test.Utils (WithOutput, assertRun, runForgeTestResultsWith)
@@ -47,7 +48,8 @@ runInvariant depth file name = first (map snd) <$> runInvariants depth file (== 
 
 tests :: TestTree
 tests = testGroup "invariant"
-  [ Driver.tests
+  [ CallTests.tests
+  , Driver.tests
   , test "pass" $ do
       (results, out) <- runInvariants 2 "pass.sol" (const True)
       liftIO $ assertBool "some invariants ran" (not (null results))
@@ -111,7 +113,7 @@ tests = testGroup "invariant"
       assertRun "resolved targets run and missing targets make the result incomplete" (sort expected) (sort results, out)
       liftIO $ do
         assertBool "immutable counterexample replays" ("calls:    ImmutableCounter.increment()" `isInfixOf` out && T.count "[validated]" out == 4)
-        assertEqual "only the default target set includes the unknown runtime" 2 (T.count "no source for target contract" out)
+        assertEqual "only the default set includes unknown constructor and setup deployments" 4 (T.count "no source for target contract" out)
         assertEqual "both automatic target sets include the prank deployment" 4 (T.count "symbolic address" out)
   , testCase "invariant depth starts after setup" $ runEnv (Env defaultConfig { maxDepth = Just 1, mergeMaxBudget = 0 }) $ do
       result <- runInvariant 0 "symbolic-setup.sol" "invariant_depth"
