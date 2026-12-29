@@ -911,6 +911,7 @@ runSrcLookup (Just (SrcLookup f)) contracts addr pc = f contracts addr pc
 -- | Configuration options that need to be consulted at runtime
 data RuntimeConfig = RuntimeConfig
   { allowFFI :: Bool
+  , allowCheatCodes :: Bool -- ^ Test-only synthetic accounts, never in block execution
   , allowInternalExpectRevert :: Bool -- ^ Match a revert in the test's own frame
   , baseState :: BaseState
   , recordKeccakPreImgs :: Bool
@@ -1032,7 +1033,8 @@ data TxState = TxState
   , subState    :: SubState
   , isCreate    :: Bool
   , isSystem    :: Bool -- ^ No gas deposit or fee transfer for system calls
-  , preparationReads :: Set (Expr EAddr) -- ^ Actual setup reads survive rollback, unlike warmth
+  , accountReads :: Set (Expr EAddr) -- ^ Actual reads survive rollback, unlike warmth
+  , slotReads :: Set (Expr EAddr, W256)
   , txBlobHashes :: Maybe [W256]
   , txReversion :: Map (Expr EAddr) Contract
   , txdataFloorGas :: Word64
@@ -1143,8 +1145,8 @@ class StackWord (Operand t) => VMOps (t :: VMType) where
   gasTryFrom :: Expr EWord -> Either () (Gas t)
 
   -- Charge the call, then pass the refundable account cost and child grant.
-  chargeCall
-    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> (Expr EAddr, Maybe Addr)
+  grantCall
+    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t
     -> (Word64 -> Gas t -> EVM t ()) -> EVM t ()
 
   capCallGas :: Gas t -> Gas t -> Gas t

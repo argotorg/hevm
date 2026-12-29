@@ -39,7 +39,8 @@ import Data.List.Split (splitOn)
 import Text.Read (readMaybe)
 import JSONL (jsonlBuilder, jsonLine)
 
-import EVM (initialContract, abstractContract, makeVm, defaultVMOpts, amsterdamCodeSize, initCodeLimit)
+import EVM (codeEmpty, isPrecompileAddr', initialContract,
+            abstractContract, makeVm, defaultVMOpts, amsterdamCodeSize, initCodeLimit)
 import EVM.ABI (Sig(..))
 import EVM.Blob (maxBlobsPerTx)
 import EVM.Debugger (newSession, setSnapshotInterval, snapshotInterval)
@@ -762,7 +763,7 @@ launchExec cFileOpts execOpts cExecOpts cOpts = withRpcSession cOpts cExecOpts.r
                          Just (VMSuccess (ConcreteBuf r)) -> ByteStringS r
                          Just (VMFailure (Revert (ConcreteBuf r))) -> ByteStringS r
                          _ -> ByteStringS ""
-             let res = VMTraceStepResult ret (vm.state.gas - vm'.state.gas)
+             let res = VMTraceStepResult ret (fromMaybe maxBound cExecOpts.gas - vm'.state.gas)
              let jsonl = toLazyByteString $ jsonlBuilder traces <> jsonLine res
              let file = "hevm-trace.jsonl"
              BS.writeFile file jsonl
@@ -788,6 +789,47 @@ launchExec cFileOpts execOpts cExecOpts cOpts = withRpcSession cOpts cExecOpts.r
     _ ->
       internalError "no EVM result"
 
+-- A direct precompile or the target of a designation can have empty code.
+fetchAccount :: Config -> Fetch.Session -> Fetch.BlockNumber -> URL -> Addr -> IO Contract
+fetchAccount conf sess block url addr =
+  Fetch.fetchAccountWithSession conf sess block url addr >>= \case
+    Fetch.FetchSuccess account _ -> pure $ Fetch.makeContractFromRPC account
+    Fetch.FetchFailure _ -> putStrLn ("Error: account not found: " <> show addr) >> exitFailure
+    Fetch.FetchError e -> putStrLn ("Error: RPC failure: " <> show e) >> exitFailure
+
+-- | The standalone commands accept either raw test bytecode or a fetched
+-- entrypoint. Only the latter can delegate execution (EIP-7702).
+commandVM :: (App m, VMOps t) => CommonExecOptions -> CommonFileOptions
+          -> (URL -> Addr -> IO Contract) -> VMOpts t -> m (VM t)
+commandVM opts files fetch config = do
+  supplied <- getCode files.codeFile files.code >>= traverse decode
+  contract <- liftIO $ case (opts.rpc, opts.address) of
+    (Just url, Just addr) -> do
+      fetched <- fetch url addr
+      when (isNothing supplied && codeEmpty fetched && not (isPrecompileAddr' addr)) $ do
+        putStrLn $ "Error: contract not found: " <> show addr
+        exitFailure
+      pure $ case supplied of
+        Nothing -> fetched
+        Just code -> initialContract code & set #balance fetched.balance & set #nonce fetched.nonce
+    _ -> case supplied of
+      Just code -> pure $ case config.baseState of
+        EmptyBase -> initialContract code
+        AbstractBase -> abstractContract code config.address
+      Nothing -> do
+        putStrLn "Error, must provide at least (rpc + address) or code"
+        exitFailure
+  checkInitCode opts contract
+  liftIO $ do
+    vm <- stToIO $ makeVm config { contract }
+    case (supplied, opts.rpc) of
+      (Nothing, Just url) -> EVM.Transaction.initRpcTx (fetch url) vm
+      _ -> pure $ EVM.Transaction.initTx vm
+  where
+    decode c = case hexByteString (strip0x c) of
+      Nothing -> liftIO $ putStrLn ("Error, invalid code: " <> show c) >> exitFailure
+      Just bs -> pure $ if config.create then InitCode bs mempty else RuntimeCode (ConcreteRuntimeCode bs)
+
 -- | Creates a (concrete) VM from command line options
 vmFromCommand :: App m => CommonOptions -> CommonExecOptions -> CommonFileOptions -> ExecOptions -> Maybe Fetch.Session -> m (VM Concrete)
 vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
@@ -809,50 +851,6 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
                              , fromMaybe (Lit 0) slotNumber
                              )
 
-  codeWrapped <- getCode cFileOpts.codeFile cFileOpts.code
-  contract <- case (cExecOpts.rpc, cExecOpts.address, codeWrapped) of
-    (Just url, Just addr', Just c) -> liftIO $ do
-      let code = hexByteString $ strip0x c
-      if isNothing code then do
-        putStrLn $ "Error, invalid code: " <> show c
-        exitFailure
-      else
-        Fetch.fetchContractWithSession conf sess block url addr' >>= \case
-          Fetch.FetchFailure _ -> do
-            putStrLn $ "Error: contract not found: " <> show address
-            exitFailure
-          Fetch.FetchError e -> do
-            putStrLn $ "Error: RPC failure: " <> show e
-            exitFailure
-          Fetch.FetchSuccess rpcContract _ ->
-            -- if both code and url is given,
-            -- fetch the contract and overwrite the code
-              pure $ initialContract (mkCode $ fromJust code)
-                & set #balance  (Lit rpcContract.balance)
-                & set #nonce    (Just rpcContract.nonce)
-
-    (Just url, Just addr', Nothing) ->
-      liftIO $ Fetch.fetchContractWithSession conf sess block url addr' >>= \case
-        Fetch.FetchFailure _ -> do
-          putStrLn $ "Error, contract not found: " <> show address
-          exitFailure
-        Fetch.FetchError e -> do
-          putStrLn $ "Error: RPC failure: " <> show e
-          exitFailure
-        Fetch.FetchSuccess rpcContract _ -> pure $ Fetch.makeContractFromRPC rpcContract
-
-    (_, _, Just c)  -> do
-      let code = hexByteString $ strip0x c
-      if (isNothing code) then liftIO $ do
-        putStrLn $ "Error, invalid code: " <> show c
-        exitFailure
-      else pure $ initialContract (mkCode $ fromJust code)
-
-    (_, _, Nothing) -> liftIO $ do
-      putStrLn "Error, must provide at least (rpc + address) or code"
-      exitFailure
-
-  checkInitCode cExecOpts contract
   let ts' = case maybeLitWordSimp ts of
         Just t -> t
         Nothing -> internalError "unexpected symbolic timestamp when executing vm test"
@@ -860,9 +858,8 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
   if (isNothing bsCallData) then liftIO $ do
     putStrLn $ "Error, invalid calldata: " <> show calldata
     exitFailure
-  else liftIO $ do
-    vm <- stToIO $ vm0 baseFee blobFee miner ts' blockNum prevRan slot contract
-    pure $ EVM.Transaction.initTx vm
+  else commandVM cExecOpts cFileOpts (fetchAccount conf sess block) $
+    vmOpts baseFee blobFee miner ts' blockNum prevRan slot
   where
         bsCallData = bytes (.calldata) (pure "")
         block   = maybe Fetch.Latest Fetch.BlockNumber cExecOpts.block
@@ -871,16 +868,12 @@ vmFromCommand cOpts cExecOpts cFileOpts execOpts preSess = do
         origin  = addr (.origin) (LitAddr 0)
         calldata = ConcreteBuf $ fromJust bsCallData
         decipher = hexByteString . strip0x
-        mkCode bs = if execOpts.create
-                    then InitCode bs mempty
-                    else RuntimeCode (ConcreteRuntimeCode bs)
         address = if execOpts.create
                   then addr (.address) (Concrete.createAddress (fromJust $ maybeLitAddrSimp origin) (W64 $ word64 (.nonce) 0))
                   else addr (.address) (LitAddr 0xacab)
 
-        vm0 baseFee blobFee miner ts blockNum prevRan slot c = makeVm $ (defaultVMOpts @Concrete)
-          { contract       = c
-          , calldata       = (calldata, [])
+        vmOpts baseFee blobFee miner ts blockNum prevRan slot = (defaultVMOpts @Concrete)
+          { calldata       = (calldata, [])
           , value          = Lit val
           , address        = address
           , caller         = caller
@@ -934,60 +927,16 @@ symvmFromCommand cExecOpts sOpts cFileOpts preSess calldata = do
     callvalue = maybe TxValue Lit cExecOpts.value
     storageBase = maybe AbstractBase parseInitialStorage (sOpts.initialStorage)
 
-  codeWrapped <- getCode cFileOpts.codeFile cFileOpts.code
-  contract <- case (cExecOpts.rpc, cExecOpts.address, codeWrapped) of
-    (Just url, Just addr', _) ->
-      liftIO $ Fetch.fetchContractWithSession conf sess block url addr' >>= \case
-        Fetch.FetchFailure _ -> do
-          putStrLn "Error, contract not found."
-          exitFailure
-        Fetch.FetchError e -> do
-          putStrLn $ "Error: RPC failure: " <> show e
-          exitFailure
-        Fetch.FetchSuccess rpcContract' _ -> case codeWrapped of
-              Nothing -> pure $ Fetch.makeContractFromRPC rpcContract'
-              -- if both code and url is given,
-              -- fetch the contract and overwrite the code
-              Just c -> do
-                let c' = decipher c
-                if isNothing c' then do
-                  putStrLn $ "Error, invalid code: " <> show c
-                  exitFailure
-                else pure $ do
-                  initialContract (mkCode $ fromJust c')
-                        & set #balance (Lit rpcContract'.balance)
-                        & set #nonce (Just rpcContract'.nonce)
-
-    (_, _, Just c) -> liftIO $ do
-      let c' = decipher c
-      if isNothing c' then do
-        putStrLn $ "Error, invalid code: " <> show c
-        exitFailure
-      else case storageBase of
-        EmptyBase -> pure (initialContract . mkCode $ fromJust c')
-        AbstractBase -> pure ((`abstractContract` address) . mkCode $ fromJust c')
-
-    (_, _, Nothing) -> liftIO $ do
-      putStrLn "Error, must provide at least (rpc + address) or code"
-      exitFailure
-
-  checkInitCode cExecOpts contract
-  vm <- liftIO $ stToIO $ vm0 baseFee blobFee miner ts blockNum prevRan slot calldata callvalue caller contract storageBase
-  pure $ EVM.Transaction.initTx vm
+  commandVM cExecOpts cFileOpts (fetchAccount conf sess block) $
+    vmOpts baseFee blobFee miner ts blockNum prevRan slot calldata callvalue caller storageBase
 
   where
-    decipher = hexByteString . strip0x
     block = maybe Fetch.Latest Fetch.BlockNumber cExecOpts.block
     origin = eaddr (.origin) (SymAddr "origin")
-    mkCode bs = if sOpts.create
-                   then InitCode bs mempty
-                   else RuntimeCode (ConcreteRuntimeCode bs)
     address = eaddr (.address) (SymAddr "entrypoint")
-    originAddr = eaddr (.origin) (SymAddr "origin")
-    originContr = abstractContract (RuntimeCode (SymbolicRuntimeCode mempty)) originAddr
-    vm0 baseFee blobFee miner ts blockNum prevRan slot cd callvalue caller c baseState = makeVm $ defaultVMOpts
-      { contract       = c
-      , otherContracts = [(originAddr, originContr)]
+    originContr = abstractContract (RuntimeCode (SymbolicRuntimeCode mempty)) origin
+    vmOpts baseFee blobFee miner ts blockNum prevRan slot cd callvalue caller baseState = defaultVMOpts
+      { otherContracts = [(origin, originContr) | origin /= address]
       , calldata       = cd
       , value          = callvalue
       , address        = address

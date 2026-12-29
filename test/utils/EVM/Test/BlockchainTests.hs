@@ -47,15 +47,19 @@ data Case = Case
   , post :: World
   }
 
-data FixtureBlock = FixtureBlock ByteString (Either Text ExpectedBlock)
+data FixtureBlock = FixtureBlock ByteString (Maybe ByteString) (Either Text ExpectedBlock)
 
 instance FromJSON FixtureBlock where
   parseJSON = JSON.withObject "block" $ \obj -> do
     ByteStringS bytes <- obj .: "rlp"
-    expected <- obj .:? "expectException" >>= \case
-      Just reason -> pure (Left reason)
-      Nothing -> Right <$> parseJSON (JSON.Object obj)
-    pure (FixtureBlock bytes expected)
+    (sidecar, expected) <- obj .:? "expectException" >>= \case
+      Just reason -> do
+        -- Invalid RLP cases may lack a decoded object altogether. If
+        -- present, take only the sidecar, never a decoded block field.
+        sidecar <- traverse parseAccessList =<< obj .:? "rlp_decoded"
+        pure (sidecar, Left reason)
+      Nothing -> (,) <$> (Just <$> parseAccessList obj) <*> (Right <$> parseJSON (JSON.Object obj))
+    pure (FixtureBlock bytes sidecar expected)
 
 instance FromJSON Case where
   parseJSON = JSON.withObject "blockchain case" $ \obj -> do
@@ -172,23 +176,12 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 2651) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 2019) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
     pending =
-      [ "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_cross_index/bal_withdrawals_and_dequeues_net_balance_at_last_index.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip8282/bal_builder_deposits_and_exits_same_block.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_eip8282/bal_builder_request_dequeue.json"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/"
-      , "for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_system_call_reads/"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposit_disable/"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposits/builder_deposit_backlog_with_new_requests.json"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exit_disable/"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exits/builder_exit_backlog_with_new_requests.json"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/eip_mainnet/"
-      , "for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/system_contract_errors.json"
-      , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/call_opcode_types.json"
+      [ "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/call_opcode_types.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/external_vectors.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/invalid_inputs.json"
       , "for_amsterdam/cancun/eip4844_blobs/point_evaluation_precompile/valid_inputs.json"
@@ -196,7 +189,6 @@ enabledCases index = do
       , "for_amsterdam/osaka/eip7951_p256verify_precompiles/"
       , "for_amsterdam/ported_static/stSpecialTest/failed_tx_xcf416c53_paris/"
       , "for_amsterdam/prague/eip2537_bls_12_381_precompiles/"
-      , "for_bpo2toamsterdamattime15k/amsterdam/eip8282_builder_execution_requests/"
       ]
     pendingVariants :: Map FilePath [Text]
     pendingVariants = Map.fromList
@@ -210,10 +202,6 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000010"
         , "precompile_0x0000000000000000000000000000000000000011"
         , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_gas_limit_boundary.json",
-        [ "below_boundary" ])
-      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_gas_limit_boundary_storage_keys.json",
-        [ "below_boundary" ])
       , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists/bal_precompile_call_opcode.json",
         [ "precompile_0x000000000000000000000000000000000000000a"
         , "precompile_0x000000000000000000000000000000000000000b"
@@ -234,71 +222,8 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000010"
         , "precompile_0x0000000000000000000000000000000000000011"
         , "precompile_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_system_calls/system_call_execution_boundary.json",
-        [ "builder_exit", "builder_deposit" ])
-      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_system_calls/system_call_execution_grant.json",
-        [ "builder_exit", "builder_deposit" ])
-      , ("for_amsterdam/amsterdam/eip8037_state_creation_gas_cost_increase/state_gas_system_calls/system_call_reservoir_boundary.json",
-        [ "builder_exit", "builder_deposit" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_deposits/builder_deposit_requests.json",
-        [ "multiple_block_fee_increments", "single_block_single_builder_deposit_from_eoa"
-        , "single_block_builder_deposit_below_raised_fee"
-        , "single_block_single_builder_deposit_max_values"
-        , "single_block_max_builder_deposits_from_contract"
-        , "single_block_single_builder_deposit_zero_fields"
-        , "single_block_single_builder_deposit_excess_value"
-        , "single_block_single_builder_deposit_above_minimum"
-        , "single_block_single_builder_deposit_from_contract"
-        , "single_block_multiple_builder_deposits_last_reverts"
-        , "single_block_multiple_builder_deposits_first_reverts"
-        , "single_block_multiple_builder_deposits_from_same_eoa"
-        , "single_block_carry_over_builder_deposits_from_contract"
-        , "single_block_multiple_builder_deposits_from_different_eoa"
-        , "single_block_multiple_builder_deposits_from_contract_last_reverts"
-        , "single_block_multiple_builder_deposits_from_contract_first_reverts" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/builder_exits/builder_exit_requests.json",
-        [ "multiple_block_fee_increments", "single_block_single_builder_exit_from_eoa"
-        , "single_block_builder_exit_below_raised_fee"
-        , "single_block_single_builder_exit_all_zeros"
-        , "single_block_single_builder_exit_excess_fee"
-        , "single_block_single_builder_exit_max_values"
-        , "single_block_max_builder_exits_from_contract"
-        , "single_block_single_builder_exit_from_contract"
-        , "single_block_multiple_builder_exits_last_reverts"
-        , "single_block_multiple_builder_exits_first_reverts"
-        , "single_block_multiple_builder_exits_from_same_eoa"
-        , "single_block_carry_over_builder_exits_from_contract"
-        , "single_block_multiple_builder_exits_from_different_eoa"
-        , "single_block_multiple_builder_exits_from_contract_last_reverts"
-        , "single_block_multiple_builder_exits_from_contract_first_reverts" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/extra_builder_deposits.json",
-        [ "1_builder_deposit_request", "max_builder_deposit_requests"
-        , "max_plus_2_builder_deposit_requests" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/extra_builder_exits.json",
-        [ "1_builder_exit_request", "max_builder_exit_requests"
-        , "max_plus_2_builder_exit_requests" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/partial_request_records.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/modified_builder_contract/system_contract_logs.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/fee_decays_to_minimum.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/fee_getter.json",
-        [ "request_class_BuilderExitRequest-blockchain_test-queued_beyond_target"
-        , "request_class_BuilderDepositRequest-blockchain_test-queued_beyond_target" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/fee_getter_inhibited.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_from_initcode.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_from_set_code_delegated_account.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_gas_boundary.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/request_overpayment.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
-      , ("for_amsterdam/amsterdam/eip8282_builder_execution_requests/request_predeploys/requests_exhaust_block_gas.json",
-        [ "request_class_BuilderExitRequest-blockchain_test-full_block"
-        , "request_class_BuilderDepositRequest-blockchain_test-full_block" ])
+      , ("for_amsterdam/amsterdam/eip7928_block_level_access_lists/block_access_lists_invalid/bal_invalid_missing_account.json",
+        [ "scenario_precompile" ])
       , ("for_amsterdam/berlin/eip2929_gas_cost_increases/call/call_precompile_range_boundaries.json",
         [ "address_0x0000000000000000000000000000000000000011"
         , "address_0x0000000000000000000000000000000000000100" ])
@@ -365,8 +290,6 @@ enabledCases index = do
         , "address_0x0000000000000000000000000000000000000010"
         , "address_0x0000000000000000000000000000000000000011"
         , "address_0x0000000000000000000000000000000000000100" ])
-      , ("for_amsterdam/frontier/validation/header/block_gas_limit_below_minimum.json",
-        [ "minimum_minus_one" ])
       , ("for_amsterdam/ported_static/stPreCompiledContracts/precomps_eip2929_cancun/precomps_eip2929_cancun.json",
         [ "yes23", "yes27", "yes38", "yes41", "yes52", "yes63", "yes74", "yes85", "yes96"
         , "yes107", "yes118", "yes129", "yes140", "yes151", "yes162", "yes173", "-yes10]"
@@ -378,373 +301,6 @@ enabledCases index = do
         , "yes_from_prague101", "yes_from_prague102", "yes_from_prague103"
         , "yes_from_prague104", "-yes_from_prague10]", "-yes_from_prague11]"
         , "-yes_from_prague12]", "-yes_from_prague13]", "all_then_yes_from_prague1" ])
-      , ("for_amsterdam/prague/eip7685_general_purpose_el_requests/multi_type_requests/invalid_multi_type_requests.json",
-        [ "single_builderexit_empty_requests_list"
-        , "single_builderdeposit_empty_requests_list" ])
-      , ("for_amsterdam/prague/eip7685_general_purpose_el_requests/multi_type_requests/valid_multi_type_requests.json",
-        [ "builderdeposit+builderexit+consolidation+deposit+withdrawal_from_same_tx"
-        , "builderdeposit+builderexit+consolidation+withdrawal+deposit_from_same_tx"
-        , "builderdeposit+builderexit+deposit+consolidation+withdrawal_from_same_tx"
-        , "builderdeposit+builderexit+deposit+withdrawal+consolidation_from_same_tx"
-        , "builderdeposit+builderexit+withdrawal+consolidation+deposit_from_same_tx"
-        , "builderdeposit+builderexit+withdrawal+deposit+consolidation_from_same_tx"
-        , "builderdeposit+consolidation+builderexit+deposit+withdrawal_from_same_tx"
-        , "builderdeposit+consolidation+builderexit+withdrawal+deposit_from_same_tx"
-        , "builderdeposit+consolidation+deposit+builderexit+withdrawal_from_same_tx"
-        , "builderdeposit+consolidation+deposit+withdrawal+builderexit_from_same_tx"
-        , "builderdeposit+consolidation+withdrawal+builderexit+deposit_from_same_tx"
-        , "builderdeposit+consolidation+withdrawal+deposit+builderexit_from_same_tx"
-        , "builderdeposit+deposit+builderexit+consolidation+withdrawal_from_same_tx"
-        , "builderdeposit+deposit+builderexit+withdrawal+consolidation_from_same_tx"
-        , "builderdeposit+deposit+consolidation+builderexit+withdrawal_from_same_tx"
-        , "builderdeposit+deposit+consolidation+withdrawal+builderexit_from_same_tx"
-        , "builderdeposit+deposit+withdrawal+builderexit+consolidation_from_same_tx"
-        , "builderdeposit+deposit+withdrawal+consolidation+builderexit_from_same_tx"
-        , "builderdeposit+withdrawal+builderexit+consolidation+deposit_from_same_tx"
-        , "builderdeposit+withdrawal+builderexit+deposit+consolidation_from_same_tx"
-        , "builderdeposit+withdrawal+consolidation+builderexit+deposit_from_same_tx"
-        , "builderdeposit+withdrawal+consolidation+deposit+builderexit_from_same_tx"
-        , "builderdeposit+withdrawal+deposit+builderexit+consolidation_from_same_tx"
-        , "builderdeposit+withdrawal+deposit+consolidation+builderexit_from_same_tx"
-        , "builderexit+builderdeposit+consolidation+deposit+withdrawal_from_same_tx"
-        , "builderexit+builderdeposit+consolidation+withdrawal+deposit_from_same_tx"
-        , "builderexit+builderdeposit+deposit+consolidation+withdrawal_from_same_tx"
-        , "builderexit+builderdeposit+deposit+withdrawal+consolidation_from_same_tx"
-        , "builderexit+builderdeposit+withdrawal+consolidation+deposit_from_same_tx"
-        , "builderexit+builderdeposit+withdrawal+deposit+consolidation_from_same_tx"
-        , "builderexit+consolidation+builderdeposit+deposit+withdrawal_from_same_tx"
-        , "builderexit+consolidation+builderdeposit+withdrawal+deposit_from_same_tx"
-        , "builderexit+consolidation+deposit+builderdeposit+withdrawal_from_same_tx"
-        , "builderexit+consolidation+deposit+withdrawal+builderdeposit_from_same_tx"
-        , "builderexit+consolidation+withdrawal+builderdeposit+deposit_from_same_tx"
-        , "builderexit+consolidation+withdrawal+deposit+builderdeposit_from_same_tx"
-        , "builderexit+deposit+builderdeposit+consolidation+withdrawal_from_same_tx"
-        , "builderexit+deposit+builderdeposit+withdrawal+consolidation_from_same_tx"
-        , "builderexit+deposit+consolidation+builderdeposit+withdrawal_from_same_tx"
-        , "builderexit+deposit+consolidation+withdrawal+builderdeposit_from_same_tx"
-        , "builderexit+deposit+withdrawal+builderdeposit+consolidation_from_same_tx"
-        , "builderexit+deposit+withdrawal+consolidation+builderdeposit_from_same_tx"
-        , "builderexit+withdrawal+builderdeposit+consolidation+deposit_from_same_tx"
-        , "builderexit+withdrawal+builderdeposit+deposit+consolidation_from_same_tx"
-        , "builderexit+withdrawal+consolidation+builderdeposit+deposit_from_same_tx"
-        , "builderexit+withdrawal+consolidation+deposit+builderdeposit_from_same_tx"
-        , "builderexit+withdrawal+deposit+builderdeposit+consolidation_from_same_tx"
-        , "builderexit+withdrawal+deposit+consolidation+builderdeposit_from_same_tx"
-        , "consolidation+builderdeposit+builderexit+deposit+withdrawal_from_same_tx"
-        , "consolidation+builderdeposit+builderexit+withdrawal+deposit_from_same_tx"
-        , "consolidation+builderdeposit+deposit+builderexit+withdrawal_from_same_tx"
-        , "consolidation+builderdeposit+deposit+withdrawal+builderexit_from_same_tx"
-        , "consolidation+builderdeposit+withdrawal+builderexit+deposit_from_same_tx"
-        , "consolidation+builderdeposit+withdrawal+deposit+builderexit_from_same_tx"
-        , "consolidation+builderexit+builderdeposit+deposit+withdrawal_from_same_tx"
-        , "consolidation+builderexit+builderdeposit+withdrawal+deposit_from_same_tx"
-        , "consolidation+builderexit+deposit+builderdeposit+withdrawal_from_same_tx"
-        , "consolidation+builderexit+deposit+withdrawal+builderdeposit_from_same_tx"
-        , "consolidation+builderexit+withdrawal+builderdeposit+deposit_from_same_tx"
-        , "consolidation+builderexit+withdrawal+deposit+builderdeposit_from_same_tx"
-        , "consolidation+deposit+builderdeposit+builderexit+withdrawal_from_same_tx"
-        , "consolidation+deposit+builderdeposit+withdrawal+builderexit_from_same_tx"
-        , "consolidation+deposit+builderexit+builderdeposit+withdrawal_from_same_tx"
-        , "consolidation+deposit+builderexit+withdrawal+builderdeposit_from_same_tx"
-        , "consolidation+deposit+withdrawal+builderdeposit+builderexit_from_same_tx"
-        , "consolidation+deposit+withdrawal+builderexit+builderdeposit_from_same_tx"
-        , "consolidation+withdrawal+builderdeposit+builderexit+deposit_from_same_tx"
-        , "consolidation+withdrawal+builderdeposit+deposit+builderexit_from_same_tx"
-        , "consolidation+withdrawal+builderexit+builderdeposit+deposit_from_same_tx"
-        , "consolidation+withdrawal+builderexit+deposit+builderdeposit_from_same_tx"
-        , "consolidation+withdrawal+deposit+builderdeposit+builderexit_from_same_tx"
-        , "consolidation+withdrawal+deposit+builderexit+builderdeposit_from_same_tx"
-        , "deposit+builderdeposit+builderexit+consolidation+withdrawal_from_same_tx"
-        , "deposit+builderdeposit+builderexit+withdrawal+consolidation_from_same_tx"
-        , "deposit+builderdeposit+consolidation+builderexit+withdrawal_from_same_tx"
-        , "deposit+builderdeposit+consolidation+withdrawal+builderexit_from_same_tx"
-        , "deposit+builderdeposit+withdrawal+builderexit+consolidation_from_same_tx"
-        , "deposit+builderdeposit+withdrawal+consolidation+builderexit_from_same_tx"
-        , "deposit+builderexit+builderdeposit+consolidation+withdrawal_from_same_tx"
-        , "deposit+builderexit+builderdeposit+withdrawal+consolidation_from_same_tx"
-        , "deposit+builderexit+consolidation+builderdeposit+withdrawal_from_same_tx"
-        , "deposit+builderexit+consolidation+withdrawal+builderdeposit_from_same_tx"
-        , "deposit+builderexit+withdrawal+builderdeposit+consolidation_from_same_tx"
-        , "deposit+builderexit+withdrawal+consolidation+builderdeposit_from_same_tx"
-        , "deposit+consolidation+builderdeposit+builderexit+withdrawal_from_same_tx"
-        , "deposit+consolidation+builderdeposit+withdrawal+builderexit_from_same_tx"
-        , "deposit+consolidation+builderexit+builderdeposit+withdrawal_from_same_tx"
-        , "deposit+consolidation+builderexit+withdrawal+builderdeposit_from_same_tx"
-        , "deposit+consolidation+withdrawal+builderdeposit+builderexit_from_same_tx"
-        , "deposit+consolidation+withdrawal+builderexit+builderdeposit_from_same_tx"
-        , "deposit+withdrawal+builderdeposit+builderexit+consolidation_from_same_tx"
-        , "deposit+withdrawal+builderdeposit+consolidation+builderexit_from_same_tx"
-        , "deposit+withdrawal+builderexit+builderdeposit+consolidation_from_same_tx"
-        , "deposit+withdrawal+builderexit+consolidation+builderdeposit_from_same_tx"
-        , "deposit+withdrawal+consolidation+builderdeposit+builderexit_from_same_tx"
-        , "deposit+withdrawal+consolidation+builderexit+builderdeposit_from_same_tx"
-        , "withdrawal+builderdeposit+builderexit+consolidation+deposit_from_same_tx"
-        , "withdrawal+builderdeposit+builderexit+deposit+consolidation_from_same_tx"
-        , "withdrawal+builderdeposit+consolidation+builderexit+deposit_from_same_tx"
-        , "withdrawal+builderdeposit+consolidation+deposit+builderexit_from_same_tx"
-        , "withdrawal+builderdeposit+deposit+builderexit+consolidation_from_same_tx"
-        , "withdrawal+builderdeposit+deposit+consolidation+builderexit_from_same_tx"
-        , "withdrawal+builderexit+builderdeposit+consolidation+deposit_from_same_tx"
-        , "withdrawal+builderexit+builderdeposit+deposit+consolidation_from_same_tx"
-        , "withdrawal+builderexit+consolidation+builderdeposit+deposit_from_same_tx"
-        , "withdrawal+builderexit+consolidation+deposit+builderdeposit_from_same_tx"
-        , "withdrawal+builderexit+deposit+builderdeposit+consolidation_from_same_tx"
-        , "withdrawal+builderexit+deposit+consolidation+builderdeposit_from_same_tx"
-        , "withdrawal+consolidation+builderdeposit+builderexit+deposit_from_same_tx"
-        , "withdrawal+consolidation+builderdeposit+deposit+builderexit_from_same_tx"
-        , "withdrawal+consolidation+builderexit+builderdeposit+deposit_from_same_tx"
-        , "withdrawal+consolidation+builderexit+deposit+builderdeposit_from_same_tx"
-        , "withdrawal+consolidation+deposit+builderdeposit+builderexit_from_same_tx"
-        , "withdrawal+consolidation+deposit+builderexit+builderdeposit_from_same_tx"
-        , "withdrawal+deposit+builderdeposit+builderexit+consolidation_from_same_tx"
-        , "withdrawal+deposit+builderdeposit+consolidation+builderexit_from_same_tx"
-        , "withdrawal+deposit+builderexit+builderdeposit+consolidation_from_same_tx"
-        , "withdrawal+deposit+builderexit+consolidation+builderdeposit_from_same_tx"
-        , "withdrawal+deposit+consolidation+builderdeposit+builderexit_from_same_tx"
-        , "withdrawal+deposit+consolidation+builderexit+builderdeposit_from_same_tx"
-        , "builderdeposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa+deposit_from_eoa+withdrawal_from_eoa"
-        , "builderdeposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+deposit_from_eoa"
-        , "builderdeposit_from_eoa+builderexit_from_eoa+deposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa"
-        , "builderdeposit_from_eoa+builderexit_from_eoa+deposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa"
-        , "builderdeposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+deposit_from_eoa"
-        , "builderdeposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+deposit_from_eoa+consolidation_from_eoa"
-        , "builderdeposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa+deposit_from_eoa+withdrawal_from_eoa"
-        , "builderdeposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+deposit_from_eoa"
-        , "builderdeposit_from_eoa+consolidation_from_eoa+deposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa"
-        , "builderdeposit_from_eoa+consolidation_from_eoa+deposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa"
-        , "builderdeposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+deposit_from_eoa"
-        , "builderdeposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+deposit_from_eoa+builderexit_from_eoa"
-        , "builderdeposit_from_eoa+deposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa"
-        , "builderdeposit_from_eoa+deposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa"
-        , "builderdeposit_from_eoa+deposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa+withdrawal_from_eoa"
-        , "builderdeposit_from_eoa+deposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+builderexit_from_eoa"
-        , "builderdeposit_from_eoa+deposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+consolidation_from_eoa"
-        , "builderdeposit_from_eoa+deposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+builderexit_from_eoa"
-        , "builderdeposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+consolidation_from_eoa+deposit_from_eoa"
-        , "builderdeposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+deposit_from_eoa+consolidation_from_eoa"
-        , "builderdeposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+builderexit_from_eoa+deposit_from_eoa"
-        , "builderdeposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+deposit_from_eoa+builderexit_from_eoa"
-        , "builderdeposit_from_eoa+withdrawal_from_eoa+deposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa"
-        , "builderdeposit_from_eoa+withdrawal_from_eoa+deposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa"
-        , "builderexit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+deposit_from_eoa+withdrawal_from_eoa"
-        , "builderexit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+deposit_from_eoa"
-        , "builderexit_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa"
-        , "builderexit_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa"
-        , "builderexit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+deposit_from_eoa"
-        , "builderexit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+deposit_from_eoa+consolidation_from_eoa"
-        , "builderexit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+withdrawal_from_eoa"
-        , "builderexit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+deposit_from_eoa"
-        , "builderexit_from_eoa+consolidation_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa"
-        , "builderexit_from_eoa+consolidation_from_eoa+deposit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa"
-        , "builderexit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+deposit_from_eoa"
-        , "builderexit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+deposit_from_eoa+builderdeposit_from_eoa"
-        , "builderexit_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa"
-        , "builderexit_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa"
-        , "builderexit_from_eoa+deposit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa"
-        , "builderexit_from_eoa+deposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa"
-        , "builderexit_from_eoa+deposit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa"
-        , "builderexit_from_eoa+deposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa"
-        , "builderexit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+deposit_from_eoa"
-        , "builderexit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+consolidation_from_eoa"
-        , "builderexit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+deposit_from_eoa"
-        , "builderexit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+deposit_from_eoa+builderdeposit_from_eoa"
-        , "builderexit_from_eoa+withdrawal_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa"
-        , "builderexit_from_eoa+withdrawal_from_eoa+deposit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa"
-        , "consolidation_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+deposit_from_eoa+withdrawal_from_eoa"
-        , "consolidation_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+deposit_from_eoa"
-        , "consolidation_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa"
-        , "consolidation_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa"
-        , "consolidation_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+deposit_from_eoa"
-        , "consolidation_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+deposit_from_eoa+builderexit_from_eoa"
-        , "consolidation_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+withdrawal_from_eoa"
-        , "consolidation_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+deposit_from_eoa"
-        , "consolidation_from_eoa+builderexit_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa"
-        , "consolidation_from_eoa+builderexit_from_eoa+deposit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa"
-        , "consolidation_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+deposit_from_eoa"
-        , "consolidation_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+deposit_from_eoa+builderdeposit_from_eoa"
-        , "consolidation_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa"
-        , "consolidation_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa"
-        , "consolidation_from_eoa+deposit_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa"
-        , "consolidation_from_eoa+deposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa"
-        , "consolidation_from_eoa+deposit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa"
-        , "consolidation_from_eoa+deposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa"
-        , "consolidation_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+deposit_from_eoa"
-        , "consolidation_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+builderexit_from_eoa"
-        , "consolidation_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+deposit_from_eoa"
-        , "consolidation_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+deposit_from_eoa+builderdeposit_from_eoa"
-        , "consolidation_from_eoa+withdrawal_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa"
-        , "consolidation_from_eoa+withdrawal_from_eoa+deposit_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa"
-        , "deposit_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa"
-        , "deposit_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa"
-        , "deposit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa+withdrawal_from_eoa"
-        , "deposit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+builderexit_from_eoa"
-        , "deposit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+consolidation_from_eoa"
-        , "deposit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+builderexit_from_eoa"
-        , "deposit_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa"
-        , "deposit_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa"
-        , "deposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa"
-        , "deposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa"
-        , "deposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa"
-        , "deposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa"
-        , "deposit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+withdrawal_from_eoa"
-        , "deposit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa"
-        , "deposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+withdrawal_from_eoa"
-        , "deposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa"
-        , "deposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa"
-        , "deposit_from_eoa+consolidation_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa"
-        , "deposit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa"
-        , "deposit_from_eoa+withdrawal_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa"
-        , "deposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa"
-        , "deposit_from_eoa+withdrawal_from_eoa+builderexit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa"
-        , "deposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa"
-        , "deposit_from_eoa+withdrawal_from_eoa+consolidation_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa"
-        , "deposit_over_cap+withdrawal_over_cap+consolidation_over_cap+builderdeposit_over_cap+builderexit_over_cap"
-        , "withdrawal_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa+deposit_from_eoa"
-        , "withdrawal_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+deposit_from_eoa+consolidation_from_eoa"
-        , "withdrawal_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa+deposit_from_eoa"
-        , "withdrawal_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+deposit_from_eoa+builderexit_from_eoa"
-        , "withdrawal_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa"
-        , "withdrawal_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa"
-        , "withdrawal_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+deposit_from_eoa"
-        , "withdrawal_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+consolidation_from_eoa"
-        , "withdrawal_from_eoa+builderexit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+deposit_from_eoa"
-        , "withdrawal_from_eoa+builderexit_from_eoa+consolidation_from_eoa+deposit_from_eoa+builderdeposit_from_eoa"
-        , "withdrawal_from_eoa+builderexit_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa"
-        , "withdrawal_from_eoa+builderexit_from_eoa+deposit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa"
-        , "withdrawal_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+deposit_from_eoa"
-        , "withdrawal_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+deposit_from_eoa+builderexit_from_eoa"
-        , "withdrawal_from_eoa+consolidation_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+deposit_from_eoa"
-        , "withdrawal_from_eoa+consolidation_from_eoa+builderexit_from_eoa+deposit_from_eoa+builderdeposit_from_eoa"
-        , "withdrawal_from_eoa+consolidation_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa"
-        , "withdrawal_from_eoa+consolidation_from_eoa+deposit_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa"
-        , "withdrawal_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa"
-        , "withdrawal_from_eoa+deposit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa"
-        , "withdrawal_from_eoa+deposit_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa+consolidation_from_eoa"
-        , "withdrawal_from_eoa+deposit_from_eoa+builderexit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa"
-        , "withdrawal_from_eoa+deposit_from_eoa+consolidation_from_eoa+builderdeposit_from_eoa+builderexit_from_eoa"
-        , "withdrawal_from_eoa+deposit_from_eoa+consolidation_from_eoa+builderexit_from_eoa+builderdeposit_from_eoa"
-        , "builderdeposit_from_contract+builderexit_from_contract+consolidation_from_contract+deposit_from_contract+withdrawal_from_contract"
-        , "builderdeposit_from_contract+builderexit_from_contract+consolidation_from_contract+withdrawal_from_contract+deposit_from_contract"
-        , "builderdeposit_from_contract+builderexit_from_contract+deposit_from_contract+consolidation_from_contract+withdrawal_from_contract"
-        , "builderdeposit_from_contract+builderexit_from_contract+deposit_from_contract+withdrawal_from_contract+consolidation_from_contract"
-        , "builderdeposit_from_contract+builderexit_from_contract+withdrawal_from_contract+consolidation_from_contract+deposit_from_contract"
-        , "builderdeposit_from_contract+builderexit_from_contract+withdrawal_from_contract+deposit_from_contract+consolidation_from_contract"
-        , "builderdeposit_from_contract+consolidation_from_contract+builderexit_from_contract+deposit_from_contract+withdrawal_from_contract"
-        , "builderdeposit_from_contract+consolidation_from_contract+builderexit_from_contract+withdrawal_from_contract+deposit_from_contract"
-        , "builderdeposit_from_contract+consolidation_from_contract+deposit_from_contract+builderexit_from_contract+withdrawal_from_contract"
-        , "builderdeposit_from_contract+consolidation_from_contract+deposit_from_contract+withdrawal_from_contract+builderexit_from_contract"
-        , "builderdeposit_from_contract+consolidation_from_contract+withdrawal_from_contract+builderexit_from_contract+deposit_from_contract"
-        , "builderdeposit_from_contract+consolidation_from_contract+withdrawal_from_contract+deposit_from_contract+builderexit_from_contract"
-        , "builderdeposit_from_contract+deposit_from_contract+builderexit_from_contract+consolidation_from_contract+withdrawal_from_contract"
-        , "builderdeposit_from_contract+deposit_from_contract+builderexit_from_contract+withdrawal_from_contract+consolidation_from_contract"
-        , "builderdeposit_from_contract+deposit_from_contract+consolidation_from_contract+builderexit_from_contract+withdrawal_from_contract"
-        , "builderdeposit_from_contract+deposit_from_contract+consolidation_from_contract+withdrawal_from_contract+builderexit_from_contract"
-        , "builderdeposit_from_contract+deposit_from_contract+withdrawal_from_contract+builderexit_from_contract+consolidation_from_contract"
-        , "builderdeposit_from_contract+deposit_from_contract+withdrawal_from_contract+consolidation_from_contract+builderexit_from_contract"
-        , "builderdeposit_from_contract+withdrawal_from_contract+builderexit_from_contract+consolidation_from_contract+deposit_from_contract"
-        , "builderdeposit_from_contract+withdrawal_from_contract+builderexit_from_contract+deposit_from_contract+consolidation_from_contract"
-        , "builderdeposit_from_contract+withdrawal_from_contract+consolidation_from_contract+builderexit_from_contract+deposit_from_contract"
-        , "builderdeposit_from_contract+withdrawal_from_contract+consolidation_from_contract+deposit_from_contract+builderexit_from_contract"
-        , "builderdeposit_from_contract+withdrawal_from_contract+deposit_from_contract+builderexit_from_contract+consolidation_from_contract"
-        , "builderdeposit_from_contract+withdrawal_from_contract+deposit_from_contract+consolidation_from_contract+builderexit_from_contract"
-        , "builderexit_from_contract+builderdeposit_from_contract+consolidation_from_contract+deposit_from_contract+withdrawal_from_contract"
-        , "builderexit_from_contract+builderdeposit_from_contract+consolidation_from_contract+withdrawal_from_contract+deposit_from_contract"
-        , "builderexit_from_contract+builderdeposit_from_contract+deposit_from_contract+consolidation_from_contract+withdrawal_from_contract"
-        , "builderexit_from_contract+builderdeposit_from_contract+deposit_from_contract+withdrawal_from_contract+consolidation_from_contract"
-        , "builderexit_from_contract+builderdeposit_from_contract+withdrawal_from_contract+consolidation_from_contract+deposit_from_contract"
-        , "builderexit_from_contract+builderdeposit_from_contract+withdrawal_from_contract+deposit_from_contract+consolidation_from_contract"
-        , "builderexit_from_contract+consolidation_from_contract+builderdeposit_from_contract+deposit_from_contract+withdrawal_from_contract"
-        , "builderexit_from_contract+consolidation_from_contract+builderdeposit_from_contract+withdrawal_from_contract+deposit_from_contract"
-        , "builderexit_from_contract+consolidation_from_contract+deposit_from_contract+builderdeposit_from_contract+withdrawal_from_contract"
-        , "builderexit_from_contract+consolidation_from_contract+deposit_from_contract+withdrawal_from_contract+builderdeposit_from_contract"
-        , "builderexit_from_contract+consolidation_from_contract+withdrawal_from_contract+builderdeposit_from_contract+deposit_from_contract"
-        , "builderexit_from_contract+consolidation_from_contract+withdrawal_from_contract+deposit_from_contract+builderdeposit_from_contract"
-        , "builderexit_from_contract+deposit_from_contract+builderdeposit_from_contract+consolidation_from_contract+withdrawal_from_contract"
-        , "builderexit_from_contract+deposit_from_contract+builderdeposit_from_contract+withdrawal_from_contract+consolidation_from_contract"
-        , "builderexit_from_contract+deposit_from_contract+consolidation_from_contract+builderdeposit_from_contract+withdrawal_from_contract"
-        , "builderexit_from_contract+deposit_from_contract+consolidation_from_contract+withdrawal_from_contract+builderdeposit_from_contract"
-        , "builderexit_from_contract+deposit_from_contract+withdrawal_from_contract+builderdeposit_from_contract+consolidation_from_contract"
-        , "builderexit_from_contract+deposit_from_contract+withdrawal_from_contract+consolidation_from_contract+builderdeposit_from_contract"
-        , "builderexit_from_contract+withdrawal_from_contract+builderdeposit_from_contract+consolidation_from_contract+deposit_from_contract"
-        , "builderexit_from_contract+withdrawal_from_contract+builderdeposit_from_contract+deposit_from_contract+consolidation_from_contract"
-        , "builderexit_from_contract+withdrawal_from_contract+consolidation_from_contract+builderdeposit_from_contract+deposit_from_contract"
-        , "builderexit_from_contract+withdrawal_from_contract+consolidation_from_contract+deposit_from_contract+builderdeposit_from_contract"
-        , "builderexit_from_contract+withdrawal_from_contract+deposit_from_contract+builderdeposit_from_contract+consolidation_from_contract"
-        , "builderexit_from_contract+withdrawal_from_contract+deposit_from_contract+consolidation_from_contract+builderdeposit_from_contract"
-        , "consolidation_from_contract+builderdeposit_from_contract+builderexit_from_contract+deposit_from_contract+withdrawal_from_contract"
-        , "consolidation_from_contract+builderdeposit_from_contract+builderexit_from_contract+withdrawal_from_contract+deposit_from_contract"
-        , "consolidation_from_contract+builderdeposit_from_contract+deposit_from_contract+builderexit_from_contract+withdrawal_from_contract"
-        , "consolidation_from_contract+builderdeposit_from_contract+deposit_from_contract+withdrawal_from_contract+builderexit_from_contract"
-        , "consolidation_from_contract+builderdeposit_from_contract+withdrawal_from_contract+builderexit_from_contract+deposit_from_contract"
-        , "consolidation_from_contract+builderdeposit_from_contract+withdrawal_from_contract+deposit_from_contract+builderexit_from_contract"
-        , "consolidation_from_contract+builderexit_from_contract+builderdeposit_from_contract+deposit_from_contract+withdrawal_from_contract"
-        , "consolidation_from_contract+builderexit_from_contract+builderdeposit_from_contract+withdrawal_from_contract+deposit_from_contract"
-        , "consolidation_from_contract+builderexit_from_contract+deposit_from_contract+builderdeposit_from_contract+withdrawal_from_contract"
-        , "consolidation_from_contract+builderexit_from_contract+deposit_from_contract+withdrawal_from_contract+builderdeposit_from_contract"
-        , "consolidation_from_contract+builderexit_from_contract+withdrawal_from_contract+builderdeposit_from_contract+deposit_from_contract"
-        , "consolidation_from_contract+builderexit_from_contract+withdrawal_from_contract+deposit_from_contract+builderdeposit_from_contract"
-        , "consolidation_from_contract+deposit_from_contract+builderdeposit_from_contract+builderexit_from_contract+withdrawal_from_contract"
-        , "consolidation_from_contract+deposit_from_contract+builderdeposit_from_contract+withdrawal_from_contract+builderexit_from_contract"
-        , "consolidation_from_contract+deposit_from_contract+builderexit_from_contract+builderdeposit_from_contract+withdrawal_from_contract"
-        , "consolidation_from_contract+deposit_from_contract+builderexit_from_contract+withdrawal_from_contract+builderdeposit_from_contract"
-        , "consolidation_from_contract+deposit_from_contract+withdrawal_from_contract+builderdeposit_from_contract+builderexit_from_contract"
-        , "consolidation_from_contract+deposit_from_contract+withdrawal_from_contract+builderexit_from_contract+builderdeposit_from_contract"
-        , "consolidation_from_contract+withdrawal_from_contract+builderdeposit_from_contract+builderexit_from_contract+deposit_from_contract"
-        , "consolidation_from_contract+withdrawal_from_contract+builderdeposit_from_contract+deposit_from_contract+builderexit_from_contract"
-        , "consolidation_from_contract+withdrawal_from_contract+builderexit_from_contract+builderdeposit_from_contract+deposit_from_contract"
-        , "consolidation_from_contract+withdrawal_from_contract+builderexit_from_contract+deposit_from_contract+builderdeposit_from_contract"
-        , "consolidation_from_contract+withdrawal_from_contract+deposit_from_contract+builderdeposit_from_contract+builderexit_from_contract"
-        , "consolidation_from_contract+withdrawal_from_contract+deposit_from_contract+builderexit_from_contract+builderdeposit_from_contract"
-        , "deposit_from_contract+builderdeposit_from_contract+builderexit_from_contract+consolidation_from_contract+withdrawal_from_contract"
-        , "deposit_from_contract+builderdeposit_from_contract+builderexit_from_contract+withdrawal_from_contract+consolidation_from_contract"
-        , "deposit_from_contract+builderdeposit_from_contract+consolidation_from_contract+builderexit_from_contract+withdrawal_from_contract"
-        , "deposit_from_contract+builderdeposit_from_contract+consolidation_from_contract+withdrawal_from_contract+builderexit_from_contract"
-        , "deposit_from_contract+builderdeposit_from_contract+withdrawal_from_contract+builderexit_from_contract+consolidation_from_contract"
-        , "deposit_from_contract+builderdeposit_from_contract+withdrawal_from_contract+consolidation_from_contract+builderexit_from_contract"
-        , "deposit_from_contract+builderexit_from_contract+builderdeposit_from_contract+consolidation_from_contract+withdrawal_from_contract"
-        , "deposit_from_contract+builderexit_from_contract+builderdeposit_from_contract+withdrawal_from_contract+consolidation_from_contract"
-        , "deposit_from_contract+builderexit_from_contract+consolidation_from_contract+builderdeposit_from_contract+withdrawal_from_contract"
-        , "deposit_from_contract+builderexit_from_contract+consolidation_from_contract+withdrawal_from_contract+builderdeposit_from_contract"
-        , "deposit_from_contract+builderexit_from_contract+withdrawal_from_contract+builderdeposit_from_contract+consolidation_from_contract"
-        , "deposit_from_contract+builderexit_from_contract+withdrawal_from_contract+consolidation_from_contract+builderdeposit_from_contract"
-        , "deposit_from_contract+consolidation_from_contract+builderdeposit_from_contract+builderexit_from_contract+withdrawal_from_contract"
-        , "deposit_from_contract+consolidation_from_contract+builderdeposit_from_contract+withdrawal_from_contract+builderexit_from_contract"
-        , "deposit_from_contract+consolidation_from_contract+builderexit_from_contract+builderdeposit_from_contract+withdrawal_from_contract"
-        , "deposit_from_contract+consolidation_from_contract+builderexit_from_contract+withdrawal_from_contract+builderdeposit_from_contract"
-        , "deposit_from_contract+consolidation_from_contract+withdrawal_from_contract+builderdeposit_from_contract+builderexit_from_contract"
-        , "deposit_from_contract+consolidation_from_contract+withdrawal_from_contract+builderexit_from_contract+builderdeposit_from_contract"
-        , "deposit_from_contract+withdrawal_from_contract+builderdeposit_from_contract+builderexit_from_contract+consolidation_from_contract"
-        , "deposit_from_contract+withdrawal_from_contract+builderdeposit_from_contract+consolidation_from_contract+builderexit_from_contract"
-        , "deposit_from_contract+withdrawal_from_contract+builderexit_from_contract+builderdeposit_from_contract+consolidation_from_contract"
-        , "deposit_from_contract+withdrawal_from_contract+builderexit_from_contract+consolidation_from_contract+builderdeposit_from_contract"
-        , "deposit_from_contract+withdrawal_from_contract+consolidation_from_contract+builderdeposit_from_contract+builderexit_from_contract"
-        , "deposit_from_contract+withdrawal_from_contract+consolidation_from_contract+builderexit_from_contract+builderdeposit_from_contract"
-        , "withdrawal_from_contract+builderdeposit_from_contract+builderexit_from_contract+consolidation_from_contract+deposit_from_contract"
-        , "withdrawal_from_contract+builderdeposit_from_contract+builderexit_from_contract+deposit_from_contract+consolidation_from_contract"
-        , "withdrawal_from_contract+builderdeposit_from_contract+consolidation_from_contract+builderexit_from_contract+deposit_from_contract"
-        , "withdrawal_from_contract+builderdeposit_from_contract+consolidation_from_contract+deposit_from_contract+builderexit_from_contract"
-        , "withdrawal_from_contract+builderdeposit_from_contract+deposit_from_contract+builderexit_from_contract+consolidation_from_contract"
-        , "withdrawal_from_contract+builderdeposit_from_contract+deposit_from_contract+consolidation_from_contract+builderexit_from_contract"
-        , "withdrawal_from_contract+builderexit_from_contract+builderdeposit_from_contract+consolidation_from_contract+deposit_from_contract"
-        , "withdrawal_from_contract+builderexit_from_contract+builderdeposit_from_contract+deposit_from_contract+consolidation_from_contract"
-        , "withdrawal_from_contract+builderexit_from_contract+consolidation_from_contract+builderdeposit_from_contract+deposit_from_contract"
-        , "withdrawal_from_contract+builderexit_from_contract+consolidation_from_contract+deposit_from_contract+builderdeposit_from_contract"
-        , "withdrawal_from_contract+builderexit_from_contract+deposit_from_contract+builderdeposit_from_contract+consolidation_from_contract"
-        , "withdrawal_from_contract+builderexit_from_contract+deposit_from_contract+consolidation_from_contract+builderdeposit_from_contract"
-        , "withdrawal_from_contract+consolidation_from_contract+builderdeposit_from_contract+builderexit_from_contract+deposit_from_contract"
-        , "withdrawal_from_contract+consolidation_from_contract+builderdeposit_from_contract+deposit_from_contract+builderexit_from_contract"
-        , "withdrawal_from_contract+consolidation_from_contract+builderexit_from_contract+builderdeposit_from_contract+deposit_from_contract"
-        , "withdrawal_from_contract+consolidation_from_contract+builderexit_from_contract+deposit_from_contract+builderdeposit_from_contract"
-        , "withdrawal_from_contract+consolidation_from_contract+deposit_from_contract+builderdeposit_from_contract+builderexit_from_contract"
-        , "withdrawal_from_contract+consolidation_from_contract+deposit_from_contract+builderexit_from_contract+builderdeposit_from_contract"
-        , "withdrawal_from_contract+deposit_from_contract+builderdeposit_from_contract+builderexit_from_contract+consolidation_from_contract"
-        , "withdrawal_from_contract+deposit_from_contract+builderdeposit_from_contract+consolidation_from_contract+builderexit_from_contract"
-        , "withdrawal_from_contract+deposit_from_contract+builderexit_from_contract+builderdeposit_from_contract+consolidation_from_contract"
-        , "withdrawal_from_contract+deposit_from_contract+builderexit_from_contract+consolidation_from_contract+builderdeposit_from_contract"
-        , "withdrawal_from_contract+deposit_from_contract+consolidation_from_contract+builderdeposit_from_contract+builderexit_from_contract"
-        , "withdrawal_from_contract+deposit_from_contract+consolidation_from_contract+builderexit_from_contract+builderdeposit_from_contract" ])
-      , ("for_amsterdam/prague/eip7685_general_purpose_el_requests/multi_type_requests/withdrawals_credited_before_request_system_call.json",
-        [ "request_class_BuilderExitRequest", "request_class_BuilderDepositRequest" ])
       , ("for_amsterdam/prague/eip7702_set_code_tx/set_code_txs_2/call_to_precompile_in_pointer_context.json",
         [ "precompile_0x000000000000000000000000000000000000000a"
         , "precompile_0x000000000000000000000000000000000000000b"
@@ -841,14 +397,14 @@ runVMTest fixture = do
   check (headerHash chain.tip == fixture.lastHash) "Last block hash mismatch"
   liftIO $ compareWorld fixture.post chain.accounts
   where
-    step chain (FixtureBlock bytes expectation) = do
+    step chain (FixtureBlock bytes sidecar expectation) = do
       outcome <- case decodeBlock bytes of
         Left err -> pure (Left err)
         Right block -> do
           let network = scheduleAt fixture.network block.header.timestamp
           schedule <- maybe (liftIO $ assertFailure ("Missing blob schedule: " <> Text.unpack network))
                             pure (Map.lookup network fixture.blobSchedules)
-          result <- applyBlock schedule chain block
+          result <- applyBlock schedule chain block{suppliedAccessList = sidecar}
           pure ((block,) <$> result)
       case (expectation, outcome) of
         (Left reason, Left err)
@@ -925,6 +481,10 @@ matchesException reason err = any (`elem` Text.splitOn "|" reason) (names err)
       SystemCallFailed{} -> block "SYSTEM_CONTRACT_CALL_FAILED"
       BadDeposit _ -> block "INVALID_DEPOSIT_EVENT_LAYOUT"
       BadRequests _ -> block "INVALID_REQUESTS"
+      BadAccessListOrder -> block "INCORRECT_BLOCK_FORMAT"
+      BadAccessList{} -> block "INVALID_BLOCK_ACCESS_LIST"
+      BadAccessListHash{} -> block "INVALID_BAL_HASH"
+      AccessListLimitExceeded{} -> block "BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED"
       BadWithdrawalsRoot -> block "INVALID_WITHDRAWALS_ROOT"
       BadGasUsed{} -> block "INVALID_GAS_USED"
       BadBlobGasUsed{} -> block "INCORRECT_BLOB_GAS_USED"

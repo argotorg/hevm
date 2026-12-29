@@ -1,6 +1,6 @@
 module EVM.Transaction where
 
-import EVM (accountEmpty, ceilDiv, codeEmpty, collision, initialContract, initCodeLimit,
+import EVM (accessAndBurn, accountEmpty, ceilDiv, codeEmpty, collision, initialContract, initCodeLimit,
             isCreation, isPrecompileAddr', recordTransfer, vmError)
 import EVM.Blob (gasPerBlob, maxBlobsPerTx)
 import EVM.Concrete qualified as Concrete
@@ -26,7 +26,7 @@ import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Control.Monad (foldM_, guard, mfilter, unless, when)
 import Control.Monad.Except (ExceptT, runExceptT, throwError)
-import Control.Monad.ST (RealWorld, ST)
+import Control.Monad.ST (RealWorld, ST, stToIO)
 import Control.Monad.State.Strict (State, execStateT, get, gets, modify', runState)
 import Data.Word (Word8, Word64)
 import GHC.Generics (Generic)
@@ -501,7 +501,7 @@ chargeState amount = do
 
 readPreparationAccount :: Expr EAddr -> Preparation Contract
 readPreparationAccount addr = do
-  modify' $ \vm -> vm & #tx % #preparationReads %~ Set.insert addr
+  modify' $ \vm -> vm & #tx % #accountReads %~ Set.insert addr
                       & #tx % #subState % #accessedAddresses %~ Set.insert addr
   gets (view (#env % #contracts % accountAt addr))
 
@@ -534,7 +534,10 @@ applyAuthorization :: AuthorityCharges -> Authorization -> Preparation Authority
 applyAuthorization paid auth = validateAuthorization auth >>= \case
   Nothing -> pure paid
   Just (addr, old) -> do
-    when (accountEmpty old) $ chargeState StateGas.newAccountCost
+    -- EELS account_exists tests trie membership, not liveness.
+    -- An explicitly allocated empty authority already owns a leaf.
+    exists <- gets (Map.member addr . (.env.contracts))
+    unless exists $ chargeState StateGas.newAccountCost
     unless (Set.member addr paid.paidWrites) $
       gets (.block.schedule.g_account_write) >>= chargeExecution
     -- Remember a pre-existing indicator even when the first successful
@@ -590,7 +593,7 @@ prepareFrame auths charged =
   case runState (runExceptT prepare) charged of
     (Left err, failed) -> execStateT (vmError err) $
       charged & #tx % #txReversion .~ charged.env.contracts
-              & #tx % #preparationReads .~ failed.tx.preparationReads
+              & #tx % #accountReads .~ failed.tx.accountReads
     (Right (), ready) -> pure $ startExecution ready
   where
     prepare = do
@@ -606,7 +609,7 @@ initCheckedTx :: CheckedTx -> VM Concrete -> ST RealWorld (VM Concrete)
 initCheckedTx checked vm =
   prepareFrame (authorizations checked.transaction.txtype) $
     chargeTx checked.blobCharge vm
-      & #tx % #preparationReads .~ Set.fromList [vm.tx.origin, vm.block.coinbase]
+      & #tx % #accountReads .~ Set.fromList [vm.tx.origin, vm.block.coinbase]
 
 -- System calls share top-level warmth and delegation costs, but have
 -- neither a sender deposit nor an implicit read of the system address.
@@ -614,6 +617,33 @@ initSystemCall :: VM Concrete -> ST RealWorld (VM Concrete)
 initSystemCall vm = prepareFrame [] $
   vm & #tx % #isSystem .~ True
      & #tx % #subState % #touchedAccounts .~ []
+
+-- | Standalone call to a fetched account. As in loadDestination, charge
+-- before reading the implementation, and follow exactly one designation.
+initRpcTx :: VMOps t => (Addr -> IO Contract) -> VM t -> IO (VM t)
+initRpcTx fetch vm
+  | not vm.tx.isCreate, Just addr <- delegationTarget destination = do
+      let target = LitAddr addr
+          -- On OOG revert to sender setup, before the value transfer.
+          snapshot = (chargeTx 0 vm).env.contracts
+      metered <- stToIO $ execStateT (accessAndBurn target 0 (pure ())) $
+        vm & #tx % #txReversion .~ snapshot
+      case metered.result of
+        Just _ -> pure metered
+        Nothing -> do
+          -- A delegated precompile executes empty bytes. Keep any loaded
+          -- account metadata without requesting it solely to read code.
+          implementation <- if isPrecompileAddr' addr || target == vm.tx.toAddr
+            then pure $ view (accountAt target) vm.env.contracts
+            else fetch addr
+          let code = if isPrecompileAddr' addr then newAccount.code else implementation.code
+          pure $ initTx $ metered
+            & #env % #contracts % at target .~ Just implementation
+            & #state % #callEnv % #codeContract .~ target
+            & #state % #code .~ code
+  | otherwise = pure $ initTx vm
+  where
+    destination = view (accountAt vm.tx.toAddr) vm.env.contracts
 
 -- | An already configured VM without a signed transaction envelope.
 -- makeVm may have installed the initcode itself at the deployment address.
@@ -633,7 +663,7 @@ chargeTx blobCharge vm =
   let deposit = vm.tx.gasprice * into vm.tx.gaslimit + blobCharge
       pay = over #nonce (fmap (+ 1)) . over #balance (`Expr.sub` Lit deposit)
   in vm & #env % #contracts %~
-       (Map.adjust pay vm.tx.origin . touchAccount vm.tx.origin . touchAccount vm.block.coinbase)
+       (Map.adjust pay vm.tx.origin . touchAccount vm.tx.origin)
 
 -- | The frame's rollback preserves authorizations, but not deployment
 -- or value transfer.

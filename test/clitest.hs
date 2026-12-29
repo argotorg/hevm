@@ -15,17 +15,22 @@ import System.Process (readProcessWithExitCode, readCreateProcessWithExitCode, p
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode(..))
 import Control.Monad (forM_)
+import Data.ByteString qualified as BS
+import Data.Map.Strict qualified as Map
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import Data.List.Split (splitOn)
 import Data.Text qualified as T
 import Data.String.Here
+import System.FilePath ((</>))
 import System.IO.Temp
 import System.Directory (doesFileExist, listDirectory, removeFile)
 
+import EVM.FeeSchedule (feeSchedule)
+import EVM.Fetch qualified as Fetch
 import EVM.Solidity
 import EVM.Types qualified as Types
 import EVM.Types (Op, GenericOp(..), Expr(Lit, LitByte))
-import EVM.Assembler (assemble)
+import EVM.Assembler (assemble, assembleBytes)
 import Text.Printf (printf)
 import EVM.Effects
 import EVM.Test.Utils
@@ -66,6 +71,29 @@ dumpedQueries :: IO [FilePath]
 dumpedQueries = filter isQuery <$> listDirectory "."
   where isQuery f = "query-" `isPrefixOf` f && ".smt2" `isSuffixOf` f
 
+-- A fixed block and the exact accounts and slots available to each test.
+-- An unexpected fetch (e.g. following a second pointer) cannot reach a node.
+withDesignation :: Types.Addr -> Maybe BS.ByteString -> (FilePath -> IO ()) -> IO ()
+withDesignation target code act = withSystemTempDirectory "hevm-designation" $ \dir -> do
+  let account bs balance = Fetch.RPCContract (Types.ByteStringS bs) 1 balance Nothing
+      accounts = Map.fromList $ (0xaaa, account (designation target) 9) :
+        [(target, account bs 100) | Just bs <- [code]]
+      block = Types.Block (Types.LitAddr 0xcc) (Lit 2) (Lit 1) (Just (Lit 1)) (Lit 0)
+                30000000 (Lit 0) (Lit 1) 65536 feeSchedule
+  Fetch.saveCache dir 1 $ Fetch.FetchCache accounts (Map.singleton (0xaaa, 0) 42) (Map.singleton 1 block)
+  act dir
+
+designation :: Types.Addr -> BS.ByteString
+designation target = "\xef\x01\x00" <> Types.word160Bytes target
+
+rpcCommand :: FilePath -> String -> String -> [String] -> IO (ExitCode, String)
+rpcCommand dir cmd addr args = do
+  let opts = ["run", "exe:hevm", "--", cmd, "--rpc", "http://127.0.0.1:1", "--cache-dir", dir,
+              "--block", "1", "--address", addr] <> args
+  (status, out, err) <- readProcessWithExitCode "cabal" opts ""
+  err `shouldNotContain` "CallStack"
+  pure (status, out)
+
 main :: IO ()
 main = do
   hspec $
@@ -85,6 +113,97 @@ main = do
         exitCode `shouldBe` ExitSuccess
         stdout `shouldContain` ("Return: 0x" <> replicate 64 '0')
         stderr `shouldNotContain` "CallStack"
+
+      describe "RPC designation" $ do
+        it "jumps in the implementation, but reads the authority's address, balance, storage and EXTCODE*" $ do
+          let code = assembleBytes
+                [ OpPush (Lit 4), OpJump, OpStop, OpJumpdest
+                , OpAddress, OpPush0, OpMstore, OpSelfbalance, OpPush (Lit 32), OpMstore
+                , OpPush0, OpSload, OpPush (Lit 64), OpMstore, OpCodesize, OpPush (Lit 96), OpMstore
+                , OpAddress, OpExtcodesize, OpPush (Lit 128), OpMstore
+                , OpAddress, OpExtcodehash, OpPush (Lit 160), OpMstore
+                , OpPush (Lit 23), OpPush0, OpPush (Lit 192), OpAddress, OpExtcodecopy
+                , OpPush (Lit 1), OpPush0, OpPush (Lit 224), OpCodecopy
+                , OpPush (Lit 256), OpPush0, OpReturn ]
+              marker = designation 0xbbb
+              expected = foldMap Types.word256Bytes [0xaaa, 10, 42, fromIntegral (BS.length code), 23, Types.keccak' marker]
+                <> Types.padRight 32 marker <> Types.padRight 32 (BS.take 1 code)
+          withDesignation 0xbbb (Just code) $ \dir -> do
+            (status, out) <- rpcCommand dir "exec" "0xaaa" ["--value", "1"]
+            status `shouldBe` ExitSuccess
+            out `shouldContain` ("Return: 0x" <> Types.bsToHex expected)
+
+        it "charges one cold or warm resolution and leaves the implementation warm for BALANCE" $ do
+          withDesignation 0xbbb (Just $ assembleBytes [OpPush (Lit 0xbbb), OpBalance, OpStop]) $ \dir ->
+            forM_ [([], 3103 :: Int), (["--coinbase", "0xbbb"], 203)] $ \(opts, gas) -> do
+              let run n = rpcCommand dir "exec" "0xaaa" (opts <> ["--gas", show n])
+              (exact, _) <- run gas
+              exact `shouldBe` ExitSuccess
+              (short, err) <- run (gas - 1)
+              short `shouldBe` ExitFailure 2
+              err `shouldContain` "OutOfGas 99 100"
+
+        it "does not fetch past the gas gate or a second pointer, and accepts empty targets" $ do
+          withDesignation 0xbbb Nothing $ \dir -> do
+            (short, err) <- rpcCommand dir "exec" "0xaaa" ["--gas", "2999"]
+            short `shouldBe` ExitFailure 2
+            err `shouldContain` "OutOfGas 2999 3000"
+          withDesignation 0xbbb (Just (designation 0xccc)) $ \dir -> do
+            (failed, err) <- rpcCommand dir "exec" "0xaaa" []
+            failed `shouldBe` ExitFailure 2
+            err `shouldContain` "UnrecognizedOpcode 239"
+          withDesignation 0xaaa Nothing $ \dir -> do
+            (failed, err) <- rpcCommand dir "exec" "0xaaa" ["--gas", "100"]
+            failed `shouldBe` ExitFailure 2
+            err `shouldContain` "UnrecognizedOpcode 239"
+          withDesignation 0xbbb (Just mempty) $ \dir -> do
+            (exact, _) <- rpcCommand dir "exec" "0xaaa" ["--gas", "3000"]
+            exact `shouldBe` ExitSuccess
+
+        it "runs identity directly but not through a designation" $ do
+          let args = ["--gas", "100", "--calldata", "aabb"]
+          withDesignation 4 Nothing $ \dir -> do
+            (status, out) <- rpcCommand dir "exec" "0xaaa" args
+            status `shouldBe` ExitSuccess
+            lines out `shouldContain` ["\"Return: 0x\""]
+          withDesignation 4 (Just mempty) $ \dir -> do
+            (status, out) <- rpcCommand dir "exec" "4" args
+            status `shouldBe` ExitSuccess
+            out `shouldContain` "Return: 0xaabb"
+
+        it "explores and replays the implementation with authority storage and code identity" $ do
+          -- INVALID iff calldata[0:32] == SLOAD(0) and EXTCODESIZE(ADDRESS) == 23.
+          let code = assembleBytes
+                [ OpPush0, OpCalldataload, OpPush0, OpSload, OpEq
+                , OpAddress, OpExtcodesize, OpPush (Lit 23), OpEq, OpAnd
+                , OpPush (Lit 15), OpJumpi, OpStop, OpJumpdest, OpInvalid ]
+          withDesignation 0xbbb (Just code) $ \dir ->
+            forM_ [[], ["--origin", "0xaaa"]] $ \opts -> do
+              (status, out) <- rpcCommand dir "symbolic" "0xaaa" opts
+              status `shouldBe` ExitFailure 1
+              out `shouldContain` "[validated]"
+              out `shouldContain` (replicate 62 '0' <> "2a")
+
+        it "leaves raw --code, --code-file and creation tests alone" $ do
+          withDesignation 0xbbb Nothing $ \dir -> do
+            let file = dir </> "raw.hex"
+            writeFile file (Types.bsToHex (designation 0xbbb))
+            (failed, err) <- rpcCommand dir "exec" "0xaaa" ["--code-file", file]
+            failed `shouldBe` ExitFailure 2
+            err `shouldContain` "UnrecognizedOpcode 239"
+            (collision, msg) <- rpcCommand dir "exec" "0xaaa" ["--create"]
+            collision `shouldBe` ExitFailure 2
+            msg `shouldContain` "AddressCollision"
+            (status, out) <- rpcCommand dir "symbolic" "0xaaa" ["--code", "fe"]
+            status `shouldBe` ExitFailure 1
+            out `shouldContain` "[validated]"
+
+        it "allows a code override on a fetched account without code" $ do
+          withDesignation 0xbbb (Just mempty) $ \dir -> do
+            let code = asmHex [OpSelfbalance, OpPush0, OpMstore, OpPush (Lit 32), OpPush0, OpReturn]
+            (status, out) <- rpcCommand dir "exec" "0xbbb" ["--code", code]
+            status `shouldBe` ExitSuccess
+            out `shouldContain` ("Return: 0x" <> replicate 62 '0' <> "64")
 
       it "SLOTNUM uses the validated CLI slot independently of timestamp" $ do
         let code = asmHex [OpSlotnum, OpPush0, OpMstore, OpPush (Lit 32), OpPush0, OpReturn]

@@ -28,7 +28,7 @@ import Control.Concurrent.STM.TVar (newTVarIO)
 import Control.Monad (forM, forM_)
 import Control.Monad.ST (stToIO)
 import Data.IORef (IORef, newIORef, readIORef, atomicModifyIORef')
-import Control.Monad.State.Strict (execStateT, execState, get, put, liftIO, modify)
+import Control.Monad.State.Strict (execStateT, liftIO, modify)
 import Data.List (partition, sortOn)
 import Data.Map qualified as Map
 import Data.Maybe (catMaybes, mapMaybe)
@@ -42,10 +42,9 @@ import Data.Word (Word8, Word64)
 import Data.Tree.Zipper qualified as Zipper
 import Optics.Core
 import Optics.State
-import Optics.State.Operators
 import Witch (into)
 
-import EVM (clearTStorages, loadContract, resetState, pushTrace)
+import EVM (resetCallState, resetState, pushTrace)
 import EVM.ABI (Sig(..), callSig)
 import EVM.Effects
 import EVM.Expr (maybeLitByteSimp, simplifyProp)
@@ -249,21 +248,8 @@ startNoCall timestamp blockNumber = do
 -- | Initialize call value before transferring funds. The caller must ensure
 -- a normal transfer is affordable; symbolic transitions add that constraint.
 startCallWithValue :: VMOps t => Expr EAddr -> Expr EAddr -> Word64 -> Expr EWord -> ValueTransfer -> Text -> (Expr Buf, [Prop]) -> EVM t ()
-startCallWithValue target caller gas value transfer entry (cd, props) = do
-  resetState
-  clearTStorages
-  -- loop bounds count visits within one transaction
-  assign (#exploration % #iterations) mempty
-  assign (#exploration % #pathsVisited) mempty
-  assign (#exploration % #exploreDepth) 0
-  assign (#tx % #subState) (SubState mempty mempty mempty mempty mempty mempty)
-  assign (#tx % #isCreate) False
-  execState (loadContract target) <$> get >>= put
-  assign (#state % #callEnv % #calldata) cd
-  #constraints %= (<> props)
-  assign (#state % #callEnv % #caller) caller
-  assign (#state % #callEnv % #callvalue) value
-  assign (#state % #gas) (toGas gas)
+startCallWithValue target caller gas value transfer entry cd = do
+  resetCallState target caller gas value cd
   pushTrace (EntryTrace entry)
   modify $ \vm -> case transfer of
     TransferValue -> initTx vm
@@ -392,7 +378,7 @@ nextStatesWithProgress around solvers post fetcher iterConf conf senders targets
         origin = if conf.callerIsOrigin then caller else st.vm.tx.origin
         value = if conf.maxValue == 0 then Lit 0 else Var ("value" <> n)
         balance = view (accountAt origin % #balance) st.vm.env.contracts
-        gasCost = Lit (st.vm.tx.gasprice * into st.vm.tx.gaslimit)
+        gasCost = Lit (st.vm.tx.gasprice * into conf.gas)
         valueProps = [PLEq value (Lit conf.maxValue)] <>
           [p | conf.maxValue /= 0 && conf.valueTransfer == TransferValue
              , p <- [PLEq gasCost balance, PLEq value (Expr.sub balance gasCost)]]

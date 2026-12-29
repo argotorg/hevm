@@ -30,16 +30,19 @@ contract UnresolvedTargetTest {
     bool public constant IS_TEST = true;
     Counter counter;
     address unknown;
+    address fromConstructor = deployUnknown();
 
     function setUp() public {
         counter = new Counter();
         Prank(address(uint160(uint256(keccak256("hevm cheat code"))))).prank(msg.sender);
         new Counter();
+        unknown = deployUnknown();
+    }
+
+    function deployUnknown() private returns (address deployed) {
         // Deploy a single STOP. There is no Solidity artifact for this runtime.
         bytes memory init = hex"6001600c60003960016000f300";
-        address deployed;
         assembly { deployed := create(0, add(init, 32), mload(init)) }
-        unknown = deployed;
     }
 
     function invariant_hold() public pure {}
@@ -55,8 +58,9 @@ contract ExplicitTargetTest is UnresolvedTargetTest {
 
 contract ExcludedTargetTest is UnresolvedTargetTest {
     function excludeContracts() public view returns (address[] memory targets) {
-        targets = new address[](1);
+        targets = new address[](2);
         targets[0] = unknown;
+        targets[1] = fromConstructor;
     }
 }
 

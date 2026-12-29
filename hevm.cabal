@@ -115,6 +115,7 @@ library
     EVM.Blob,
     EVM.Block,
     EVM.Block.Header,
+    EVM.BlockAccessList,
     EVM.Commitments,
     EVM.Concrete,
     EVM.Dapp,
@@ -348,6 +349,7 @@ test-suite test
     EVM.CodeSizeTests
     EVM.SlotNumberTests
     EVM.Block.HeaderTests
+    EVM.BlockAccessListTests
     EVM.Test.BlockExpectationsTests
     EVM.Equivalence.EquivalenceTests
     EVM.Equivalence.EquivFuzz
@@ -374,6 +376,7 @@ test-suite test
     EVM.Test.FoundryTests
     EVM.Invariant.InvariantTests
     EVM.Invariant.DriverTests
+    EVM.Invariant.CallTests
     EVM.Invariant.DriverFuzz
     EVM.Test.Asm
     EVM.Debugger.DebuggerTests
@@ -382,6 +385,7 @@ test-suite test
     EVM.Test.Helpers
     EVM.Encoding.CommitmentTests
     EVM.Encoding.EncodingTests
+    EVM.FactoryTests
     EVM.RequestsTests
     EVM.StateGasTests
     EVM.StorageGasTests

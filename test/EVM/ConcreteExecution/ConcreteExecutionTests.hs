@@ -438,6 +438,10 @@ delegationTests = testGroup "EIP-7702 delegated calls"
         case result.result of
           Just (VMFailure (OutOfGas _ _)) -> pure ()
           other -> assertFailure ("expected OOG, got " <> show other)
+        -- A failed delegation access records just the authority. A
+        -- failure at the first gate does not even read the authority.
+        length result.tx.accountReads @?= if gas < 3000 then 0 else 1
+        (authority `elem` result.tx.accountReads) @?= (gas >= 3000)
   , testCase "missing sender does not restart checks at the warm price" $ do
       vm <- message 0xf1 [1] (accounts mempty) 20000
       result <- finish vm { state = vm.state { prank = noPrank { overrideCaller = Just (LitAddr 0xff) } } }
@@ -449,6 +453,7 @@ delegationTests = testGroup "EIP-7702 delegated calls"
       let signer = result.env.contracts Map.! authority
       signer.storage @?= ConcreteStore mempty
       signer.balance @?= Lit 0
+      assertBool "reverted SSTORE lost its read" $ (authority, 0) `elem` result.tx.slotReads
       forM_ [authority, LitAddr implementation] $ \addr ->
         assertBool "call access was rolled back" (addr `elem` result.tx.subState.accessedAddresses)
   , testCase "a second designation is invalid code, not another hop" $ do
