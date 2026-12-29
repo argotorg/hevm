@@ -38,6 +38,7 @@ import Prelude hiding (Foldable(..))
 
 import EVM (initialContract, unknownContract)
 import EVM.ABI
+import EVM.Blob qualified as Blob
 import EVM.FeeSchedule (feeSchedule)
 import EVM.Format (hexText)
 import EVM.SMT
@@ -50,6 +51,7 @@ import Optics.Core
 import GHC.Generics (Generic)
 import System.FilePath ((</>))
 import System.Directory (createDirectoryIfMissing, doesFileExist, renameFile)
+import Numeric (readHex)
 import System.IO (openTempFile, hClose)
 import Data.Aeson.Encode.Pretty (encodePretty)
 import qualified Data.ByteString.Lazy as BSL
@@ -256,6 +258,16 @@ parseBlock j = do
   timestamp  <- Lit . readText <$> j ^? key "timestamp" % _String
   number     <- Lit . readText <$> j ^? key "number" % _String
   gasLimit   <- readText <$> j ^? key "gasLimit" % _String
+  excess <- case j ^? key "excessBlobGas" of
+    Nothing -> Just 0
+    Just (String x) -> do
+      digits <- T.stripPrefix "0x" x
+      -- Bound the quantity before parsing as uint64, which would wrap.
+      if T.length digits > 16 then Nothing else case readHex (unpack digits) of
+        [(n, "")] -> Just n
+        _ -> Nothing
+    _ -> Nothing
+  blobFee <- either (const Nothing) Just (Blob.blobBaseFee Blob.osakaBlobSchedule excess)
   let
    baseFee = readText <$> j ^? key "baseFeePerGas" % _String
    -- It seems unclear as to whether this field should still be called mixHash or renamed to prevRandao
@@ -270,10 +282,10 @@ parseBlock j = do
      (Nothing, Just _, Just d) -> d
      _ -> internalError "block contains both difficulty and prevRandao"
   -- default codesize, default gas limit, default feescedule
-  pure $ Block coinbase timestamp number (Lit prd) gasLimit (Lit (fromMaybe 0 baseFee)) 0xffffffff feeSchedule
+  pure $ Block coinbase timestamp number (Lit prd) gasLimit (Lit (fromMaybe 0 baseFee)) (Lit blobFee) 0xffffffff feeSchedule
 
 instance ToJSON Block where
-  toJSON (Block coinbase timestamp number prevRandao gaslimit baseFee maxCodeSize _) =
+  toJSON (Block coinbase timestamp number prevRandao gaslimit baseFee blobBaseFee maxCodeSize _) =
     object
       [ "coinbase" .= unExpr coinbase
       , "timestamp" .= unExpr2 timestamp
@@ -281,6 +293,7 @@ instance ToJSON Block where
       , "prevRandao" .= unExpr2 prevRandao
       , "gaslimit" .= gaslimit
       , "baseFee" .= unExpr2 baseFee
+      , "blobBaseFee" .= unExpr2 blobBaseFee
       , "maxCodeSize" .= maxCodeSize
       ]
     where
@@ -300,6 +313,7 @@ instance FromJSON Block where
       <*> (Lit <$> v .: "prevRandao")
       <*> v .: "gaslimit"
       <*> (Lit <$> v .: "baseFee")
+      <*> (Lit <$> v .:? "blobBaseFee" .!= 1)
       <*> v .: "maxCodeSize"
       <*> pure feeSchedule
 

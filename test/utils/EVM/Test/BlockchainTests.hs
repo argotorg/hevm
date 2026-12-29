@@ -7,8 +7,8 @@ Keep the large JSON files alive only while their tests are running.
 -}
 module EVM.Test.BlockchainTests (prepareTests, allTestCases) where
 
-import EVM (initialContract, makeVm, setEIP4788Storage, setEIP2935Storage)
-import EVM.Concrete qualified as EVM
+import EVM (defaultVMOpts, initialContract, makeVm, setEIP4788Storage, setEIP2935Storage)
+import EVM.Blob qualified as Blob
 import EVM.Effects
 import EVM.Expr (maybeLitAddrSimp)
 import EVM.FeeSchedule (feeSchedule)
@@ -25,17 +25,17 @@ import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.:), (.:?), FromJSON (..))
 import Data.Aeson qualified as JSON
 import Data.Aeson.Types qualified as JSON
-import Data.ByteString qualified as BS
+import Data.Bifunctor (first)
 import Data.Map (Map)
 import Data.Map qualified as Map
-import Data.Maybe (fromJust, fromMaybe, isNothing, listToMaybe)
+import Data.Maybe (fromJust, fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Word (Word64)
 import GHC.Generics (Generic)
 import System.Environment (getEnv)
 import System.FilePath ((</>), takeDirectory)
-import Witch (into, unsafeInto)
+import Witch (into)
 
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -62,6 +62,7 @@ data Block = Block
   , beaconRoot  :: W256
   , parentHash  :: W256
   , withdrawals :: [Withdrawal]
+  , excessBlobGas :: Word64
   } deriving Show
 
 data BlockchainContract = BlockchainContract
@@ -95,7 +96,8 @@ type BlockchainContracts = Map Addr BlockchainContract
 
 data Case = Case
   { vmOpts          :: VMOpts Concrete
-  , checkContracts  :: BlockchainContracts
+  , checkedTx       :: CheckedTx
+  , checkContracts  :: Map (Expr EAddr) Contract
   , expectedGasUsed :: Word64
   , testExpectation :: BlockchainContracts
   , caseWithdrawals :: [Withdrawal]
@@ -106,6 +108,8 @@ data BlockchainCase = BlockchainCase
   , pre     :: BlockchainContracts
   , post    :: BlockchainContracts
   , network :: Text
+  , chainId :: W256
+  , blobSchedules :: Map Text Blob.BlobSchedule
   } deriving Show
 
 data FixtureBlock = Valid Block | ExpectedInvalid String
@@ -150,7 +154,7 @@ enabledCases index = do
       count = sum . map Map.size . Map.elems
       skipped = count index - count enabled
   putStrLn $ show skipped <> " temporarily disabled blockchain tests"
-  unless (skipped == 5802) $ fail "Unexpected temporary exclusions"
+  unless (skipped == 4805) $ fail "Unexpected temporary exclusions"
   pure enabled
   where
     pending :: [Text]
@@ -158,13 +162,31 @@ enabledCases index = do
       [ "for_osaka/amsterdam/"
       , "for_osaka/cancun/eip1153_tstore/tstorage_clear_after_tx/"
       , "for_osaka/cancun/eip4788_beacon_root/beacon_root_contract/multi_block_beacon_root_timestamp_calls.json"
-      , "for_osaka/cancun/eip4844_blobs/blob_txs/"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/insufficient_balance_blob_tx.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/insufficient_balance_blob_tx_combinations.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/invalid_blob_hash_versioning_multiple_txs.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/invalid_blob_hash_versioning_single_tx.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/invalid_blob_tx_contract_creation.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/invalid_block_blob_count.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/invalid_normal_gas.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/invalid_tx_blob_count.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/invalid_tx_max_fee_per_blob_gas.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/sufficient_balance_blob_tx_pre_fund_tx.json"
       , "for_osaka/cancun/eip4844_blobs/blob_txs_full/"
       , "for_osaka/cancun/eip4844_blobs/blobhash_opcode/blobhash_invalid_blob_index.json"
       , "for_osaka/cancun/eip4844_blobs/blobhash_opcode/blobhash_multiple_txs_in_block.json"
       , "for_osaka/cancun/eip4844_blobs/blobhash_opcode/blobhash_scenarios.json"
-      , "for_osaka/cancun/eip4844_blobs/blobhash_opcode_contexts/blobhash_opcode_contexts.json"
-      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/correct_decreasing_blob_gas_costs.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/correct_increasing_blob_gas_costs.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_blob_gas_used_in_header.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_excess_blob_gas_above_target_change.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_excess_blob_gas_change.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_excess_blob_gas_target_blobs_increase_from_zero.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_negative_excess_blob_gas.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_non_multiple_excess_blob_gas.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_static_excess_blob_gas.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_static_excess_blob_gas_from_zero_on_blobs_above_target.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/invalid_zero_excess_blob_gas_in_header.json"
       , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/call_opcode_types.json"
       , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/external_vectors.json"
       , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/invalid_inputs.json"
@@ -217,13 +239,11 @@ enabledCases index = do
       , "for_osaka/mpt/storage_trie_structure/two_storage_tries_reshaped_same_block.json"
       , "for_osaka/mpt/storage_trie_structure/update_inline_leaf.json"
       , "for_osaka/mpt/withdrawals_trie_structure/"
-      , "for_osaka/osaka/eip7594_peerdas/"
+      , "for_osaka/osaka/eip7594_peerdas/max_blob_per_tx/invalid_max_blobs_per_tx.json"
       , "for_osaka/osaka/eip7825_transaction_gas_limit_cap/eip_mainnet/tx_gas_limit_cap_exceeded.json"
       , "for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_larger_than_block_gas_limit.json"
       , "for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_limit_cap_authorized_tx.json"
-      , "for_osaka/osaka/eip7918_blob_reserve_price/"
       , "for_osaka/osaka/eip7934_block_rlp_limit/"
-      , "for_osaka/osaka/eip7939_count_leading_zeros/count_leading_zeros/clz_from_set_code.json"
       , "for_osaka/osaka/eip7951_p256verify_precompiles/"
       , "for_osaka/paris/"
       , "for_osaka/ported_static/stCreateTest/create_transaction_high_nonce/"
@@ -235,7 +255,9 @@ enabledCases index = do
       , "for_osaka/ported_static/stEIP3607/transaction_colliding_with_non_empty_account_calls_itself/"
       , "for_osaka/ported_static/stEIP3607/transaction_colliding_with_non_empty_account_init_paris/"
       , "for_osaka/ported_static/stEIP3607/transaction_colliding_with_non_empty_account_send_paris/"
-      , "for_osaka/ported_static/stEIP4844_blobtransactions/"
+      , "for_osaka/ported_static/stEIP4844_blobtransactions/create_blobhash_tx/"
+      , "for_osaka/ported_static/stEIP4844_blobtransactions/empty_blobhash_list/"
+      , "for_osaka/ported_static/stEIP4844_blobtransactions/wrong_blobhash_version/"
       , "for_osaka/ported_static/stExample/invalid_tr/"
       , "for_osaka/ported_static/stSpecialTest/failed_tx_xcf416c53_paris/"
       , "for_osaka/ported_static/stTransactionTest/high_gas_price_paris/"
@@ -258,73 +280,49 @@ enabledCases index = do
       , "for_osaka/prague/eip7251_consolidations/consolidations_out_of_gas/"
       , "for_osaka/prague/eip7251_consolidations/modified_consolidation_contract/system_contract_errors.json"
       , "for_osaka/prague/eip7623_increase_calldata_cost/block_gas_limit/"
-      , "for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_3.json"
-      , "for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_4.json"
       , "for_osaka/prague/eip7685_general_purpose_el_requests/"
-      , "for_osaka/prague/eip7702_set_code_tx/gas/account_warming.json"
-      , "for_osaka/prague/eip7702_set_code_tx/gas/gas_cost.json"
-      , "for_osaka/prague/eip7702_set_code_tx/gas/intrinsic_gas_cost.json"
-      , "for_osaka/prague/eip7702_set_code_tx/gas/self_set_code_cost.json"
       , "for_osaka/prague/eip7702_set_code_tx/gas/tx_gas_limit_after_existing_authority_refund.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/address_from_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/authorization_reusing_nonce.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/call_into_chain_delegating_set_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/call_into_self_delegating_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/contract_create.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/creating_tx_to_contract_creator.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_and_set.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_and_set_preserves_storage.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_failing_tx.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_preserves_storage.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_storage_readable_in_later_tx.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_tx_to.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/empty_authorization_list.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/eoa_tx_after_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_chain_delegating_set_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_delegating_set_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_set_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/invalid_transaction_after_authorization.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/many_delegations.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/nonce_overflow_after_first_authorization.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/nonce_validity.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/reset_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/self_code_on_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/self_sponsored_set_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_address_and_authority_warm_state.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_address_and_authority_warm_state_call_types.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_all_invalid_authorization_tuples.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_call_set_code.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_from_account_with_non_delegating_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_max_depth_call_stack.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_first_valid_authorization_tuples_same_signer.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_first_invalid_same_signer.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_same_signer_increasing_nonce.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_same_signer_increasing_nonce_self_sponsored.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_account_deployed_in_same_tx.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_contract_creator.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_log.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_non_empty_storage_non_zero_nonce.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_precompile.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_precompile_not_enough_gas_for_precompile_execution.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_caller.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destruct.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destructing_account_deployed_in_same_tx.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_sstore.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_sstore_then_sload.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_system_contract.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_tstore_available_at_correct_address.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_tstore_reentry.json"
       , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_transaction_fee_validations.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_using_chain_specific_id.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_using_valid_synthetic_signatures.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/signature_s_out_of_range.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/tx_into_chain_delegating_set_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/tx_into_self_delegating_set_code.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/valid_tx_invalid_auth_signature.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/valid_tx_invalid_chain_id.json"
-      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/call_pointer_to_created_from_create_after_oog_call_again.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/call_to_precompile_in_pointer_context.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/contract_storage_to_pointer_with_storage.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/delegation_replacement_call_previous_contract.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/double_auth.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/gas_diff_pointer_vs_direct_call.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_call_followed_by_direct_call.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_contract_pointer_loop.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_measurements.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_normal.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_reentry.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_resets_an_empty_code_account_with_storage.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_reverts.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_to_pointer.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_to_precompile.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_to_static.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/pointer_to_static_reentry.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/precompile_call_from_delegated_frame.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/static_to_pointer.json"
       , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/balance_within_block.json"
       , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/large_amount.json"
       , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/many_withdrawals.json"
@@ -395,12 +393,70 @@ enabledCases index = do
         , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
         , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
         , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
-      , ("for_osaka/cancun/eip4788_beacon_root/beacon_root_contract/tx_to_beacon_root_contract.json",
-        [ "tx_type_3", "tx_type_4" ])
-      , ("for_osaka/cancun/eip4844_blobs/blobhash_opcode/blobhash_gas_cost.json",
-        [ "tx_type_3", "tx_type_4" ])
-      , ("for_osaka/cancun/eip4844_blobs/blobhash_opcode_contexts/blobhash_opcode_contexts_tx_types.json",
-        [ "tx_type_4" ])
+      , ("for_osaka/cancun/eip4844_blobs/blob_txs/valid_blob_tx_combinations.json",
+        [ "blobs_per_tx_(1,1)", "blobs_per_tx_(1,2)", "blobs_per_tx_(1,3)"
+        , "blobs_per_tx_(1,4)", "blobs_per_tx_(1,5)", "blobs_per_tx_(1,6)"
+        , "blobs_per_tx_(2,1)", "blobs_per_tx_(2,2)", "blobs_per_tx_(2,3)"
+        , "blobs_per_tx_(2,4)", "blobs_per_tx_(2,5)", "blobs_per_tx_(2,6)"
+        , "blobs_per_tx_(3,1)", "blobs_per_tx_(3,2)", "blobs_per_tx_(3,3)"
+        , "blobs_per_tx_(3,4)", "blobs_per_tx_(3,5)", "blobs_per_tx_(3,6)"
+        , "blobs_per_tx_(4,1)", "blobs_per_tx_(4,2)", "blobs_per_tx_(4,3)"
+        , "blobs_per_tx_(4,4)", "blobs_per_tx_(4,5)", "blobs_per_tx_(5,1)"
+        , "blobs_per_tx_(5,2)", "blobs_per_tx_(5,3)", "blobs_per_tx_(5,4)"
+        , "blobs_per_tx_(6,1)", "blobs_per_tx_(6,2)", "blobs_per_tx_(6,3)"
+        , "blobs_per_tx_(1,1,1)", "blobs_per_tx_(1,1,2)", "blobs_per_tx_(1,1,3)"
+        , "blobs_per_tx_(1,1,4)", "blobs_per_tx_(1,1,5)", "blobs_per_tx_(1,1,6)"
+        , "blobs_per_tx_(1,2,2)", "blobs_per_tx_(1,2,3)", "blobs_per_tx_(1,2,4)"
+        , "blobs_per_tx_(1,2,5)", "blobs_per_tx_(1,2,6)", "blobs_per_tx_(1,3,3)"
+        , "blobs_per_tx_(1,3,4)", "blobs_per_tx_(1,3,5)", "blobs_per_tx_(1,4,4)"
+        , "blobs_per_tx_(2,1,1)", "blobs_per_tx_(2,2,1)", "blobs_per_tx_(2,2,2)"
+        , "blobs_per_tx_(2,2,3)", "blobs_per_tx_(2,2,4)", "blobs_per_tx_(2,2,5)"
+        , "blobs_per_tx_(2,3,3)", "blobs_per_tx_(2,3,4)", "blobs_per_tx_(3,1,1)"
+        , "blobs_per_tx_(3,2,1)", "blobs_per_tx_(3,2,2)", "blobs_per_tx_(3,3,1)"
+        , "blobs_per_tx_(3,3,2)", "blobs_per_tx_(3,3,3)", "blobs_per_tx_(4,1,1)"
+        , "blobs_per_tx_(4,2,1)", "blobs_per_tx_(4,2,2)", "blobs_per_tx_(4,3,1)"
+        , "blobs_per_tx_(4,3,2)", "blobs_per_tx_(4,4,1)", "blobs_per_tx_(5,1,1)"
+        , "blobs_per_tx_(5,2,1)", "blobs_per_tx_(5,2,2)", "blobs_per_tx_(5,3,1)"
+        , "blobs_per_tx_(6,1,1)", "blobs_per_tx_(6,2,1)", "blobs_per_tx_(1,1,1,1)"
+        , "blobs_per_tx_(1,1,1,2)", "blobs_per_tx_(1,1,1,3)", "blobs_per_tx_(1,1,1,4)"
+        , "blobs_per_tx_(1,1,1,5)", "blobs_per_tx_(1,1,1,6)", "blobs_per_tx_(1,1,2,2)"
+        , "blobs_per_tx_(1,1,2,3)", "blobs_per_tx_(1,1,2,4)", "blobs_per_tx_(1,1,2,5)"
+        , "blobs_per_tx_(1,1,3,3)", "blobs_per_tx_(1,1,3,4)", "blobs_per_tx_(1,2,2,2)"
+        , "blobs_per_tx_(1,2,2,3)", "blobs_per_tx_(1,2,2,4)", "blobs_per_tx_(1,2,3,3)"
+        , "blobs_per_tx_(2,1,1,1)", "blobs_per_tx_(2,2,1,1)", "blobs_per_tx_(2,2,2,1)"
+        , "blobs_per_tx_(2,2,2,2)", "blobs_per_tx_(2,2,2,3)", "blobs_per_tx_(3,1,1,1)"
+        , "blobs_per_tx_(3,2,1,1)", "blobs_per_tx_(3,2,2,1)", "blobs_per_tx_(3,2,2,2)"
+        , "blobs_per_tx_(3,3,1,1)", "blobs_per_tx_(3,3,2,1)", "blobs_per_tx_(4,1,1,1)"
+        , "blobs_per_tx_(4,2,1,1)", "blobs_per_tx_(4,2,2,1)", "blobs_per_tx_(4,3,1,1)"
+        , "blobs_per_tx_(5,1,1,1)", "blobs_per_tx_(5,2,1,1)", "blobs_per_tx_(6,1,1,1)"
+        , "blobs_per_tx_(1,1,1,1,1)", "blobs_per_tx_(1,1,1,1,2)"
+        , "blobs_per_tx_(1,1,1,1,3)", "blobs_per_tx_(1,1,1,1,4)"
+        , "blobs_per_tx_(1,1,1,1,5)", "blobs_per_tx_(1,1,1,2,2)"
+        , "blobs_per_tx_(1,1,1,2,3)", "blobs_per_tx_(1,1,1,2,4)"
+        , "blobs_per_tx_(1,1,1,3,3)", "blobs_per_tx_(1,1,2,2,2)"
+        , "blobs_per_tx_(1,1,2,2,3)", "blobs_per_tx_(1,2,2,2,2)"
+        , "blobs_per_tx_(2,1,1,1,1)", "blobs_per_tx_(2,2,1,1,1)"
+        , "blobs_per_tx_(2,2,2,1,1)", "blobs_per_tx_(2,2,2,2,1)"
+        , "blobs_per_tx_(3,1,1,1,1)", "blobs_per_tx_(3,2,1,1,1)"
+        , "blobs_per_tx_(3,2,2,1,1)", "blobs_per_tx_(3,3,1,1,1)"
+        , "blobs_per_tx_(4,1,1,1,1)", "blobs_per_tx_(4,2,1,1,1)"
+        , "blobs_per_tx_(5,1,1,1,1)", "blobs_per_tx_(1,1,1,1,1,1)"
+        , "blobs_per_tx_(1,1,1,1,1,2)", "blobs_per_tx_(1,1,1,1,1,3)"
+        , "blobs_per_tx_(1,1,1,1,1,4)", "blobs_per_tx_(1,1,1,1,2,2)"
+        , "blobs_per_tx_(1,1,1,1,2,3)", "blobs_per_tx_(1,1,1,2,2,2)"
+        , "blobs_per_tx_(2,1,1,1,1,1)", "blobs_per_tx_(2,2,1,1,1,1)"
+        , "blobs_per_tx_(2,2,2,1,1,1)", "blobs_per_tx_(3,1,1,1,1,1)"
+        , "blobs_per_tx_(3,2,1,1,1,1)", "blobs_per_tx_(4,1,1,1,1,1)"
+        , "blobs_per_tx_(1,1,1,1,1,1,1)", "blobs_per_tx_(1,1,1,1,1,1,2)"
+        , "blobs_per_tx_(1,1,1,1,1,1,3)", "blobs_per_tx_(1,1,1,1,1,2,2)"
+        , "blobs_per_tx_(2,1,1,1,1,1,1)", "blobs_per_tx_(2,2,1,1,1,1,1)"
+        , "blobs_per_tx_(3,1,1,1,1,1,1)", "blobs_per_tx_(1,1,1,1,1,1,1,1)"
+        , "blobs_per_tx_(1,1,1,1,1,1,1,2)", "blobs_per_tx_(2,1,1,1,1,1,1,1)"
+        , "blobs_per_tx_(1,1,1,1,1,1,1,1,1)" ])
+      , ("for_osaka/cancun/eip4844_blobs/excess_blob_gas/correct_excess_blob_gas_calculation.json",
+        [ "parent_blobs_1", "parent_blobs_2", "parent_blobs_3", "parent_blobs_4"
+        , "parent_blobs_5", "parent_blobs_6", "parent_blobs_7", "parent_blobs_8"
+        , "parent_blobs_9" ])
       , ("for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/tx_entry_point.json",
         [ "-correct_proof-extra_gas]" ])
       , ("for_osaka/frontier/opcodes/blockhash/genesis_hash_available.json",
@@ -420,10 +476,9 @@ enabledCases index = do
       , ("for_osaka/frontier/validation/transaction/tx_nonce.json",
         [ "nonce_diff_1", "-nonce_diff_-" ])
       , ("for_osaka/istanbul/eip1344_chainid/chainid/chainid.json",
-        [ "typed_transaction_3", "typed_transaction_4" ])
+        [ "typed_transaction_4" ])
       , ("for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/transaction_gas_limit_cap.json",
-        [ "tx_gas_limit_cap_over0", "tx_gas_limit_cap_over1"
-        , "tx_gas_limit_cap_exceeds_maximum0", "tx_gas_limit_cap_exceeds_maximum1"
+        [ "tx_gas_limit_cap_exceeds_maximum0", "tx_gas_limit_cap_exceeds_maximum1"
         , "tx_gas_limit_cap_exceeds_maximum2", "tx_gas_limit_cap_exceeds_maximum3"
         , "tx_gas_limit_cap_exceeds_maximum4" ])
       , ("for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_limit_cap_access_list_with_diff_addr.json",
@@ -473,10 +528,6 @@ enabledCases index = do
       , ("for_osaka/prague/eip7251_consolidations/modified_consolidation_contract/extra_consolidations.json",
         [ "empty_request_list", "2_consolidation_requests", "3_consolidation_requests"
         , "4_consolidation_requests", "5_consolidation_requests" ])
-      , ("for_osaka/prague/eip7623_increase_calldata_cost/execution_gas/full_gas_consumption.json",
-        [ "type_3", "type_4" ])
-      , ("for_osaka/prague/eip7623_increase_calldata_cost/execution_gas/gas_consumption_below_data_floor.json",
-        [ "type_3", "type_4" ])
       , ("for_osaka/prague/eip7623_increase_calldata_cost/refunds/gas_refunds_from_data_floor.json",
         [ "refund_type_RefundType.AUTHORIZATION_EXISTING_AUTHORITY"
         , "refund_type_RefundType.STORAGE_CLEAR|AUTHORIZATION_EXISTING_AUTHORITY" ])
@@ -484,8 +535,70 @@ enabledCases index = do
         [ "insufficient_gas" ])
       , ("for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_1_type_2.json",
         [ "insufficient_gas" ])
-      , ("for_osaka/prague/eip7702_set_code_tx/calls/delegate_call_targets.json",
-        [ "delegate_True" ])
+      , ("for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_3.json",
+        [ "insufficient_gas" ])
+      , ("for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_4.json",
+        [ "insufficient_gas" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/gas/account_warming.json",
+        [ "single_valid_authorization_eoa_authority"
+        , "multiple_valid_authorizations_eoa_authority"
+        , "multiple_valid_authorizations_single_signer"
+        , "single_valid_re_authorization_eoa_authority"
+        , "multiple_authorizations_eoa_then_contract_authority"
+        , "single_valid_authorization_eoa_self_sponsored_authority"
+        , "multiple_valid_authorizations_eoa_self_sponsored_authority"
+        , "single_invalid_authorization_eoa_authority_multiple_signers_1"
+        , "single_invalid_authorization_eoa_authority_multiple_signers_2"
+        , "multiple_authorizations_eoa_self_sponsored_then_contract_authority" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/gas/gas_cost.json",
+        [ "many_valid_authorizations_single_signer"
+        , "single_valid_authorization_eoa_authority"
+        , "multiple_valid_authorizations_eoa_authority"
+        , "multiple_valid_authorizations_single_signer"
+        , "single_valid_re_authorization_eoa_authority"
+        , "multiple_authorizations_eoa_then_contract_authority"
+        , "single_valid_authorization_eoa_self_sponsored_authority"
+        , "multiple_valid_authorizations_eoa_self_sponsored_authority"
+        , "single_invalid_authorization_eoa_authority_multiple_signers_1"
+        , "single_invalid_authorization_eoa_authority_multiple_signers_2"
+        , "multiple_authorizations_eoa_self_sponsored_then_contract_authority" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/gas/intrinsic_gas_cost.json",
+        [ "valid_False", "many_valid_authorizations_single_signer"
+        , "single_valid_authorization_eoa_authority"
+        , "multiple_valid_authorizations_eoa_authority"
+        , "multiple_valid_authorizations_single_signer"
+        , "single_valid_re_authorization_eoa_authority"
+        , "multiple_authorizations_eoa_then_contract_authority"
+        , "single_valid_authorization_eoa_self_sponsored_authority"
+        , "multiple_valid_authorizations_eoa_self_sponsored_authority"
+        , "single_invalid_authorization_eoa_authority_multiple_signers_1"
+        , "single_invalid_authorization_eoa_authority_multiple_signers_2"
+        , "multiple_authorizations_eoa_self_sponsored_then_contract_authority" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing.json",
+        [ "-self_sponsored]", "-delegated_account-" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_tx_to.json",
+        [ "-self_sponsored]", "-delegated_account-" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_delegating_set_code.json",
+        [ "self_sponsored_tx", "one_wei_balance_authority" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_set_code.json",
+        [ "balance_1" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_set_code.json",
+        [ "balance_1" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/many_delegations.json",
+        [ "non_empty_balance" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/nonce_validity.json",
+        [ "nonce=2**64-2" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/self_code_on_set_code.json",
+        [ "balance_1" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destruct.json",
+        [ "balance_1" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destructing_account_deployed_in_same_tx.json",
+        [ "balance_1" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_sstore.json",
+        [ "self_sponsored_tx", "one_wei_balance_authority" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_system_contract.json",
+        [ "system_contract_0x00000000219ab540356cbb839cbe05303d7705fa"
+        , "system_contract_0x000f3df6d732807ef1319fb7b8bb8522d0beac02" ])
       , ("for_osaka/shanghai/eip3860_initcode/initcode/contract_creating_tx.json",
         [ "initcode_name_over_limit_ones", "initcode_name_over_limit_zeros" ])
       , ("for_osaka/shanghai/eip3860_initcode/initcode/gas_usage.json",
@@ -622,13 +735,20 @@ clearZeroStorage c = case c.storage of
   _ -> internalError "Internal Error: unexpected abstract store"
 
 instance FromJSON BlockchainCase where
-  parseJSON (JSON.Object v) = BlockchainCase
-    <$> v .: "blocks"
-    <*> parseContracts Pre v
-    <*> parseContracts Post v
-    <*> v .: "network"
-  parseJSON invalid =
-    JSON.typeMismatch "Blockchain test case" invalid
+  parseJSON = JSON.withObject "Blockchain test case" $ \v -> do
+    config <- v .: "config"
+    BlockchainCase
+      <$> v .: "blocks"
+      <*> parseContracts Pre v
+      <*> parseContracts Post v
+      <*> v .: "network"
+      <*> (config .: "chainid" >>= quantity)
+      <*> (config .: "blobSchedule" >>= traverse parseSchedule)
+    where
+      parseSchedule s = Blob.BlobSchedule
+        <$> (s .: "target" >>= quantity)
+        <*> (s .: "max" >>= quantity)
+        <*> (s .: "baseFeeUpdateFraction" >>= quantity)
 
 instance FromJSON Withdrawal where
   parseJSON (JSON.Object v) = do
@@ -659,10 +779,11 @@ instance FromJSON Block where
     beaconRoot <- fmap read <$> v' .:? "parentBeaconBlockRoot"
     parentHash <- wordField v' "parentHash"
     ws         <- v .:? "withdrawals"
+    excessBlobGas <- v' .: "excessBlobGas" >>= quantity
     pure $ Block { coinbase, difficulty, mixHash, gasLimit, gasUsed
                  , baseFee = fromMaybe 0 baseFee, number, timestamp
                  , txs, beaconRoot = fromMaybe 0 beaconRoot
-                 , parentHash, withdrawals = fromMaybe [] ws
+                 , parentHash, excessBlobGas, withdrawals = fromMaybe [] ws
                  }
   parseJSON invalid =
     JSON.typeMismatch "Block" invalid
@@ -674,134 +795,52 @@ parseContracts w v = v .: which >>= parseJSON
           Post -> "postState"
 
 fromBlockchainCase :: BlockchainCase -> Either String Case
-fromBlockchainCase (BlockchainCase blocks preState postState _) =
-  case blocks of
-    [Valid block] -> case block.txs of
-      [tx] | tx.txtype == EIP4844Transaction || tx.txtype == EIP7702Transaction ->
-        Left $ "Unsupported transaction: " <> show tx.txtype
-      [tx] -> fromBlockchainCase' block tx preState postState
-      [] -> Left "Unsupported empty block"
-      _ -> Left "Unsupported multi-transaction block"
-    _ | reason : _ <- [r | ExpectedInvalid r <- blocks] ->
-          Left $ "Unsupported expected-invalid block: " <> reason
-      | otherwise -> Left "Unsupported multi-block fixture"
+fromBlockchainCase bc = case bc.blocks of
+  [Valid block] -> case block.txs of
+    [tx] -> prepare bc block tx
+    [] -> Left "Unsupported empty block"
+    _ -> Left "Unsupported multi-transaction block"
+  _ | reason : _ <- [r | ExpectedInvalid r <- bc.blocks] ->
+        Left $ "Unsupported expected-invalid block: " <> reason
+    | otherwise -> Left "Unsupported multi-block fixture"
 
-maxCodeSize :: W256
-maxCodeSize = 24576
-
-fromBlockchainCase' :: Block -> Transaction
-                       -> BlockchainContracts -> BlockchainContracts
-                       -> Either String Case
-fromBlockchainCase' block tx preState postState =
-  let isCreate = isNothing tx.toAddr in
-  case (sender tx, checkTx tx block preState) of
-    (Nothing, _) -> Left "Unverified transaction signature"
-    (_, Nothing) -> Left "Transaction failed validation"
-    (Just origin, Just checkState) -> Right $ Case
-      (VMOpts
-       { contract       = EVM.initialContract theCode
-       , otherContracts = []
-       , calldata       = (cd, [])
-       , value          = Lit tx.value
-       , address        = toAddr
-       , caller         = LitAddr origin
-       , baseState      = EmptyBase
-       , origin         = LitAddr origin
-       , gas            = tx.gasLimit - txGasCost feeSchedule tx
-       , baseFee        = Lit block.baseFee
-       , priorityFee    = priorityFee tx block.baseFee
-       , gaslimit       = tx.gasLimit
-       , number         = Lit block.number
-       , timestamp      = Lit block.timestamp
-       , coinbase       = LitAddr block.coinbase
-       , prevRandao     = Lit block.mixHash
-       , maxCodeSize    = maxCodeSize
-       , blockGaslimit  = block.gasLimit
-       , gasprice       = effectiveGasPrice
-       , schedule       = feeSchedule
-       , chainId        = 1
-       , create         = isCreate
-       , txAccessList   = Map.mapKeys LitAddr (txAccessMap tx)
-       , allowFFI       = False
-       , freshAddresses = 0
-       , beaconRoot     = block.beaconRoot
-       , parentHash     = block.parentHash
-       , txdataFloorGas = txdataFloorGas feeSchedule tx
-       })
-      checkState
-      block.gasUsed
-      postState
-      block.withdrawals
-        where
-          toAddr = maybe (EVM.createAddress origin (fromJust senderNonce)) LitAddr (tx.toAddr)
-          senderNonce = (.nonce) <$> Map.lookup origin preState
-          toCode = Map.lookup toAddr (Map.mapKeys LitAddr preState)
-          theCode = if isCreate
-                    then InitCode tx.txdata mempty
-                    else RuntimeCode . ConcreteRuntimeCode $ case toCode of
-                      Nothing ->  ""
-                      Just (BlockchainContract (ByteStringS bs) _ _ _) -> bs
-          effectiveGasPrice = effectiveprice tx block.baseFee
-          cd = if isCreate
-               then mempty
-               else ConcreteBuf tx.txdata
-
-effectiveprice :: Transaction -> W256 -> W256
-effectiveprice tx baseFee = priorityFee tx baseFee + baseFee
-
-priorityFee :: Transaction -> W256 -> W256
-priorityFee tx baseFee = let
-    (txPrioMax, txMaxFee) = case tx.txtype of
-               EIP1559Transaction ->
-                 let maxPrio = fromJust tx.maxPriorityFeeGas
-                     maxFee = fromJust tx.maxFeePerGas
-                 in (maxPrio, maxFee)
-               _ ->
-                 let gasPrice = fromJust tx.gasPrice
-                 in (gasPrice, gasPrice)
-  in min txPrioMax (txMaxFee - baseFee)
-
-maxBaseFee :: Transaction -> W256
-maxBaseFee tx =
-  case tx.txtype of
-     EIP1559Transaction -> fromJust tx.maxFeePerGas
-     _ -> fromJust tx.gasPrice
-
-checkTx :: Transaction -> Block -> BlockchainContracts -> Maybe (BlockchainContracts)
-checkTx tx block prestate = do
-  validateTx tx block prestate
-  let initCodeSizeExceeded = isNothing tx.toAddr
-        && BS.length tx.txdata > (unsafeInto maxCodeSize * 2)
-  if initCodeSizeExceeded then mzero
-  else pure prestate
-
--- EIP-7825: Maximum transaction gas limit is 2^24
-maxTxGasLimit :: Word64
-maxTxGasLimit = 2 ^ (24 :: Int)
-
-validateTx :: Transaction -> Block -> BlockchainContracts -> Maybe ()
-validateTx tx block cs = do
-  origin <- sender tx
-  originBalance <- (.balance) <$> Map.lookup origin cs
-  originNonce <- (.nonce) <$> Map.lookup origin cs
-  let gasDeposit = (effectiveprice tx block.baseFee) * (into tx.gasLimit)
-  -- EIP-7825: Reject transactions exceeding max gas limit
-  if tx.gasLimit > maxTxGasLimit || tx.gasLimit < txGasCost feeSchedule tx then Nothing
-  else if gasDeposit + tx.value <= originBalance
-    && ((unsafeInto tx.nonce) == originNonce) && block.baseFee <= maxBaseFee tx
-  then Just ()
-  else Nothing
+prepare :: BlockchainCase -> Block -> Transaction -> Either String Case
+prepare bc block tx = do
+  let network = bc.network
+  schedule <- maybe (Left $ "Missing blob schedule for " <> Text.unpack network) Right $
+    Map.lookup network bc.blobSchedules
+  blobPrice <- Blob.blobBaseFee schedule block.excessBlobGas
+  let accounts = Map.mapKeys LitAddr $ Map.map makeContract bc.pre
+      context = TxContext
+        { chainId = bc.chainId
+        , schedule = feeSchedule
+        , maxCodeSize = 24576
+        , baseFee = block.baseFee
+        , blobPrice
+        , gasAvailable = block.gasLimit
+        , blobGasAvailable = Blob.gasPerBlob * schedule.maxBlobs
+        }
+      opts = defaultVMOpts
+        { baseFee = Lit context.baseFee
+        , blobBaseFee = Lit blobPrice
+        , chainId = context.chainId
+        , blockGaslimit = block.gasLimit
+        , number = Lit block.number
+        , timestamp = Lit block.timestamp
+        , coinbase = LitAddr block.coinbase
+        , prevRandao = Lit block.mixHash
+        , maxCodeSize = context.maxCodeSize
+        , beaconRoot = block.beaconRoot
+        , parentHash = block.parentHash
+        }
+  checked <- first show $ validateTransaction context accounts tx
+  pure $ Case (transactionOptions checked accounts opts) checked accounts block.gasUsed bc.post block.withdrawals
 
 vmForCase :: Case -> IO (VM Concrete)
 vmForCase x = do
   vm <- stToIO $ makeVm x.vmOpts
-    -- TODO: why do we override contracts here instead of using VMOpts otherContracts?
-    <&> set (#env % #contracts) (Map.mapKeys LitAddr $ Map.map makeContract x.checkContracts)
-    -- TODO: we need to call this again because we override contracts in the
-    -- previous line
-    <&> setEIP4788Storage x.vmOpts
-    <&> setEIP2935Storage x.vmOpts
-  pure $ initTx vm
+  pure $ initCheckedTx x.checkedTx $ setEIP2935Storage x.vmOpts $ setEIP4788Storage x.vmOpts $
+    set (#env % #contracts) x.checkContracts vm
 
 forceConcreteAddrs :: Map (Expr EAddr) Contract -> Map Addr Contract
 forceConcreteAddrs cs = Map.mapKeys

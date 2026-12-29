@@ -12,6 +12,7 @@ import Optics.State.Operators
 import Optics.Zoom
 
 import EVM.ABI
+import EVM.Blob (maxBlobsPerTx)
 import EVM.Expr (readStorage, concStoreContains, writeStorage, readByte, readWord, writeWord,
   writeByte, bufLength, indexWord, readBytes, copySlice, wordToAddr, maybeLitByteSimp, maybeLitWordSimp, maybeLitAddrSimp)
 import EVM.Expr qualified as Expr
@@ -88,6 +89,8 @@ defaultVMOpts = VMOpts
   , gas            = toGas maxBound
   , gaslimit       = maxBound
   , baseFee        = Lit 0
+  , blobBaseFee    = Lit 1
+  , txBlobHashes   = Just []
   , priorityFee    = 0
   , coinbase       = LitAddr 0
   , number         = Lit 0
@@ -173,6 +176,8 @@ makeVm o = do
       , value = o.value
       , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
       , isCreate = o.create
+      , txBlobHashes = o.txBlobHashes
+      , authorizationRefund = 0
       , txReversion = Map.fromList ((o.address,o.contract):o.otherContracts)
       , txdataFloorGas = o.txdataFloorGas
       }
@@ -240,6 +245,7 @@ makeVm o = do
       , maxCodeSize = o.maxCodeSize
       , gaslimit = o.blockGaslimit
       , baseFee = o.baseFee
+      , blobBaseFee = o.blobBaseFee
       , schedule = o.schedule
       }
 
@@ -835,12 +841,22 @@ exec1 conf = do
             next >> pushSym vm.block.baseFee
 
         OpBlobhash -> {-# SCC "OpBlobhash" #-}
-          stackOp1 g_verylow $ \_ -> literalWord 0
+          exprStackOp1 g_verylow $ \idx ->
+            let hashes = case (vm.tx.txBlobHashes, eqT @t @Symbolic) of
+                  (Just hs, _) -> map Lit hs
+                  (Nothing, Just Refl) ->
+                    [ ITE (Expr.lt (Lit (fromIntegral i)) BlobCount) (BlobHash i) (Lit 0)
+                    | i <- [0 .. maxBlobsPerTx - 1] ]
+                  (Nothing, Nothing) -> []
+                indexed = zip [0..] hashes
+                select (i, h) rest = ITE (Expr.eq idx (Lit i)) h rest
+            in case idx of
+              Lit i -> fromMaybe (Lit 0) (lookup i indexed)
+              _ -> foldr select (Lit 0) indexed
 
         OpBlobBaseFee -> {-# SCC "OpBlobBaseFee" #-}
-          -- the minimum blob base fee (EIP-4844), as we do not model excess blob gas
           limitStack 1 . burn g_base $
-            next >> push 1
+            next >> pushSym vm.block.blobBaseFee
 
         OpPop -> {-# SCC "OpPop" #-}
           case stk of
@@ -1332,7 +1348,7 @@ callChecks
   => Contract
   -> Gas t
   -> Expr EAddr
-  -> Expr EAddr
+  -> (Expr EAddr, Maybe Addr)
   -> Expr EWord
   -> Expr EWord
   -> Expr EWord
@@ -1351,7 +1367,7 @@ callChecks this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize x
 
 callChecks'
   :: forall (t :: VMType). (?op :: Word8, ?conf :: Config, VMOps t)
-  => Contract -> Gas t -> Expr EAddr -> Expr EAddr -> Expr EWord -> Expr EWord -> Expr EWord
+  => Contract -> Gas t -> Expr EAddr -> (Expr EAddr, Maybe Addr) -> Expr EWord -> Expr EWord -> Expr EWord
   -> Expr EWord -> Expr EWord -> [Operand t] -> (Gas t -> EVM t ()) -> EVM t ()
 callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs continue = do
   vm <- get
@@ -1361,7 +1377,6 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
       availableGas <- use (#state % #gas)
       let recipientExists = accountExists xContext vm
       let from = fromMaybe vm.state.callEnv.contract vm.state.prank.overrideCaller
-      fromBal <- preuse $ #env % #contracts % ix from % #balance
       costOfCall fees recipientExists xValue availableGas xGas xTo $ \cost gas' -> do
         let checkCallDepth =
               if length vm.frames >= 1024
@@ -1371,30 +1386,19 @@ callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize 
                 pushTrace $ ErrorTrace CallDepthLimitReached
                 next
               else continue (toGas gas')
-            checkBalance fb = burn (cost - gas') $
-              branch (?conf).maxDepth (Expr.gt xValue fb) $ \case
+        -- Fetch a missing sender without restarting the call: both account
+        -- accesses have already been priced and marked warm.
+        case xValue of
+          Lit 0 -> burn (cost - gas') checkCallDepth
+          _ -> fetchAccount from $ \sender ->
+            burn (cost - gas') $
+              branch (?conf).maxDepth (Expr.gt xValue sender.balance) $ \case
                 True -> do
                   assign' (#state % #stack) (literalWord 0 : xs)
                   assign (#state % #returndata) mempty
                   pushTrace $ ErrorTrace (BalanceTooLow xValue this.balance)
                   next
                 False -> checkCallDepth
-        case (fromBal, xValue) of
-          (_, Lit 0) -> burn (cost - gas') checkCallDepth
-          (Just fb, _) -> checkBalance fb
-          (Nothing, _) -> case from of
-            LitAddr _ -> do
-              -- A prank can introduce a new caller. Reuse the original fee
-              -- because costOfCall has already warmed the target.
-              let contract = case vm.config.baseState of
-                    AbstractBase -> unknownContract from
-                    EmptyBase -> emptyContract
-              (#env % #contracts) %= (Map.insert from contract)
-              checkBalance contract.balance
-
-            -- adding a symbolic address into the state here would be unsound (due to potential aliasing)
-            SymAddr _ -> unexpectedSymArg "Attempting to transfer eth from a symbolic address that is not present in the state" [from]
-            GVar _ -> internalError "Unexpected GVar"
 
 precompiledContract
   :: (?conf :: Config, ?op :: Word8, VMOps t)
@@ -1407,7 +1411,7 @@ precompiledContract
   -> [Operand t]
   -> EVM t ()
 precompiledContract this xGas precompileAddr recipient xValue inOffset inSize outOffset outSize xs
-  = callChecks this xGas (LitAddr recipient) (LitAddr precompileAddr) xValue inOffset inSize outOffset outSize xs $ \gas' ->
+  = callChecks this xGas (LitAddr recipient) (LitAddr precompileAddr, Nothing) xValue inOffset inSize outOffset outSize xs $ \gas' ->
     do
       -- a precompile call is the "next call" for a pending prank or expectRevert
       resetCaller <- use $ #state % #prank % #resetCaller
@@ -1806,7 +1810,9 @@ finalize :: VMOps t => EVM t ()
 finalize = do
   let
     revertContracts  = use (#tx % #txReversion) >>= assign (#env % #contracts)
-    revertSubstate   = assign (#tx % #subState) (SubState mempty mempty mempty mempty mempty mempty)
+    revertSubstate   = do
+      assign #logs []
+      assign (#tx % #subState) (SubState mempty mempty mempty mempty mempty mempty)
 
   addAliasConstraints
   use #result >>= \case
@@ -1831,7 +1837,11 @@ finalize = do
               UnknownCode _ -> internalError "cannot determine collision with unknown code"
             Nothing -> internalError "create transaction but no code found"
       -- For collision: burn all gas (failed CREATE consumes all gas)
-      when isCollision burnRemainingGas
+      when isCollision $ do
+        assign #result (Just (VMFailure AddressCollision))
+        burnRemainingGas
+        revertContracts
+        revertSubstate
       -- Only replace code if this is a creation tx, the contract exists,
       -- and it has InitCode (not RuntimeCode from a collision)
       let shouldReplaceCode = creation && not isCollision
@@ -3019,21 +3029,30 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
       assign' (#state % #stack) (literalWord 1 : xs)
       assign (#state % #returndata) mempty
       next
-  | otherwise =
-      callChecks this gasGiven xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs $
-        \xGas -> do
-          resetCaller <- use $ #state % #prank % #resetCaller
-          when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
-          vm0 <- get
-          fetchAccountWithFallback xTo (betterFallback xGas vm0) $ \target -> case target.code of
-              UnknownCode _ -> betterFallback xGas vm0 xTo
-              _ -> actualCall target xTo xGas vm0
+  | otherwise = fetchAccountWithFallback xTo betterFallback (dispatch xTo)
   where
-    betterFallback :: Gas t -> (VM t) -> Expr 'EAddr -> EVM t ()
-    betterFallback xGas vm0 addr = onlyDeployed (forceEAddrToEWord addr) (fallback . forceEWordToEAddr) $ \a -> do
-        let target = fromJust $ Map.lookup a vm0.env.contracts
-        actualCall target a xGas vm0
-    actualCall target addr xGas vm0 = do
+    checks addr delegated k =
+      callChecks this gasGiven xContext (addr, delegated) xValue xInOffset xInSize xOutOffset xOutSize xs $ \xGas -> do
+        resetCaller <- use $ #state % #prank % #resetCaller
+        when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
+        k xGas
+    betterFallback addr = onlyDeployed (forceEAddrToEWord addr)
+      (\_ -> checks addr Nothing (const (fallback addr))) $ \a -> fetchAccount a (dispatch a)
+    dispatch addr target = case target.code of
+      UnknownCode _ -> betterFallback addr
+      _ -> case delegationTarget target of
+        Nothing -> checks addr Nothing (actualCall target addr addr)
+        Just delegateAddr -> checks addr (Just delegateAddr) $ \xGas ->
+          -- EIP-7702: follow exactly one pointer. Keep the authority as
+          -- the call target, but use the implementation for code and jumps.
+          fetchAccount (LitAddr delegateAddr) $ \implementation ->
+            if isPrecompileAddr' delegateAddr
+              then actualCall emptyContract addr (LitAddr delegateAddr) xGas
+              else case implementation.code of
+                UnknownCode _ -> fallback (LitAddr delegateAddr)
+                _ -> actualCall implementation addr (LitAddr delegateAddr) xGas
+    actualCall target addr codeAddr xGas = do
+        vm0 <- get
         forwardGas xGas $ do
           calldata <- readMemory xInOffset xInSize
           abi <- maybeLitWordSimp . readBytes 4 (Lit 0) <$> readMemory xInOffset (Lit 4)
@@ -3073,7 +3092,7 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
             assign #memorySize 0
             assign #symMemorySize Nothing
             assign #returndata mempty
-            modifying' #callEnv $ \ctx -> ctx { codeContract = addr, calldata }
+            modifying' #callEnv $ \ctx -> ctx { codeContract = codeAddr, calldata }
             assign #prank noPrank
           continue addr
 
@@ -4278,6 +4297,15 @@ concreteFrameMemory :: EVM Concrete MutableMemory
 concreteFrameMemory = gets $ \vm -> case vm.state.memory of
   ConcreteMemory mem -> mem
 
+-- | The Osaka receipt and user charge include the calldata floor. Apply
+-- the refund cap before the floor, and subtract the final charge from
+-- the deposit rather than representing a negative refund as a Word64.
+chargedGas :: TxState -> Word64 -> Word64
+chargedGas tx gasRemaining =
+  let spent = tx.gaslimit - gasRemaining
+      refunds = tx.authorizationRefund + sum (snd <$> tx.subState.refunds)
+  in max tx.txdataFloorGas (spent - min (spent `quot` 5) refunds)
+
 instance VMOps Concrete where
   accessStackMemory offset size = accessLiteralMemoryRange offset (into size)
 
@@ -4381,14 +4409,17 @@ instance VMOps Concrete where
       initGas    = allButOne64th (availableGas - createCost)
 
   -- Gas cost function for CALL, transliterated from the Yellow Paper.
-  costOfCall (FeeSchedule {..}) recipientExists (forceLit -> xValue) availableGas xGas target continue = do
-    acc <- accessAccountForGas target
-    let call_base_gas = if acc then g_warm_storage_read else g_cold_account_access
-        c_new = if not recipientExists && xValue /= 0
+  costOfCall (FeeSchedule {..}) recipientExists (forceLit -> xValue) availableGas xGas (target, delegated) continue = do
+    let accessCost a = do
+          warm <- accessAccountForGas a
+          pure (if warm then g_warm_storage_read else g_cold_account_access)
+    call_base_gas <- accessCost target
+    delegation_gas <- maybe (pure 0) (accessCost . LitAddr) delegated
+    let c_new = if not recipientExists && xValue /= 0
               then g_newaccount
               else 0
         c_xfer = if xValue /= 0  then g_callvalue else 0
-        c_extra = call_base_gas + c_xfer + c_new
+        c_extra = call_base_gas + delegation_gas + c_xfer + c_new
     -- The caller must afford the full fee before a failed balance or depth
     -- check can return the stipend without ever entering a child frame.
     if availableGas < c_extra
@@ -4409,17 +4440,8 @@ instance VMOps Concrete where
     gasRemaining <- use (#state % #gas)
 
     let
-      gasUsedBeforeRefund = tx.gaslimit - gasRemaining
-      sumRefunds          = sum (snd <$> tx.subState.refunds)
-      cappedRefund        = min (quot gasUsedBeforeRefund 5) sumRefunds
-      gasUsedAfterRefund  = gasUsedBeforeRefund - cappedRefund
-      -- EIP-7623: Apply floor cost based on calldata tokens
-      gasUsed             = max gasUsedAfterRefund tx.txdataFloorGas
-      -- Adjust refund if floor kicks in
-      actualRefund        = if gasUsed > gasUsedAfterRefund
-                            then cappedRefund - (gasUsed - gasUsedAfterRefund)
-                            else cappedRefund
-      originPay    = (into $ gasRemaining + actualRefund) * tx.gasprice
+      gasUsed      = chargedGas tx gasRemaining
+      originPay    = into (tx.gaslimit - gasUsed) * tx.gasprice
       minerPay     = tx.priorityFee * (into gasUsed)
 
     modifying (#env % #contracts)

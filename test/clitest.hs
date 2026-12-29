@@ -86,6 +86,25 @@ main = do
         stdout `shouldContain` ("Return: 0x" <> replicate 64 '0')
         stderr `shouldNotContain` "CallStack"
 
+      it "blob-context" $ do
+        let hash = "01" <> replicate 62 'a'
+            code = asmHex [OpPush0, OpBlobhash, OpPush0, OpMstore, OpBlobBaseFee, OpPush (Lit 32), OpMstore,
+                           OpPush (Lit 64), OpPush0, OpReturn]
+            run args = readProcessWithExitCode "cabal" (["run", "exe:hevm", "--"] <> args) ""
+        (exitCode, stdout, _) <- run ["exec", "--code", code, "--blob-hashes", "0x" <> hash, "--blobbasefee", "7"]
+        exitCode `shouldBe` ExitSuccess
+        stdout `shouldContain` ("Return: 0x" <> hash <> replicate 63 '0' <> "7")
+        let invalidIfBlob = asmHex [OpPush0, OpBlobhash, OpPush (Lit 37), OpJumpi, OpStop, OpJumpdest, OpInvalid]
+        (unknown, model, _) <- run ["symbolic", "--code", invalidIfBlob]
+        unknown `shouldBe` ExitFailure 1
+        model `shouldContain` "BlobHash 0"
+        model `shouldContain` "[validated]"
+        (noBlobs, _, _) <- run ["symbolic", "--code", invalidIfBlob, "--blob-hashes", ""]
+        noBlobs `shouldBe` ExitSuccess
+        (badHash, _, err) <- run ["exec", "--code", code, "--blob-hashes", "0x01"]
+        badHash `shouldBe` ExitFailure 1
+        err `shouldContain` "32-byte hex hash"
+
       it "hevm symbolic tutorial works -- FAIL" $ do
         Just symbBin <- runApp $ solcRuntime (T.pack "MyContract") (T.pack [i|
           contract MyContract {

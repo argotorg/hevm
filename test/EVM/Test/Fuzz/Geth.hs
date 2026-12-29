@@ -114,17 +114,14 @@ mkTx :: TestCase -> Inputs -> EVM.Transaction.Transaction
 mkTx c i = EVM.Transaction.Transaction
   { txdata     = i.calldata
   , gasLimit = unsafeInto c.gasLimit
-  , gasPrice = Just 1
   , nonce    = 172
   , toAddr   = Just contractAddr
   , r        = 0
   , s        = 0
   , v        = 0
   , value    = i.callvalue
-  , txtype     = EVM.Transaction.EIP1559Transaction
+  , txtype   = EVM.Transaction.EIP1559Transaction (EVM.Transaction.FeeCaps 1 1)
   , accessList = []
-  , maxPriorityFeeGas =  Just 1
-  , maxFeePerGas = Just 1
   , chainId = 1
   }
 

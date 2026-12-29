@@ -4,7 +4,8 @@
 Usage: hevm symbolic [--code TEXT] [--code-file STRING] [--calldata TEXT] [--address ADDR]
                      [--caller ADDR] [--origin ADDR] [--coinbase ADDR]
                      [--value W256] [--nonce WORD64] [--gas WORD64]
-                     [--number W256] [--timestamp W256] [--basefee W256] ...
+                     [--number W256] [--timestamp W256] [--basefee W256]
+                     [--blobbasefee W256] [--blob-hashes TEXT] ...
 ```
 
 Run a symbolic execution against the given parameters, searching for assertion
@@ -38,6 +39,11 @@ specialized to concrete functions with their corresponding flags. So is the
 timestamp (`--timestamp`), and, unless `--rpc` is given, the block number, base
 fee and prevrandao (`--number`, `--basefee`, `--prev-randao`). The gas price is
 0 unless `--gasprice` is given.
+
+The blob base fee is symbolic unless supplied by RPC or `--blobbasefee`.
+`BLOBHASH` reads a symbolic list of zero to six versioned hashes, except
+in creation transactions which have none. To fix the list, pass
+[`--blob-hashes`](./exec.md#blob-context) or `--blob-hashes ''` for no blobs.
 
 ## Specializing calldata
 

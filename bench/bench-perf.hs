@@ -58,6 +58,7 @@ vmOptsToTestVMParams v =
       baseFee = case v.baseFee of
         Lit x -> x
         _ -> 0,
+      blobBaseFee = forceLit v.blobBaseFee,
       priorityFee = v.priorityFee,
       balanceCreate = case v.value of
         Lit x -> x

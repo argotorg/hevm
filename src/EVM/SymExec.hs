@@ -157,6 +157,8 @@ loadEmptySymVM x callvalue cd =
     , blockGaslimit = 0
     , prevRandao = PrevRandao
     , baseFee = BaseFee
+    , blobBaseFee = BlobBaseFee
+    , txBlobHashes = Nothing
     })
 
 -- Creates a symbolic VM that has symbolic storage, unlike loadEmptySymVM
@@ -181,6 +183,8 @@ loadSymVM x callvalue cd create =
     , blockGaslimit = 0
     , prevRandao = PrevRandao
     , baseFee = BaseFee
+    , blobBaseFee = BlobBaseFee
+    , txBlobHashes = if create then Just [] else Nothing
     , create = create
     })
 

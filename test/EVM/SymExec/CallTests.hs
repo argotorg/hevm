@@ -20,7 +20,9 @@ import Test.Tasty.HUnit
 import Test.Tasty.ExpectedFailure
 import Witch (into)
 
+import EVM qualified
 import EVM.ABI
+import EVM.Exec qualified as Exec
 import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
 import EVM.Format (hexByteString)
@@ -33,9 +35,37 @@ import EVM.Effects
 
 import EVM.Test.Helpers
 
+delegatedCall :: Contract -> IO (VM Symbolic)
+delegatedCall implementation = do
+  let runtime = EVM.initialContract . RuntimeCode . ConcreteRuntimeCode
+      authority = SymAddr "authority"
+      designation = hex "ef0100" <> word160Bytes 0xc0
+  vm <- stToIO $ EVM.makeVm EVM.defaultVMOpts
+    { address = SymAddr "self", value = Var "value", contract = runtime (hex "f4")
+    , otherContracts = [(authority, runtime designation), (LitAddr 0xc0, implementation)] }
+  let stack = [Lit 100000, WAddr authority, Lit 0, Lit 0, Lit 0, Lit 0]
+  stToIO $ execStateT (Exec.exec defaultConfig) vm { state = vm.state { stack } }
+
 tests :: [TestTree]
 tests =
-  [ testGroup "Symbolic Addresses"
+  [ testGroup "EIP-7702 symbolic calls"
+    [ testCase "DELEGATECALL executes the implementation in the original context" $ do
+        -- CALLVALUE PUSH0 SSTORE: the symbolic value must be stored at self.
+        result <- delegatedCall (EVM.initialContract (RuntimeCode (ConcreteRuntimeCode (hex "345f55"))))
+        case result.result of
+          Just (VMSuccess _) -> result.state.stack @?= [Lit 1]
+          other -> assertFailure ("expected successful execution, got " <> show other)
+        let storageAt addr = (result.env.contracts Map.! addr).storage
+        Expr.readStorage' (Lit 0) (storageAt (SymAddr "self")) @?= Var "value"
+        storageAt (LitAddr 0xc0) @?= ConcreteStore mempty
+        storageAt (SymAddr "authority") @?= ConcreteStore mempty
+    , testCase "an abstract implementation is not empty code" $ do
+        result <- delegatedCall (EVM.unknownContract (LitAddr 0xc0))
+        case result.result of
+          Just (Unfinished UnexpectedSymbolicArg {}) -> pure ()
+          other -> assertFailure ("expected partial execution, got " <> show other)
+    ]
+  , testGroup "Symbolic Addresses"
     -- TODO ignore only because Martin has a fix for this-- it should not be using `verify`
     [ test "symbolic-address-create" $ do
         let src = [i|

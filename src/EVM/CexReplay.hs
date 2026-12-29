@@ -15,7 +15,7 @@ import Data.Either (fromRight, rights)
 import Data.Foldable (length, toList)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Sequence (Seq)
 import Data.Sequence qualified as Seq
 import Data.Text (Text)
@@ -33,7 +33,7 @@ import EVM.Solvers (SolverGroup)
 import EVM.Stepper (Stepper)
 import EVM.Stepper qualified as Stepper
 import EVM.SymExec (Postcondition, extractProps)
-import EVM.SymExec.Cex (cexCalldata, defaultSymbolicValues, subModel, zeroTail)
+import EVM.SymExec.Cex (cexBlobHashes, cexCalldata, defaultSymbolicValues, subModel, zeroTail)
 import EVM.Types
 
 data CexReplay
@@ -149,6 +149,8 @@ eqReplayVmOpts cex others code calldata = (defaultVMOpts @Concrete)
   , gaslimit = 0xffffffffffffffff
   , prevRandao = Lit (ctx PrevRandao cex.blockContext)
   , baseFee = Lit (ctx BaseFee cex.blockContext)
+  , blobBaseFee = Lit (Map.findWithDefault 1 BlobBaseFee cex.blockContext)
+  , txBlobHashes = Just (cexBlobHashes cex)
   }
   where
     addr name def = maybe def LitAddr (Map.lookup (SymAddr name) cex.addrs)
@@ -222,6 +224,7 @@ replaySymCex fetcher post vm0 leaf cex' = case setup of
       number <- concWord "block number" vm0.block.number
       prevRandao <- concWord "prevrandao" vm0.block.prevRandao
       baseFee <- concWord "basefee" vm0.block.baseFee
+      blobBaseFee <- concWord "blobbasefee" vm0.block.blobBaseFee
       pure $ (defaultVMOpts @Concrete)
         { contract = (initialContract (RuntimeCode (ConcreteRuntimeCode code)))
             -- fetched accounts hold only the slots read so far, the replay fetches the rest
@@ -246,6 +249,8 @@ replaySymCex fetcher post vm0 leaf cex' = case setup of
         , schedule = vm0.block.schedule
         , prevRandao = Lit prevRandao
         , baseFee = Lit baseFee
+        , blobBaseFee = Lit blobBaseFee
+        , txBlobHashes = Just (fromMaybe (cexBlobHashes cex) vm0.tx.txBlobHashes)
         }
 
 -- | 'Stepper.runFully' that also counts the steps and keeps the code address and

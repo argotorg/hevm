@@ -10,6 +10,7 @@ import Test.Tasty.Runners
 
 import EVM.Test.RunLog (runLogReporter)
 
+import EVM.BlobTests qualified as BlobTests
 import EVM.Test.FuzzSymExec qualified as FuzzSymExec
 import EVM.Expr.ExprTests qualified as ExprTests
 import EVM.Expr.RewriteFuzz qualified as RewriteFuzz
@@ -29,6 +30,7 @@ import EVM.Test.FoundryTests qualified as FoundryTests
 import EVM.Invariant.InvariantTests qualified as InvariantTests
 import EVM.Invariant.DriverFuzz qualified as DriverFuzz
 import EVM.Encoding.EncodingTests qualified as EncodingTests
+import EVM.TransactionTests qualified as TransactionTests
 import EVM.Solidity.SolidityTests qualified as SolidityTests
 import EVM.SymExec.ArithTests qualified as ArithTests
 import EVM.SymExec.LoopTests qualified as LoopTests
@@ -62,6 +64,8 @@ tests :: TestTree
 tests = testGroup "hevm" $
   [ FuzzSymExec.tests
   , FuzzSymExec.lockstepTests
+  , BlobTests.tests
+  , TransactionTests.tests
   , ExprTests.tests
   , RewriteFuzz.tests
   , KeccakFuzz.tests

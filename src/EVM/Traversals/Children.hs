@@ -89,6 +89,9 @@ mapChildrenM g expr = case expr of
   GasLimit -> pure expr
   ChainId -> pure expr
   BaseFee -> pure expr
+  BlobBaseFee -> pure expr
+  BlobCount -> pure expr
+  BlobHash _ -> pure expr
   BlockHash a -> BlockHash <$> g a
   TxValue -> pure expr
 
@@ -157,6 +160,7 @@ mapErrorChildrenM g = \case
   e@CallDepthLimitReached -> pure e
   e@MaxCodeSizeExceeded{} -> pure e
   e@InvalidFormat -> pure e
+  e@AddressCollision -> pure e
   e@PrecompileFailure -> pure e
   e@NonexistentPrecompile{} -> pure e
   e@ReturnDataOutOfBounds -> pure e

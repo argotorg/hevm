@@ -480,6 +480,7 @@ prettyError = \case
   MaxCodeSizeExceeded a b -> "Max code size exceeded: max: " <> show a <> " actual: " <> show b
   MaxInitCodeSizeExceeded a b -> "Max init code size exceeded: max: " <> show a <> " actual: " <> show b
   InvalidFormat -> "Invalid Format"
+  AddressCollision -> "Contract address collision"
   PrecompileFailure -> "Precompile failure"
   NonexistentPrecompile a -> "Precompile at address " <> show a <> " does not exist"
   ReturnDataOutOfBounds -> "Return data out of bounds"
@@ -730,6 +731,9 @@ formatExpr = go
       e@GasLimit -> T.pack (show e)
       e@ChainId -> T.pack (show e)
       e@BaseFee -> T.pack (show e)
+      e@BlobBaseFee -> T.pack (show e)
+      e@BlobCount -> T.pack (show e)
+      e@BlobHash{} -> T.pack (show e)
       e@TxValue -> T.pack (show e)
       e@(Gas {}) -> "(" <> T.pack (show e) <> ")"
 

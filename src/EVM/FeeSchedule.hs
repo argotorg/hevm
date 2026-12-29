@@ -52,6 +52,8 @@ data FeeSchedule n = FeeSchedule
   , g_access_list_address :: n
   , g_access_list_storage_key :: n
   , g_txdatafloor :: n
+  , g_txauth :: n
+  , r_txauth :: n
   } deriving Show
 
 feeSchedule :: Num n => FeeSchedule n
@@ -107,4 +109,6 @@ feeSchedule = FeeSchedule
   , g_access_list_address = 2400
   , g_access_list_storage_key = 1900
   , g_txdatafloor = 10
+  , g_txauth = 25000
+  , r_txauth = 12500
   }

@@ -293,10 +293,13 @@ data Expr (a :: EType) where
   GasLimit       :: Expr EWord
   ChainId        :: Expr EWord
   BaseFee        :: Expr EWord
+  BlobBaseFee    :: Expr EWord
 
   -- tx context
 
   TxValue        :: Expr EWord
+  BlobCount      :: Expr EWord
+  BlobHash       :: Int -> Expr EWord
 
   -- frame context
 
@@ -462,6 +465,9 @@ exprType = \case
   GasLimit {} -> WordRep
   ChainId {} -> WordRep
   BaseFee {} -> WordRep
+  BlobBaseFee {} -> WordRep
+  BlobCount {} -> WordRep
+  BlobHash {} -> WordRep
   TxValue {} -> WordRep
   Balance {} -> WordRep
   Gas {} -> WordRep
@@ -617,6 +623,7 @@ data EvmError
   | MaxCodeSizeExceeded W256 W256
   | MaxInitCodeSizeExceeded W256 (Expr EWord)
   | InvalidFormat
+  | AddressCollision
   | PrecompileFailure
   | NonexistentPrecompile Addr
   | ReturnDataOutOfBounds
@@ -648,6 +655,7 @@ evmErrToString = \case
   InvalidMemoryAccess     -> "Write protection"
   (BadCheatCode err fun)  -> err <> " Cheatcode function selector: " <> show fun
   NonexistentFork fork    -> "Nonexistent fork: " <> show fork
+  AddressCollision        -> "Contract address collision"
   PrecompileFailure       -> "Precompile failure"
   err                     -> "hevm error: " <> show err
 
@@ -1012,6 +1020,8 @@ data TxState = TxState
   , value       :: Expr EWord
   , subState    :: SubState
   , isCreate    :: Bool
+  , txBlobHashes :: Maybe [W256]
+  , authorizationRefund :: Word64 -- ^ EIP-7702: survives message rollback
   , txReversion :: Map (Expr EAddr) Contract
   , txdataFloorGas :: Word64
   }
@@ -1036,6 +1046,7 @@ data Block = Block
   , prevRandao  :: Expr EWord
   , gaslimit    :: Word64
   , baseFee     :: Expr EWord
+  , blobBaseFee :: Expr EWord
   , maxCodeSize :: W256
   , schedule    :: FeeSchedule Word64
   } deriving (Show, Generic)
@@ -1060,6 +1071,23 @@ data Contract = Contract
   , chainStorage :: Bool
   }
   deriving (Show)
+
+-- | EIP-7702 designations are exactly the marker and one address.
+-- Initcode is never an account's externally visible code.
+delegationTarget :: Contract -> Maybe Addr
+delegationTarget c = case c.code of
+  RuntimeCode (ConcreteRuntimeCode bs) -> decode bs
+  RuntimeCode (SymbolicRuntimeCode bytes) | V.length bytes == 23 ->
+    traverse literal (V.toList bytes) >>= decode . BS.pack
+  _ -> Nothing
+  where
+    decode bs
+      | BS.length bs == 23, "\xef\x01\x00" `BS.isPrefixOf` bs =
+          Just (truncateToAddr (word (BS.drop 3 bs)))
+      | otherwise = Nothing
+    literal :: Expr Byte -> Maybe Word8
+    literal (LitByte b) = Just b
+    literal _ = Nothing
 
 -- Expression evaluation builds a node for symbolic inputs. The concrete
 -- stack instantiates these same opcode definitions directly at W256.
@@ -1100,7 +1128,7 @@ class StackWord (Operand t) => VMOps (t :: VMType) where
   costOfCreate :: FeeSchedule Word64 -> Gas t -> Expr EWord -> Bool -> (Gas t, Gas t)
 
   costOfCall
-    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> Gas t -> Expr EAddr
+    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> Gas t -> (Expr EAddr, Maybe Addr)
     -> (Word64 -> Word64 -> EVM t ()) -> EVM t ()
 
   reclaimRemainingGasAllowance :: VM t -> EVM t ()
@@ -1215,6 +1243,8 @@ data VMOpts (t :: VMType) = VMOpts
   , blockGaslimit :: Word64
   , gasprice :: W256
   , baseFee :: Expr EWord
+  , blobBaseFee :: Expr EWord
+  , txBlobHashes :: Maybe [W256] -- ^ Nothing for an unknown symbolic transaction; Just [] for no blobs
   , schedule :: FeeSchedule Word64
   , chainId :: W256
   , create :: Bool
