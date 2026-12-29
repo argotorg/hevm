@@ -34,4 +34,9 @@ offsets ops = scanl (+) 0 (map size ops)
   where
     -- OpPush always assembles to PUSH32
     size :: AsmOp -> Int
-    size = \case I (OpPush _) -> 33; Target _ -> 33; _ -> 1
+    size (Target _) = 33
+    size (I (OpPush _)) = 33
+    size (I OpDupN{}) = 2
+    size (I OpSwapN{}) = 2
+    size (I OpExchange{}) = 2
+    size _ = 1

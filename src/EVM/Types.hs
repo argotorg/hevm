@@ -289,6 +289,7 @@ data Expr (a :: EType) where
   Coinbase       :: Expr EWord
   Timestamp      :: Expr EWord
   BlockNumber    :: Expr EWord
+  SlotNumber     :: Expr EWord
   PrevRandao     :: Expr EWord
   GasLimit       :: Expr EWord
   ChainId        :: Expr EWord
@@ -462,6 +463,7 @@ exprType = \case
   Coinbase {} -> WordRep
   Timestamp {} -> WordRep
   BlockNumber {} -> WordRep
+  SlotNumber {} -> WordRep
   GasLimit {} -> WordRep
   ChainId {} -> WordRep
   BaseFee {} -> WordRep
@@ -1040,11 +1042,16 @@ data Env = Env
   }
   deriving (Show, Generic)
 
--- | Data about the block
-data Block = Block
+-- | RPC may omit the slot. Resolve the default at the input boundary;
+-- every executing frame has a slot, concrete or symbolic.
+type Block = BlockData (Expr EWord)
+type RpcBlock = BlockData (Maybe (Expr EWord))
+
+data BlockData slot = Block
   { coinbase    :: Expr EAddr
   , timestamp   :: Expr EWord
   , number      :: Expr EWord
+  , slotNumber  :: slot
   , prevRandao  :: Expr EWord
   , gaslimit    :: Word64
   , baseFee     :: Expr EWord
@@ -1121,6 +1128,7 @@ class StackWord (Operand t) => VMOps (t :: VMType) where
   storeMemoryByte :: Operand t -> Operand t -> EVM t ()
   setMemoryExpression :: Expr Buf -> EVM t ()
 
+  defaultSlotNumber :: Operand t
   initialGas :: Gas t
   ensureGas :: Word64 -> EVM t () -> EVM t ()
   -- TODO: change to EvmWord t
@@ -1238,6 +1246,7 @@ data VMOpts (t :: VMType) = VMOpts
   , gas :: Gas t
   , gaslimit :: Word64
   , number :: Expr EWord
+  , slotNumber :: Expr EWord -- ^ uint64 consensus slot
   , timestamp :: Expr EWord
   , coinbase :: Expr EAddr
   , prevRandao :: Expr EWord
@@ -1323,6 +1332,7 @@ data GenericOp a
   | OpBaseFee
   | OpBlobhash
   | OpBlobBaseFee
+  | OpSlotnum
   | OpPop
   | OpMcopy
   | OpMload
@@ -1349,6 +1359,9 @@ data GenericOp a
   | OpSelfdestruct
   | OpDup !Word8
   | OpSwap !Word8
+  | OpDupN !Word8
+  | OpSwapN !Word8
+  | OpExchange !Word8 !Word8
   | OpLog !Word8
   | OpPush0
   | OpPush a
@@ -1939,7 +1952,7 @@ makeFieldLabelsNoPrefix ''Frame
 makeFieldLabelsNoPrefix ''FrameContext
 makeFieldLabelsNoPrefix ''Contract
 makeFieldLabelsNoPrefix ''Env
-makeFieldLabelsNoPrefix ''Block
+makeFieldLabelsNoPrefix ''BlockData
 makeFieldLabelsNoPrefix ''RuntimeConfig
 
 -- Eq and Ord as derived, plus a ptrEq check before every comparison. The splices can only see

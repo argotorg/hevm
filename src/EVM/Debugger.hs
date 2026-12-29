@@ -73,7 +73,7 @@ import Data.Tree.View (showTree)
 import Text.Read (readMaybe)
 import Witch (into)
 
-import EVM (exec1, currentContract, opSize)
+import EVM (exec1, currentContract, opSize, stackImmediate)
 import EVM.Dapp (DappInfo(..), findSrc, srcMap, srcMapCode)
 import EVM.Effects
 import EVM.Expr (maybeLitByteSimp, maybeLitWordSimp)
@@ -82,7 +82,7 @@ import EVM.SymExec (staticBranch, checkStaticBranch, StaticCheck(..), askSat)
 import EVM.Fetch qualified as Fetch
 import EVM.Format (formatExpr, formatProp, traceDocForest)
 import EVM.Traversals (foldExpr, foldProp)
-import EVM.Op (intToOpName)
+import EVM.Op (intToOpName, isStackAccess, getOpWithImmediate)
 import EVM.Progress qualified as Progress
 import EVM.Solidity (SolcContract(..), SourceCache(..), SrcMap(..))
 import EVM.Types
@@ -796,11 +796,19 @@ codeBytes = \case
   RuntimeCode (ConcreteRuntimeCode bs) -> map Just (BS.unpack bs)
   RuntimeCode (SymbolicRuntimeCode ops) -> map maybeLitByteSimp (V.toList ops)
 
-disassemble :: ContractCode -> [(Int, Text, Maybe Text)]
-disassemble = go 0 . codeBytes
+disassemble :: ContractCode -> Int -> [(Int, Text, Maybe Text)]
+disassemble code pc = go pc (drop pc (codeBytes code))
   where
     go _ [] = []
     go i (Nothing : rest) = (i, "<symbolic>", Nothing) : go (i + 1) rest
+    go i (Just b : rest) | isStackAccess b =
+      let valid args = (i, T.pack (opName b), Just (T.pack args)) : go (i + 2) (drop 1 rest)
+      in case getOpWithImmediate b <$> maybeLitByteSimp (stackImmediate code i) of
+        Just (OpDupN n) -> valid (show n)
+        Just (OpSwapN n) -> valid (show n)
+        Just (OpExchange n m) -> valid (show n <> " " <> show m)
+        Nothing -> valid "??"
+        _ -> (i, "INVALID", Nothing) : go (i + 1) rest
     go i (Just b : rest) =
       let n = opSize b - 1
           imm = take n rest
@@ -809,14 +817,13 @@ disassemble = go 0 . codeBytes
 
 codeWindow :: ContractCode -> Int -> [CodeLine]
 codeWindow code pc =
-  let ops = disassemble code
+  let ops = disassemble code 0
       (before, after) = span (\(i, _, _) -> i < pc) ops
   in [ CodeLine i o a (i == pc) | (i, o, a) <- reverse (take 8 (reverse before)) <> take 12 after ]
 
 opNameAt :: ContractCode -> Int -> String
-opNameAt code pc = case drop pc (codeBytes code) of
-  Just b : _ -> opName b
-  Nothing : _ -> "<symbolic>"
+opNameAt code pc = case disassemble code pc of
+  (_, name, _) : _ -> T.unpack name
   [] -> "STOP"
 
 opName :: Word8 -> String

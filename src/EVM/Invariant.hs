@@ -51,6 +51,7 @@ import EVM.Effects
 import EVM.Expr (maybeLitByteSimp, simplifyProp)
 import EVM.Expr qualified as Expr
 import EVM.Fetch qualified as Fetch
+import EVM.Op (opDataSize)
 import EVM.Keccak.Preimages qualified as Preimages
 import EVM.Solvers (SolverGroup, checkSatWithProps, checkBranchSat)
 import EVM.SymExec (IterConfig, Postcondition, interpretVMAbortable, runExpr, extractProps, verifyResult, groupPartials)
@@ -180,6 +181,7 @@ stateKey vm = StateKey vm.cheats.arbitraryAccounts accounts context origin (Set.
     -- at different depths from matching. Only pay that where code reads it.
     readable = readsContext (Map.elems vm.env.contracts)
     context = [vm.block.timestamp | readable OpTimestamp] <> [vm.block.number | readable OpNumber]
+      <> [vm.block.slotNumber | readable OpSlotnum]
     origin = if readable OpOrigin then Just vm.tx.origin else Nothing
     seed = foldMap accountAtoms accounts <> foldMap (foldExpr atom mempty) context
       <> foldMap (foldExpr atom mempty) origin
@@ -199,6 +201,7 @@ stateKey vm = StateKey vm.cheats.arbitraryAccounts accounts context origin (Set.
       e@Balance {} -> Set.singleton (T.pack (show e))
       e@Gas {} -> Set.singleton (T.pack (show e))
       TxValue -> Set.singleton "txvalue"
+      SlotNumber -> Set.singleton "slotnumber"
       _ -> mempty
 
 -- | Whether any of the contracts may execute the opcode. BLOCKHASH counts as
@@ -214,20 +217,21 @@ readsContext contracts = \op -> unknown || maybe False (`Set.member` found) (opB
     opByte = \case
       OpTimestamp -> Just 0x42
       OpNumber -> Just 0x43
+      OpSlotnum -> Just 0x4b
       OpOrigin -> Just 0x32
       _ -> Nothing
     codeBytes = \case
       RuntimeCode (ConcreteRuntimeCode bs) -> map Just (BS.unpack bs)
       RuntimeCode (SymbolicRuntimeCode bs) -> map maybeLitByteSimp (V.toList bs)
       _ -> []
-    -- opcode bytes without PUSH data, with BLOCKHASH as NUMBER
+    -- opcode bytes without immediate data, with BLOCKHASH as NUMBER
     opcodes :: [Maybe Word8] -> [Maybe Word8]
     opcodes = \case
       [] -> []
       Just b : rest
-        | b >= 0x60 && b <= 0x7f -> Just b : opcodes (drop (fromIntegral b - 0x5f) rest)
         | b == 0x40 -> Just 0x43 : opcodes rest
-        | otherwise -> Just b : opcodes rest
+        | otherwise -> let n = opDataSize b (case rest of [] -> Nothing; x:_ -> x)
+                       in Just b : opcodes (drop n rest)
       Nothing : rest -> Nothing : opcodes rest
 
 -- | Sets up a new transaction calling the given contract

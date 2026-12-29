@@ -27,16 +27,16 @@ import EVM.Types
 tests :: TestTree
 tests = testGroup "Blobs"
   [ testCase "EIP-4844 integer series follows the active schedule" $ do
-      blobBaseFee osakaBlobSchedule 0 @?= Right 1
-      blobBaseFee osakaBlobSchedule 100000000 @?= Right 470442149
+      blobBaseFee amsterdamBlobSchedule 0 @?= Right 1
+      blobBaseFee amsterdamBlobSchedule 100000000 @?= Right 5209
   , testCase "EIP-7918 target and strict reserve threshold" $ do
-      let excess = calcExcessBlobGas osakaBlobSchedule
-      excess 0 (5 * gasPerBlob) maxBound @?= Right 0
-      excess 0 (6 * gasPerBlob) 16 @?= Right 0
-      excess 0 (6 * gasPerBlob) 17 @?= Right (2 * gasPerBlob)
-      excess (6 * gasPerBlob) gasPerBlob (bit 243) @?= Right (6 * gasPerBlob + 43690)
-      excess (7 * gasPerBlob) 0 16 @?= Right gasPerBlob
-      excess (7 * gasPerBlob) 0 17 @?= Right (7 * gasPerBlob)
+      let excess = calcExcessBlobGas amsterdamBlobSchedule
+      excess 0 (13 * gasPerBlob) maxBound @?= Right 0
+      excess 0 (14 * gasPerBlob) 16 @?= Right 0
+      excess 0 (14 * gasPerBlob) 17 @?= Right (14 * gasPerBlob `div` 3)
+      excess (14 * gasPerBlob) gasPerBlob (bit 243) @?= Right (14 * gasPerBlob + 43690)
+      excess (15 * gasPerBlob) 0 16 @?= Right gasPerBlob
+      excess (15 * gasPerBlob) 0 17 @?= Right (15 * gasPerBlob)
   , testCase "EIP-7918 devnet-4 transition uses the new fraction for the parent" $ do
       -- execution-specs test_reserve_price_at_transition
       let increase = BlobSchedule 21 32 17527006
@@ -46,8 +46,8 @@ tests = testGroup "Blobs"
       assertBool "zero fraction" $ isLeft (blobBaseFee (BlobSchedule 6 9 0) 1)
       assertBool "target exceeds max" $ isLeft (calcExcessBlobGas (BlobSchedule 10 9 1) 0 0 0)
       assertBool "gas limit" $ isLeft (calcExcessBlobGas (BlobSchedule 6 maxBound 1) 0 0 0)
-      assertBool "excess + used" $ isLeft (calcExcessBlobGas osakaBlobSchedule maxBound 1 0)
-      assertBool "price" $ isLeft (blobBaseFee osakaBlobSchedule maxBound)
+      assertBool "excess + used" $ isLeft (calcExcessBlobGas amsterdamBlobSchedule maxBound 1 0)
+      assertBool "price" $ isLeft (blobBaseFee amsterdamBlobSchedule maxBound)
   , testCase "BLOBHASH uses the full index and BLOBBASEFEE costs two gas" $ do
       let opts = (defaultVMOpts @Concrete) { gas = 5, txBlobHashes = Just [h0,h1], blobBaseFee = Lit 7 }
       forM_ [(0,h0), (1,h1), (2,0), (bit 64,0), (maxBound,0)] $ \(i, expected) -> do
@@ -109,8 +109,8 @@ tests = testGroup "Blobs"
             , "gasLimit" .= String "0x20000", "prevRandao" .= String "0x42", "excessBlobGas" .= String excess
             ]) Fetch.QueryBlock
       Right blk <- fetch "0x5f5e100"
-      blk.blobBaseFee @?= Lit 470442149
-      fmap (.blobBaseFee) (decode (encode blk) :: Maybe Block) @?= Just (Lit 470442149)
+      blk.blobBaseFee @?= Lit 5209
+      fmap (.blobBaseFee) (decode (encode blk) :: Maybe RpcBlock) @?= Just (Lit 5209)
       forM_ ["invalid", "0x10000000000000000", "0xffffffffffffffff"] $ \bad -> do
         res <- fetch bad
         assertBool "invalid excess" (isLeft res)

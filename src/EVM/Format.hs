@@ -727,6 +727,7 @@ formatExpr = go
       e@Coinbase -> T.pack (show e)
       e@Timestamp -> T.pack (show e)
       e@BlockNumber -> T.pack (show e)
+      e@SlotNumber -> T.pack (show e)
       e@PrevRandao -> T.pack (show e)
       e@GasLimit -> T.pack (show e)
       e@ChainId -> T.pack (show e)

@@ -367,6 +367,7 @@ referencedBlockContext expr = nubOrd $ foldTermOnce go [] expr
       Coinbase -> [("coinbase", [inRange 160 Coinbase])]
       Timestamp -> [("timestamp", [])]
       BlockNumber -> [("blocknumber", [])]
+      SlotNumber -> [("slotnumber", [inRange 64 SlotNumber])]
       PrevRandao -> [("prevrandao", [])]
       GasLimit -> [("gaslimit", [])]
       ChainId -> [("chainid", [])]
@@ -684,6 +685,7 @@ exprToSMTWith arithEnc = \case
   Coinbase -> pure "coinbase"
   Timestamp -> pure "timestamp"
   BlockNumber -> pure "blocknumber"
+  SlotNumber -> pure "slotnumber"
   PrevRandao -> pure "prevrandao"
   GasLimit -> pure "gaslimit"
   ChainId -> pure "chainid"
@@ -986,6 +988,7 @@ parseBlockCtx "origin" = Origin
 parseBlockCtx "coinbase" = Coinbase
 parseBlockCtx "timestamp" = Timestamp
 parseBlockCtx "blocknumber" = BlockNumber
+parseBlockCtx "slotnumber" = SlotNumber
 parseBlockCtx "prevrandao" = PrevRandao
 parseBlockCtx "gaslimit" = GasLimit
 parseBlockCtx "chainid" = ChainId

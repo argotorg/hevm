@@ -6,7 +6,7 @@ Run an EVM computation using specified parameters.
 Usage: hevm exec [--code ARG] [--code-file ARG] [--project-type ARG] [--create]
                  [--json-trace] [--address ARG] [--caller ARG] [--origin ARG]
                  [--coinbase ARG] [--value ARG] [--nonce ARG] [--gas ARG]
-                 [--number ARG] [--timestamp ARG] [--basefee ARG]
+                 [--number ARG] [--timestamp ARG] [--slot-number ARG] [--basefee ARG]
                  [--blobbasefee ARG] [--blob-hashes ARG]
                  [--priority-fee ARG] [--gaslimit ARG] [--gasprice ARG]
                  [--maxcodesize ARG] [--prev-randao ARG] [--chainid ARG]
@@ -49,13 +49,33 @@ hevm exec --caller $(cast tx $TXHASH from) --address $(cast tx $TXHASH to) \
     --block $(($(cast tx $TXHASH blockNumber)-1)) --gas $(cast tx $TXHASH gas)
 ```
 
+## Contract creation
+
+`--create` runs initcode. Amsterdam permits up to 131,072 bytes of
+initcode and 65,536 bytes of deployed code, inclusive. For experiments
+with `exec` or `symbolic`, `--maxcodesize` overrides the deployment limit
+in bytes; the initcode limit is twice that value. These are limits on
+creation, not on calls to already deployed code. The Foundry test
+harness retains a separate, larger limit for test contracts.
+
+An oversized creation transaction is invalid. Oversized input to
+`CREATE` or `CREATE2` instead halts the frame executing that opcode.
+If the child returns too much runtime code, creation fails and the
+parent can continue with a zero result.
+
+## Slot number
+
+`SLOTNUM` (`0x4b`) reads the block's consensus slot, not its timestamp or
+block number. `--slot-number` accepts a decimal or hexadecimal uint64 and
+overrides `slotNumber` from RPC. If neither supplies a slot, `exec` uses zero.
+
 ## Blob context
 
 `--blob-hashes` supplies the transaction's ordered, comma-separated list of
 up to six 32-byte hex hashes starting with `01`. The default is no blobs.
 `--blobbasefee` sets the positive price per unit of blob gas returned by
 `BLOBBASEFEE`, even for transactions without blobs. It defaults to 1, or
-with `--rpc` is computed from `excessBlobGas` using the Osaka schedule.
+with `--rpc` is computed from `excessBlobGas` using the Amsterdam schedule.
 For a block using other parameters, override the price explicitly.
 
 ## RPC cache

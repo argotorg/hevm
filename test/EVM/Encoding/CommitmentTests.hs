@@ -41,7 +41,7 @@ tests = testGroup "Commitments"
       assertBool "missing nonce" (isLeft (root emptyContract { nonce = Nothing }))
       assertBool "partial RPC storage" (isLeft (root emptyContract { chainStorage = True }))
       assertBool "symbolic balance" (isLeft (root emptyContract { balance = Var "amount" }))
-  , testCase "Osaka transaction_sending_to_zero" transfer
+  , testCase "Amsterdam transaction_sending_to_zero" transfer
   , indexedReceipts
   , receiptTests
   , testCase "Osaka single_small_withdrawal_root_is_hashed" $
@@ -71,16 +71,19 @@ tests = testGroup "Commitments"
 transfer :: Assertion
 transfer = do
   dir <- getEnv "HEVM_ETHEREUM_TESTS_REPO"
-  let path = dir </> "for_osaka/ported_static/stTransactionTest/transaction_sending_to_zero/transaction_sending_to_zero.json"
+  let path = dir </> "for_amsterdam/ported_static/stTransactionTest/transaction_sending_to_zero/transaction_sending_to_zero.json"
   fixture <- either assertFailure pure =<< eitherDecodeFileStrict' path
   world <- either assertFailure pure (parseEither postState fixture)
-  stateRoot world @?= Right 0x415c96ed5bb0003dc282824486886fd53acaf277686ea26200055285a2cff1bc
-  let tx = hex $ "f85f800a8261a8940000000000000000000000000000000000000000018026"
-              <> "a02d4fc79a7643488cfa978149494f21cfa0ea50d2bd9814a2e78088aa23b8df42"
-              <> "a07399e156c6aec793ecf205efe0460e843dbbce45f93530faeda247ead212f91e"
-  orderedTrieRoot [tx] @?= 0x90138cdb90e8b9ca0df676b8e4d6e15d9d0ea87648833ab403caa3ea7e45ec07
-  orderedTrieRoot [encodeReceipt 0 True 21000 []]
-    @?= 0x056b23fbba480696b65fe5a59b8f2148a1299103c4f57df839233af2cf4ca2d2
+  stateRoot world @?= Right 0x50fd068671f132d9aaa3f5559f6d7281d0d20c4119df585556c8cc9d1828b7f4
+  let tx = hex $ "f860800a83032ed8940000000000000000000000000000000000000000018025"
+              <> "a0cefb9301929d55fc68ddd04b5fda28d084636a24f0e9e4eda1da8d06a7fe63bf"
+              <> "a0534f39dfd58b076066e7b8b7f0f1d4e8242b165ad870255526b672af396d5239"
+      event = ConcreteLog 0xfffffffffffffffffffffffffffffffffffffffe
+        [ 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef
+        , 0x962aea7d0a0e077e3075514cae986ba883e67d22, 0 ] (word256Bytes 1)
+  orderedTrieRoot [tx] @?= 0x66e2cc60f5707e42bd74514f7dfcdad89a2c98ac5393146af4c9c7267456ff7d
+  orderedTrieRoot [encodeReceipt 0 True 0x31f38 [event]]
+    @?= 0x018e200305e67761eeb8f17106be6be76d9d73809483d6ff7716ef45e8b39dfd
   where
     postState :: Object -> Parser (Map (Expr EAddr) Contract)
     postState fixture = do

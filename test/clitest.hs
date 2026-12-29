@@ -86,6 +86,39 @@ main = do
         stdout `shouldContain` ("Return: 0x" <> replicate 64 '0')
         stderr `shouldNotContain` "CallStack"
 
+      it "SLOTNUM uses the validated CLI slot independently of timestamp" $ do
+        let code = asmHex [OpSlotnum, OpPush0, OpMstore, OpPush (Lit 32), OpPush0, OpReturn]
+            run args = readProcessWithExitCode "cabal" (["run", "exe:hevm", "--", "exec", "--code", code, "--timestamp", "12000"] <> args) ""
+        (defaultExit, defaultOut, _) <- run []
+        defaultExit `shouldBe` ExitSuccess
+        defaultOut `shouldContain` ("Return: 0x" <> replicate 64 '0')
+        (exitCode, stdout, _) <- run ["--slot-number", "0xffffffffffffffff"]
+        exitCode `shouldBe` ExitSuccess
+        stdout `shouldContain` ("Return: 0x" <> replicate 48 '0' <> replicate 16 'f')
+        forM_ ["-1", "18446744073709551616"] $ \bad -> do
+          (invalid, _, err) <- run ["--slot-number=" <> bad]
+          invalid `shouldBe` ExitFailure 1
+          err `shouldContain` "uint64 slot number"
+
+      it "SLOTNUM is symbolic by default and replayable" $ do
+        let code = asmHex [OpSlotnum, OpPush (Lit 36), OpJumpi, OpStop, OpJumpdest, OpInvalid]
+            run args = readProcessWithExitCode "cabal" (["run", "exe:hevm", "--", "symbolic", "--code", code] <> args) ""
+        (unknown, model, _) <- run []
+        unknown `shouldBe` ExitFailure 1
+        model `shouldContain` "SlotNumber"
+        model `shouldContain` "[validated]"
+        (zero, _, _) <- run ["--slot-number", "0"]
+        zero `shouldBe` ExitSuccess
+
+      it "SLOTNUM in test setup uses the model during replay" $ do
+        let file = "test/contracts/fail/slotnum-setup.sol"
+        (unknown, model, _) <- runForge file []
+        unknown `shouldBe` ExitFailure 1
+        model `shouldContain` "SlotNumber: 0x7"
+        model `shouldContain` "[validated]"
+        (fixed, _, _) <- runForge file ["--slot-number", "8"]
+        fixed `shouldBe` ExitSuccess
+
       it "blob-context" $ do
         let hash = "01" <> replicate 62 'a'
             code = asmHex [OpPush0, OpBlobhash, OpPush0, OpMstore, OpBlobBaseFee, OpPush (Lit 32), OpMstore,

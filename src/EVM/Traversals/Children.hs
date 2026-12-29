@@ -85,6 +85,7 @@ mapChildrenM g expr = case expr of
   Coinbase -> pure expr
   Timestamp -> pure expr
   BlockNumber -> pure expr
+  SlotNumber -> pure expr
   PrevRandao -> pure expr
   GasLimit -> pure expr
   ChainId -> pure expr

@@ -344,6 +344,8 @@ test-suite test
     test.hs
   other-modules:
     EVM.BlobTests
+    EVM.CodeSizeTests
+    EVM.SlotNumberTests
     EVM.Block.HeaderTests
     EVM.Test.BlockExpectationsTests
     EVM.Equivalence.EquivalenceTests
@@ -358,6 +360,7 @@ test-suite test
     EVM.Expr.HashConsTests
     EVM.Expr.Probe
     EVM.ConcreteExecution.ConcreteExecutionTests
+    EVM.StackAccessTests
     EVM.SymExec.SymExecTests
     EVM.Test.FuzzSymExec
     EVM.Test.Fuzz.Program

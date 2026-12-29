@@ -11,6 +11,8 @@ import Test.Tasty.Runners
 import EVM.Test.RunLog (runLogReporter)
 
 import EVM.BlobTests qualified as BlobTests
+import EVM.CodeSizeTests qualified as CodeSizeTests
+import EVM.SlotNumberTests qualified as SlotNumberTests
 import EVM.Block.HeaderTests qualified as HeaderTests
 import EVM.Test.BlockExpectationsTests qualified as BlockExpectationsTests
 import EVM.Test.FuzzSymExec qualified as FuzzSymExec
@@ -24,6 +26,7 @@ import EVM.Equivalence.EquivalenceTests (YulVerbosity)
 import EVM.Equivalence.EquivFuzz qualified as EquivFuzz
 import EVM.Fetch.RpcFuzz qualified as RpcFuzz
 import EVM.Fetch.FetchTests qualified as FetchTests
+import EVM.StackAccessTests qualified as StackAccessTests
 import EVM.SymExec.SymExecTests qualified as SymExecTests
 import EVM.Debugger.DebuggerTests qualified as DebuggerTests
 import EVM.Debugger.DebuggerFuzz qualified as DebuggerFuzz
@@ -69,6 +72,8 @@ tests = testGroup "hevm" $
   [ FuzzSymExec.tests
   , FuzzSymExec.lockstepTests
   , BlobTests.tests
+  , CodeSizeTests.tests
+  , SlotNumberTests.tests
   , HeaderTests.tests
   , BlockExpectationsTests.tests
   , RequestsTests.tests
@@ -79,6 +84,7 @@ tests = testGroup "hevm" $
   , KeccakFuzz.tests
   , HashConsTests.tests
   , ConcreteExecutionTests.tests
+  , StackAccessTests.tests
   , SymExecTests.tests
   , DebuggerTests.tests
   , DebuggerFuzz.tests

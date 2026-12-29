@@ -1,6 +1,6 @@
 module EVM.Transaction where
 
-import EVM (accountEmpty, initialContract, ceilDiv, codeEmpty, collision)
+import EVM (accountEmpty, initialContract, ceilDiv, codeEmpty, collision, initCodeLimit)
 import EVM.Blob (gasPerBlob, maxBlobsPerTx)
 import EVM.Concrete qualified as Concrete
 import EVM.Expr qualified as Expr
@@ -284,7 +284,7 @@ validateTransaction ctx accounts tx = do
       check condition err = unless condition (Left err)
   check (intrinsicGas <= tx.gasLimit) IntrinsicGasTooLow
   check (dataFloor <= tx.gasLimit) BelowDataFloor
-  check (isJust tx.toAddr || toInteger (BS.length tx.txdata) <= 2 * toInteger ctx.maxCodeSize) InitCodeTooLarge
+  check (isJust tx.toAddr || fromIntegral (BS.length tx.txdata) <= initCodeLimit ctx.maxCodeSize) InitCodeTooLarge
   check (tx.gasLimit <= 2 ^ (24 :: Int)) GasLimitTooHigh
   check (tx.nonce < into (maxBound :: Word64)) NonceTooHigh
   check (caps.priority <= caps.maximumFee) PriorityAboveMax
