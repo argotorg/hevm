@@ -1,16 +1,14 @@
 module Main where
 
 import GHC.Natural
-import Control.Monad
 import Control.Monad.IO.Unlift
-import Data.Maybe
+import Data.Maybe (fromJust)
 
 import qualified Paths_hevm as Paths
 
 import Test.Tasty (localOption, withResource)
 import Test.Tasty.Bench
 import Data.ByteString (ByteString)
-import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 
 import EVM.SymExec
@@ -18,11 +16,7 @@ import EVM.Solidity
 import EVM.Solvers
 import EVM.Effects
 import EVM.Format (hexByteString)
-import EVM.UnitTest (writeTrace)
-import qualified EVM.Stepper as Stepper
-import qualified EVM.Fetch as Fetch
-
-import EVM.Test.BlockchainTests qualified as BCTests
+import qualified EVM.Test.BlockchainTests as BCTests
 
 main :: IO ()
 main = defaultMain
@@ -34,32 +28,9 @@ main = defaultMain
   ]
 
 
---- General State Tests ----------------------------------------------------------------------------
-
--- | executes all provided bc tests in sequence and accumulates a boolean value representing their success.
--- the accumulated value ensures that we actually have to execute all the tests as a part of this benchmark
-blockchainTests :: IO (Map.Map FilePath (Map.Map String BCTests.Case)) -> Benchmark
-blockchainTests ts = bench "blockchain-tests" $ nfIO $ do
-  tests <- ts
-  putStrLn "    executing blockchain tests"
-  let cases = concat . Map.elems . (fmap Map.toList) $ tests
-  foldM (\acc (n, c) ->
-      if isJust (BCTests.findIgnoreReason n)
-      then pure True
-      else do
-        res <- runApp $ runBCTest c
-        pure $ acc && res
-    ) True cases
-
--- | executes a single test case and returns a boolean value representing its success
-runBCTest :: App m => BCTests.Case -> m Bool
-runBCTest x =
- do
-  vm0 <- liftIO $ BCTests.vmForCase x
-  result <- Stepper.interpret Fetch.noRpcConcreteFetcher vm0 Stepper.runFully
-  writeTrace vm0
-  pure $ isNothing $ BCTests.checkExpectation x result
-
+-- Include fixture loading and validation in this end-to-end benchmark.
+blockchainTests :: IO [IO ()] -> Benchmark
+blockchainTests ts = bench "blockchain-tests" $ nfIO (ts >>= sequence_)
 
 --- Helpers ----------------------------------------------------------------------------------------
 

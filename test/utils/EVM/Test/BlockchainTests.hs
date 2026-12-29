@@ -2,11 +2,10 @@
 Module      : EVM.Test.BlockchainTests
 Description : Running the ethereum/tests blockchain tests
 
-Loads the JSON cases from @HEVM_ETHEREUM_TESTS_REPO@, runs each transaction
-concretely, and checks the post-state. Known-problematic tests are skipped with
-a reason.
+Discover cases from the independent index generated during fixture extraction.
+Keep the large JSON files alive only while their tests are running.
 -}
-module EVM.Test.BlockchainTests (prepareTests, problematicTests, findIgnoreReason, Case, vmForCase, checkExpectation, allTestCases) where
+module EVM.Test.BlockchainTests (prepareTests, allTestCases) where
 
 import EVM (initialContract, makeVm, setEIP4788Storage, setEIP2935Storage)
 import EVM.Concrete qualified as EVM
@@ -20,31 +19,27 @@ import EVM.Types hiding (Block, Case, Env)
 import EVM.UnitTest (writeTrace)
 
 import Optics.Core
-import Control.Arrow ((***), (&&&))
 import Control.Monad
 import Control.Monad.ST (stToIO)
-import Control.Monad.State.Strict
-import Control.Monad.IO.Unlift
+import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.:), (.:?), FromJSON (..))
 import Data.Aeson qualified as JSON
 import Data.Aeson.Types qualified as JSON
 import Data.ByteString qualified as BS
-import Data.ByteString.Lazy qualified as Lazy
-import Data.List (isPrefixOf)
 import Data.Map (Map)
 import Data.Map qualified as Map
-import Data.Maybe (fromJust, fromMaybe, isNothing)
+import Data.Maybe (fromJust, fromMaybe, isNothing, listToMaybe)
+import Data.Text (Text)
+import Data.Text qualified as Text
 import Data.Word (Word64)
 import GHC.Generics (Generic)
 import System.Environment (getEnv)
-import System.FilePath.Find qualified as Find
-import System.FilePath.Posix (makeRelative)
+import System.FilePath ((</>), takeDirectory)
 import Witch (into, unsafeInto)
-import Witherable (Filterable, catMaybes)
 
 import Test.Tasty
-import Test.Tasty.ExpectedFailure
 import Test.Tasty.HUnit
+import Test.Tasty.Runners (testsNames)
 
 data Which = Pre | Post
 
@@ -101,145 +96,462 @@ type BlockchainContracts = Map Addr BlockchainContract
 data Case = Case
   { vmOpts          :: VMOpts Concrete
   , checkContracts  :: BlockchainContracts
-  , testExpectation :: BlockchainContracts
   , expectedGasUsed :: Word64
+  , testExpectation :: BlockchainContracts
   , caseWithdrawals :: [Withdrawal]
   } deriving Show
 
 data BlockchainCase = BlockchainCase
-  { blocks  :: [Block]
+  { blocks  :: [FixtureBlock]
   , pre     :: BlockchainContracts
   , post    :: BlockchainContracts
-  , network :: String
+  , network :: Text
   } deriving Show
 
-prepareTests :: App m => m TestTree
-prepareTests = do
-  rootDir <- liftIO rootDirectory
-  liftIO $ putStrLn $ "Loading and parsing json files from ethereum-tests from " <> show rootDir
-  cases <- liftIO allTestCases
-  let testCount = sum . fmap Map.size $ cases
-  let expectedTestCount = 16989
-  when (testCount < expectedTestCount) $ internalError $ "Lower than expected number of tests!\nExpected: " <> (show expectedTestCount) <> "\nGot: " <> (show testCount)
-  groups <- forM (Map.toList cases) (\(f, subtests) -> testGroup (makeRelative rootDir f) <$> (process subtests))
-  liftIO $ putStrLn "Loaded."
-  pure $ testGroup "ethereum-tests" groups
+data FixtureBlock = Valid Block | ExpectedInvalid String
+  deriving Show
+
+-- From the tests@v21.0.3 blockchain_test index.
+expectedCounts :: Map Text Int
+expectedCounts = Map.singleton "Osaka" 17463
+
+type CaseIndex = Map FilePath (Map Text Text)
+
+readFixture :: FromJSON a => FilePath -> IO a
+readFixture path = JSON.eitherDecodeFileStrict' path >>= either
+  (\err -> fail $ path <> ": " <> err) pure
+
+readIndex :: IO (FilePath, CaseIndex)
+readIndex = do
+  root <- getEnv "HEVM_ETHEREUM_TESTS_REPO"
+  index <- readFixture (takeDirectory root </> "cases.json")
+  let selected = Map.filter (not . Map.null) $
+        Map.map (Map.filter (\fork -> Map.member fork expectedCounts)) index
+      counts = Map.fromListWith (+)
+        [ (fork, 1) | names <- Map.elems selected, fork <- Map.elems names ]
+  forM_ (Map.toList counts) $ \(fork, n) ->
+    putStrLn $ Text.unpack fork <> ": " <> show n <> " blockchain tests"
+  unless (counts == expectedCounts) $
+    fail $ "Unexpected fixture counts: " <> show counts <> "; expected " <> show expectedCounts
+  enabled <- enabledCases selected
+  pure (root, enabled)
+
+-- Temporary exclusions for unsupported fixture groups. Match a path
+-- prefix for a whole group, or parameters within a mixed file. Check
+-- discovery before exclusions, and report the number left out.
+enabledCases :: CaseIndex -> IO CaseIndex
+enabledCases index = do
+  let keep path names
+        | any (`Text.isPrefixOf` Text.pack path) pending = Map.empty
+        | otherwise = case Map.lookup path pendingVariants of
+            Nothing -> names
+            Just parts -> Map.filterWithKey (\name _ -> not (any (`Text.isInfixOf` name) parts)) names
+      enabled = Map.filter (not . Map.null) (Map.mapWithKey keep index)
+      count = sum . map Map.size . Map.elems
+      skipped = count index - count enabled
+  putStrLn $ show skipped <> " temporarily disabled blockchain tests"
+  unless (skipped == 5802) $ fail "Unexpected temporary exclusions"
+  pure enabled
   where
-    process :: forall m . App m => (Map String Case) -> m [TestTree]
-    process tests = forM (Map.toList tests) runTest
+    pending :: [Text]
+    pending =
+      [ "for_osaka/amsterdam/"
+      , "for_osaka/cancun/eip1153_tstore/tstorage_clear_after_tx/"
+      , "for_osaka/cancun/eip4788_beacon_root/beacon_root_contract/multi_block_beacon_root_timestamp_calls.json"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs/"
+      , "for_osaka/cancun/eip4844_blobs/blob_txs_full/"
+      , "for_osaka/cancun/eip4844_blobs/blobhash_opcode/blobhash_invalid_blob_index.json"
+      , "for_osaka/cancun/eip4844_blobs/blobhash_opcode/blobhash_multiple_txs_in_block.json"
+      , "for_osaka/cancun/eip4844_blobs/blobhash_opcode/blobhash_scenarios.json"
+      , "for_osaka/cancun/eip4844_blobs/blobhash_opcode_contexts/blobhash_opcode_contexts.json"
+      , "for_osaka/cancun/eip4844_blobs/excess_blob_gas/"
+      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/call_opcode_types.json"
+      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/external_vectors.json"
+      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/invalid_inputs.json"
+      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/valid_inputs.json"
+      , "for_osaka/cancun/eip4844_blobs/point_evaluation_precompile_gas/"
+      , "for_osaka/cancun/eip6780_selfdestruct/dynamic_create2_selfdestruct_collision/dynamic_create2_selfdestruct_collision_multi_tx.json"
+      , "for_osaka/cancun/eip6780_selfdestruct/dynamic_create2_selfdestruct_collision/dynamic_create2_selfdestruct_collision_two_different_transactions.json"
+      , "for_osaka/cancun/eip6780_selfdestruct/selfdestruct/create_multiple_contracts_destroy_one_then_destroy_other_next_tx.json"
+      , "for_osaka/cancun/eip6780_selfdestruct/selfdestruct/recreate_self_destructed_contract_different_txs.json"
+      , "for_osaka/cancun/eip6780_selfdestruct/selfdestruct/selfdestruct_created_same_block_different_tx.json"
+      , "for_osaka/cancun/eip6780_selfdestruct/selfdestruct_finalization/recreate_in_later_block.json"
+      , "for_osaka/constantinople/eip1014_create2/deterministic_deployment/"
+      , "for_osaka/frontier/eip2681_limit_account_nonce/nonce_reaching_max/set_code_self_authorization_reaching_nonce_max.json"
+      , "for_osaka/frontier/examples/"
+      , "for_osaka/frontier/precompiles/precompiles/precompile_as_coinbase.json"
+      , "for_osaka/frontier/scenarios/"
+      , "for_osaka/frontier/validation/header/"
+      , "for_osaka/frontier/validation/transaction/bad_v_r_s.json"
+      , "for_osaka/frontier/validation/transaction/tx_gas_allowance_after_larger_tx.json"
+      , "for_osaka/frontier/validation/transaction/tx_gas_limit.json"
+      , "for_osaka/frontier/validation/transaction/tx_invalid_first_in_block.json"
+      , "for_osaka/frontier/validation/transaction/tx_max_nonce.json"
+      , "for_osaka/frontier/validation/transaction/unrecoverable_signature.json"
+      , "for_osaka/london/eip1559_fee_market_change/tx_type/invalid_chain_id.json"
+      , "for_osaka/london/validation/"
+      , "for_osaka/mpt/account_trie_structure/account_deleted_and_recreated_same_block.json"
+      , "for_osaka/mpt/account_trie_structure/code_hash_flip_with_account_shape_change.json"
+      , "for_osaka/mpt/account_trie_structure/delete_and_update_survivor_same_block.json"
+      , "for_osaka/mpt/account_trie_structure/delete_resurrect_delete_across_blocks.json"
+      , "for_osaka/mpt/account_trie_structure/insert_splits_extension_above_deep_branch_across_blocks.json"
+      , "for_osaka/mpt/account_trie_structure/mass_delete_sixteen_to_one.json"
+      , "for_osaka/mpt/account_trie_structure/storage_root_flip_with_account_shape_change.json"
+      , "for_osaka/mpt/index_trie_structure/"
+      , "for_osaka/mpt/storage_trie_structure/branch_rebuilt_with_other_child_across_blocks.json"
+      , "for_osaka/mpt/storage_trie_structure/delete_around_inline_leaves.json"
+      , "for_osaka/mpt/storage_trie_structure/delete_from_block_built_trie.json"
+      , "for_osaka/mpt/storage_trie_structure/delete_inline_leaf_survivor_stays_inline.json"
+      , "for_osaka/mpt/storage_trie_structure/delete_sibling_and_update_survivor_same_block.json"
+      , "for_osaka/mpt/storage_trie_structure/delete_then_reinsert_same_block.json"
+      , "for_osaka/mpt/storage_trie_structure/emptied_trie_refilled_across_blocks.json"
+      , "for_osaka/mpt/storage_trie_structure/insert_before_deep_branch_across_blocks.json"
+      , "for_osaka/mpt/storage_trie_structure/insert_full_branch_across_blocks.json"
+      , "for_osaka/mpt/storage_trie_structure/insert_then_delete_beside_real_change.json"
+      , "for_osaka/mpt/storage_trie_structure/insert_then_delete_same_block.json"
+      , "for_osaka/mpt/storage_trie_structure/one_to_sixteen_into_committed_leaf.json"
+      , "for_osaka/mpt/storage_trie_structure/replace_child_within_branch_slot.json"
+      , "for_osaka/mpt/storage_trie_structure/restructure_two_disjoint_paths_same_block.json"
+      , "for_osaka/mpt/storage_trie_structure/shared_node_deleted_in_one_trie.json"
+      , "for_osaka/mpt/storage_trie_structure/two_shape_changes_at_different_depths.json"
+      , "for_osaka/mpt/storage_trie_structure/two_storage_tries_reshaped_same_block.json"
+      , "for_osaka/mpt/storage_trie_structure/update_inline_leaf.json"
+      , "for_osaka/mpt/withdrawals_trie_structure/"
+      , "for_osaka/osaka/eip7594_peerdas/"
+      , "for_osaka/osaka/eip7825_transaction_gas_limit_cap/eip_mainnet/tx_gas_limit_cap_exceeded.json"
+      , "for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_larger_than_block_gas_limit.json"
+      , "for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_limit_cap_authorized_tx.json"
+      , "for_osaka/osaka/eip7918_blob_reserve_price/"
+      , "for_osaka/osaka/eip7934_block_rlp_limit/"
+      , "for_osaka/osaka/eip7939_count_leading_zeros/count_leading_zeros/clz_from_set_code.json"
+      , "for_osaka/osaka/eip7951_p256verify_precompiles/"
+      , "for_osaka/paris/"
+      , "for_osaka/ported_static/stCreateTest/create_transaction_high_nonce/"
+      , "for_osaka/ported_static/stEIP1559/low_fee_cap/"
+      , "for_osaka/ported_static/stEIP1559/low_gas_price_old_types/"
+      , "for_osaka/ported_static/stEIP1559/tip_too_high/"
+      , "for_osaka/ported_static/stEIP1559/transaction_intinsic_bug_paris/"
+      , "for_osaka/ported_static/stEIP3607/transaction_colliding_with_non_empty_account_calls/"
+      , "for_osaka/ported_static/stEIP3607/transaction_colliding_with_non_empty_account_calls_itself/"
+      , "for_osaka/ported_static/stEIP3607/transaction_colliding_with_non_empty_account_init_paris/"
+      , "for_osaka/ported_static/stEIP3607/transaction_colliding_with_non_empty_account_send_paris/"
+      , "for_osaka/ported_static/stEIP4844_blobtransactions/"
+      , "for_osaka/ported_static/stExample/invalid_tr/"
+      , "for_osaka/ported_static/stSpecialTest/failed_tx_xcf416c53_paris/"
+      , "for_osaka/ported_static/stTransactionTest/high_gas_price_paris/"
+      , "for_osaka/ported_static/stTransactionTest/no_src_account/"
+      , "for_osaka/ported_static/stTransactionTest/no_src_account1559/"
+      , "for_osaka/ported_static/stTransactionTest/no_src_account_create/"
+      , "for_osaka/ported_static/stTransactionTest/no_src_account_create1559/"
+      , "for_osaka/prague/eip2537_bls_12_381_precompiles/"
+      , "for_osaka/prague/eip2935_historical_block_hashes_from_state/block_hashes/block_hashes_call_opcodes.json"
+      , "for_osaka/prague/eip2935_historical_block_hashes_from_state/block_hashes/block_hashes_history.json"
+      , "for_osaka/prague/eip6110_deposits/deposits/deposit_high_count.json"
+      , "for_osaka/prague/eip6110_deposits/deposits/deposit_negative.json"
+      , "for_osaka/prague/eip6110_deposits/modified_contract/invalid_layout.json"
+      , "for_osaka/prague/eip6110_deposits/modified_contract/invalid_layout_with_swapped_decodable_offsets.json"
+      , "for_osaka/prague/eip6110_deposits/modified_contract/invalid_log_length.json"
+      , "for_osaka/prague/eip7002_el_triggerable_withdrawals/modified_withdrawal_contract/system_contract_errors.json"
+      , "for_osaka/prague/eip7002_el_triggerable_withdrawals/withdrawal_requests/"
+      , "for_osaka/prague/eip7002_el_triggerable_withdrawals/withdrawal_requests_out_of_gas/"
+      , "for_osaka/prague/eip7251_consolidations/consolidations/"
+      , "for_osaka/prague/eip7251_consolidations/consolidations_out_of_gas/"
+      , "for_osaka/prague/eip7251_consolidations/modified_consolidation_contract/system_contract_errors.json"
+      , "for_osaka/prague/eip7623_increase_calldata_cost/block_gas_limit/"
+      , "for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_3.json"
+      , "for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_4.json"
+      , "for_osaka/prague/eip7685_general_purpose_el_requests/"
+      , "for_osaka/prague/eip7702_set_code_tx/gas/account_warming.json"
+      , "for_osaka/prague/eip7702_set_code_tx/gas/gas_cost.json"
+      , "for_osaka/prague/eip7702_set_code_tx/gas/intrinsic_gas_cost.json"
+      , "for_osaka/prague/eip7702_set_code_tx/gas/self_set_code_cost.json"
+      , "for_osaka/prague/eip7702_set_code_tx/gas/tx_gas_limit_after_existing_authority_refund.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/address_from_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/authorization_reusing_nonce.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/call_into_chain_delegating_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/call_into_self_delegating_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/contract_create.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/creating_tx_to_contract_creator.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_and_set.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_and_set_preserves_storage.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_failing_tx.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_preserves_storage.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_storage_readable_in_later_tx.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/delegation_clearing_tx_to.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/empty_authorization_list.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/eoa_tx_after_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_chain_delegating_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_delegating_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_self_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/ext_code_on_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/invalid_transaction_after_authorization.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/many_delegations.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/nonce_overflow_after_first_authorization.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/nonce_validity.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/reset_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/self_code_on_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/self_sponsored_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_address_and_authority_warm_state.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_address_and_authority_warm_state_call_types.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_all_invalid_authorization_tuples.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_call_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_from_account_with_non_delegating_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_max_depth_call_stack.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_first_valid_authorization_tuples_same_signer.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_first_invalid_same_signer.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_same_signer_increasing_nonce.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_multiple_valid_authorization_tuples_same_signer_increasing_nonce_self_sponsored.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_account_deployed_in_same_tx.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_contract_creator.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_log.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_non_empty_storage_non_zero_nonce.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_precompile.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_precompile_not_enough_gas_for_precompile_execution.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_caller.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destruct.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_self_destructing_account_deployed_in_same_tx.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_sstore.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_sstore_then_sload.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_system_contract.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_tstore_available_at_correct_address.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_to_tstore_reentry.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_transaction_fee_validations.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_using_chain_specific_id.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/set_code_using_valid_synthetic_signatures.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/signature_s_out_of_range.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/tx_into_chain_delegating_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/tx_into_self_delegating_set_code.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/valid_tx_invalid_auth_signature.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs/valid_tx_invalid_chain_id.json"
+      , "for_osaka/prague/eip7702_set_code_tx/set_code_txs_2/"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/balance_within_block.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/large_amount.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/many_withdrawals.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/multiple_withdrawals_same_address.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/no_evm_execution.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/use_value_in_contract.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/use_value_in_tx.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/withdrawals_root.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/withdrawing_to_precompiles.json"
+      , "for_osaka/shanghai/eip4895_withdrawals/withdrawals/zero_amount.json"
+      , "for_osaka/spurious_dragon/eip155_simple_replay_attack_protection/"
+      ]
+    pendingVariants :: Map FilePath [Text]
+    pendingVariants = Map.fromList
+      [ ("for_osaka/berlin/eip2929_gas_cost_increases/call/call_precompile_range_boundaries.json",
+        [ "address_0x0000000000000000000000000000000000000011"
+        , "address_0x0000000000000000000000000000000000000100" ])
+      , ("for_osaka/berlin/eip2930_access_list/acl/transaction_intrinsic_gas_cost.json",
+        [ "not_enough_gas" ])
+      , ("for_osaka/berlin/eip2930_access_list/tx_intrinsic_gas/tx_intrinsic_gas.json",
+        [ "below_standard_cost", "below_calldata_floor" ])
+      , ("for_osaka/byzantium/eip214_staticcall/staticcall/staticcall_call_to_precompile.json",
+        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
+      , ("for_osaka/byzantium/eip214_staticcall/staticcall/staticcall_call_to_precompile_from_contract_init.json",
+        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-create_opcode_CREATE-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-create_opcode_CREATE2-zero_value" ])
+      , ("for_osaka/byzantium/eip214_staticcall/staticcall/staticcall_nested_call_to_precompile.json",
+        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
+      , ("for_osaka/byzantium/eip214_staticcall/staticcall/staticcall_reentrant_call_to_precompile.json",
+        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-zero_value"
+        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-zero_value" ])
+      , ("for_osaka/cancun/eip4788_beacon_root/beacon_root_contract/tx_to_beacon_root_contract.json",
+        [ "tx_type_3", "tx_type_4" ])
+      , ("for_osaka/cancun/eip4844_blobs/blobhash_opcode/blobhash_gas_cost.json",
+        [ "tx_type_3", "tx_type_4" ])
+      , ("for_osaka/cancun/eip4844_blobs/blobhash_opcode_contexts/blobhash_opcode_contexts_tx_types.json",
+        [ "tx_type_4" ])
+      , ("for_osaka/cancun/eip4844_blobs/point_evaluation_precompile/tx_entry_point.json",
+        [ "-correct_proof-extra_gas]" ])
+      , ("for_osaka/frontier/opcodes/blockhash/genesis_hash_available.json",
+        [ "one_empty_block", "256_empty_blocks", "one_block_with_tx" ])
+      , ("for_osaka/frontier/precompiles/precompiles/precompiles.json",
+        [ "address_0x000000000000000000000000000000000000000a"
+        , "address_0x000000000000000000000000000000000000000b"
+        , "address_0x000000000000000000000000000000000000000c"
+        , "address_0x000000000000000000000000000000000000000d"
+        , "address_0x000000000000000000000000000000000000000e"
+        , "address_0x000000000000000000000000000000000000000f"
+        , "address_0x0000000000000000000000000000000000000010"
+        , "address_0x0000000000000000000000000000000000000011"
+        , "address_0x0000000000000000000000000000000000000100" ])
+      , ("for_osaka/frontier/validation/transaction/sender_balance.json",
+        [ "-balance_diff_-" ])
+      , ("for_osaka/frontier/validation/transaction/tx_nonce.json",
+        [ "nonce_diff_1", "-nonce_diff_-" ])
+      , ("for_osaka/istanbul/eip1344_chainid/chainid/chainid.json",
+        [ "typed_transaction_3", "typed_transaction_4" ])
+      , ("for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/transaction_gas_limit_cap.json",
+        [ "tx_gas_limit_cap_over0", "tx_gas_limit_cap_over1"
+        , "tx_gas_limit_cap_exceeds_maximum0", "tx_gas_limit_cap_exceeds_maximum1"
+        , "tx_gas_limit_cap_exceeds_maximum2", "tx_gas_limit_cap_exceeds_maximum3"
+        , "tx_gas_limit_cap_exceeds_maximum4" ])
+      , ("for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_limit_cap_access_list_with_diff_addr.json",
+        [ "exceed_tx_gas_limit_True" ])
+      , ("for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_limit_cap_access_list_with_diff_keys.json",
+        [ "exceed_tx_gas_limit_True" ])
+      , ("for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_limit_cap_contract_creation.json",
+        [ "tx_gas_limit_cap_exceeds_maximum" ])
+      , ("for_osaka/osaka/eip7825_transaction_gas_limit_cap/tx_gas_limit/tx_gas_limit_cap_full_calldata.json",
+        [ "exceed_tx_gas_limit_True" ])
+      , ("for_osaka/ported_static/stEIP1559/low_gas_limit/low_gas_limit.json",
+        [ "g0", "g3" ])
+      , ("for_osaka/ported_static/stEIP1559/out_of_funds/out_of_funds.json",
+        [ "g0", "v1" ])
+      , ("for_osaka/ported_static/stEIP1559/out_of_funds_old_types/out_of_funds_old_types.json",
+        [ "g0", "v1" ])
+      , ("for_osaka/ported_static/stEIP1559/val_causes_oof/val_causes_oof.json",
+        [ "g2", "g0-v1" ])
+      , ("for_osaka/ported_static/stEIP3860_limitmeterinitcode/creation_tx_init_code_size_limit/creation_tx_init_code_size_limit.json",
+        [ "invalid" ])
+      , ("for_osaka/ported_static/stPreCompiledContracts/precomps_eip2929_cancun/precomps_eip2929_cancun.json",
+        [ "yes23", "yes27", "yes38", "yes41", "yes52", "yes63", "yes74", "yes85", "yes96"
+        , "yes107", "yes118", "yes129", "yes140", "yes151", "yes162", "yes173", "-yes10]"
+        , "-yes12]", "yes_from_prague0", "yes_from_prague2", "yes_from_prague3"
+        , "yes_from_prague4", "yes_from_prague5", "yes_from_prague6", "yes_from_prague7"
+        , "yes_from_prague8", "yes_from_prague9", "yes_from_prague14", "yes_from_prague15"
+        , "yes_from_prague16", "yes_from_prague17", "yes_from_prague18"
+        , "yes_from_prague19", "-yes_from_prague1]", "yes_from_prague100"
+        , "yes_from_prague101", "yes_from_prague102", "yes_from_prague103"
+        , "yes_from_prague104", "-yes_from_prague10]", "-yes_from_prague11]"
+        , "-yes_from_prague12]", "-yes_from_prague13]", "all_then_yes_from_prague1" ])
+      , ("for_osaka/ported_static/stSpecialTest/eoa_empty_paris/origin_empty_paris.json",
+        [ "gas_limit_reduction_0-tx_value_100" ])
+      , ("for_osaka/prague/eip6110_deposits/deposits/deposit.json",
+        [ "multiple_deposit_from_same_eoa", "multiple_deposit_from_different_eoa"
+        , "single_deposit_from_contract_between_eoa_deposits"
+        , "single_deposit_from_eoa_between_contract_deposits"
+        , "single_deposit_from_contract_single_deposit_from_eoa"
+        , "single_deposit_from_eoa_single_deposit_from_contract"
+        , "multiple_deposits_from_eoa_minimum_plus_one_minimum_minus_one" ])
+      , ("for_osaka/prague/eip6110_deposits/deposits_out_of_gas/deposit_out_of_gas.json",
+        [ "multiple_deposit_from_same_eoa_last_oog"
+        , "multiple_deposit_from_same_eoa_first_oog" ])
+      , ("for_osaka/prague/eip7002_el_triggerable_withdrawals/modified_withdrawal_contract/extra_withdrawals.json",
+        [ "empty_request_list", "15_withdrawal_requests", "16_withdrawal_requests"
+        , "17_withdrawal_requests", "18_withdrawal_requests" ])
+      , ("for_osaka/prague/eip7251_consolidations/modified_consolidation_contract/extra_consolidations.json",
+        [ "empty_request_list", "2_consolidation_requests", "3_consolidation_requests"
+        , "4_consolidation_requests", "5_consolidation_requests" ])
+      , ("for_osaka/prague/eip7623_increase_calldata_cost/execution_gas/full_gas_consumption.json",
+        [ "type_3", "type_4" ])
+      , ("for_osaka/prague/eip7623_increase_calldata_cost/execution_gas/gas_consumption_below_data_floor.json",
+        [ "type_3", "type_4" ])
+      , ("for_osaka/prague/eip7623_increase_calldata_cost/refunds/gas_refunds_from_data_floor.json",
+        [ "refund_type_RefundType.AUTHORIZATION_EXISTING_AUTHORITY"
+        , "refund_type_RefundType.STORAGE_CLEAR|AUTHORIZATION_EXISTING_AUTHORITY" ])
+      , ("for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_0.json",
+        [ "insufficient_gas" ])
+      , ("for_osaka/prague/eip7623_increase_calldata_cost/transaction_validity/transaction_validity_type_1_type_2.json",
+        [ "insufficient_gas" ])
+      , ("for_osaka/prague/eip7702_set_code_tx/calls/delegate_call_targets.json",
+        [ "delegate_True" ])
+      , ("for_osaka/shanghai/eip3860_initcode/initcode/contract_creating_tx.json",
+        [ "initcode_name_over_limit_ones", "initcode_name_over_limit_zeros" ])
+      , ("for_osaka/shanghai/eip3860_initcode/initcode/gas_usage.json",
+        [ "gas_test_case_too_little_intrinsic_gas" ])
+      , ("for_osaka/spurious_dragon/eip161_state_trie_clearing/touched_account_emptiness/extcodehash_after_precompile_touch.json",
+        [ "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-funded_True-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000a-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000b-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000c-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000d-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000e-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
+        , "precompile_0x000000000000000000000000000000000000000f-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
+        , "precompile_0x0000000000000000000000000000000000000010-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
+        , "precompile_0x0000000000000000000000000000000000000011-blockchain_test_from_state_test-funded_False-touch_zero_value_call"
+        , "precompile_0x0000000000000000000000000000000000000100-blockchain_test_from_state_test-funded_False-touch_zero_value_call" ])
+      ]
 
-    runTest :: App m => (String, Case) -> m TestTree
-    runTest (name, x) = do
-      exec <- toIO $ runVMTest EVM.Fetch.noRpcConcreteFetcher x
-      pure $ testCase' name exec
-    testCase' :: String -> Assertion -> TestTree
-    testCase' name assertion =
-      case findIgnoreReason name of
-        Just reason -> ignoreTestBecause reason (testCase name assertion)
-        Nothing -> testCase name assertion
+-- Parse cases separately so an unsupported block or malformed transaction
+-- in one case cannot hide the results of its siblings.
+loadCases :: FilePath -> Map Text Text -> IO (Map Text (Either String Case))
+loadCases path names = do
+  raw <- readFixture path
+  let check name fork = do
+        value <- maybe (Left "Case missing from fixture") Right (Map.lookup name raw)
+        bc <- JSON.parseEither parseJSON value
+        unless (bc.network == fork) $ Left "Network differs from release index"
+        fromBlockchainCase bc
+  pure (Map.mapWithKey check names)
 
--- | Find if a test name matches any problematic test prefix
-findIgnoreReason :: String -> Maybe String
-findIgnoreReason name = lookup True [(prefix `isPrefixOf` name, reason) | (prefix, reason) <- problematicTests]
+runCase :: Either String Case -> Assertion
+runCase = either assertFailure (runApp . runVMTest EVM.Fetch.noRpcConcreteFetcher)
 
-rootDirectory :: IO FilePath
-rootDirectory = getEnv "HEVM_ETHEREUM_TESTS_REPO"
-  -- Env var now points directly to the blockchain_tests directory
+prepareTests :: IO TestTree
+prepareTests = do
+  (root, index) <- readIndex
+  let files = Map.toList index
+      fileTests (path, names) =
+        withResource (loadCases (root </> path) names) (const $ pure ()) $ \getCases ->
+          testGroup path
+            [ testCase (Text.unpack name) $ getCases >>= runCase . (Map.! name)
+            | name <- Map.keys names ]
+      tests = testGroup "ethereum-tests" (map fileTests files)
+      expected = [ "ethereum-tests." <> path <> "." <> Text.unpack name
+                 | (path, names) <- files, name <- Map.keys names ]
+  -- Check registration before applying any explicit Tasty -p filter.
+  unless (testsNames mempty tests == expected) $
+    fail "Registered blockchain tests differ from the fixture index"
+  pure tests
 
-collectJsonFiles :: FilePath -> IO [FilePath]
-collectJsonFiles rootDir = Find.find Find.always (Find.extension Find.==? ".json") rootDir
-
-allTestCases :: IO (Map FilePath (Map String Case))
+-- Keep at most one fixture file in memory in the sequential benchmark.
+allTestCases :: IO [Assertion]
 allTestCases = do
-  root <- rootDirectory
-  jsons <- collectJsonFiles root
-  cases <- forM jsons (\fname -> do
-      fContents <- BS.readFile fname
-      parsed <- case (parseBCSuite (Lazy.fromStrict fContents)) of
-                    Left "No cases to check." -> pure mempty
-                    Left err -> do
-                      putStrLn $ "Warning: Failed to parse " ++ fname ++ ": " ++ err
-                      pure mempty
-                    Right allTests -> pure allTests
-      pure (fname, parsed)
-    )
-  pure $ Map.fromList cases
-
--- | Tests that are known to fail or are too slow to run in CI.
--- Uses prefix matching: any test name starting with a prefix will be ignored.
--- Test names are from the execution-spec-tests fixtures format.
-problematicTests :: [(String, String)]
-problematicTests =
-  [ -- EIP-4844 point evaluation precompile (0x0A) not implemented
-    ("tests/cancun/eip4844_blobs/test_point_evaluation_precompile.py::", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/cancun/eip4844_blobs/test_point_evaluation_precompile_gas.py::", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-    -- EIP-2537 precompiles
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_g1add.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_g1msm.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_g1mul.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_g2add.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_g2msm.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_g2mul.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_map_fp_to_g1.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_map_fp2_to_g2.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_pairing.py::", "EIP-2537 precompiles not implemented")
-  , ("tests/prague/eip2537_bls_12_381_precompiles/test_bls12_variable_length_input_contracts.py::", "EIP-2537 precompiles not implemented")
-    -- EIP-7951
-  , ("tests/osaka/eip7951_p256verify_precompiles/test_eip_mainnet.py::", "EIP-7951 precompiles not implemented")
-  , ("tests/osaka/eip7951_p256verify_precompiles/test_p256verify.py::", "EIP-7951 precompiles not implemented")
-    -- Other tests that invoke the 0x0A precompile
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x000000000000000000000000000000000000000a", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stSpecialTest/failed_tx_xcf416c53_ParisFiller.json::", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-11]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-13]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-24]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-28]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-39]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-42]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-53]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-64]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-75]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-86]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-97]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-108]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-119]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-130]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-141]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-152]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-163]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-174]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-185]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-196]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-207]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929OsakaFiller.yml::precompsEIP2929Osaka[fork_Osaka-blockchain_test_from_state_test-yes-218]", "EIP-4844 point evaluation precompile (0x0A) not implemented")
-    -- Other precompile tests
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x000000000000000000000000000000000000000b", "0xB precompile not implemented")
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x000000000000000000000000000000000000000c", "0xC precompile not implemented")
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x000000000000000000000000000000000000000d", "0xD precompile not implemented")
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x000000000000000000000000000000000000000e", "0xE precompile not implemented")
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x000000000000000000000000000000000000000f", "0xF precompile not implemented")
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x0000000000000000000000000000000000000010", "0x10 precompile not implemented")
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x0000000000000000000000000000000000000011", "0x11 precompile not implemented")
-  , ("tests/frontier/precompiles/test_precompiles.py::test_precompiles[fork_Osaka-address_0x0000000000000000000000000000000000000100", "0x100 precompile not implemented")
-  , ("tests/static/state_tests/stPreCompiledContracts/precompsEIP2929CancunFiller.yml::", "TODO")
-    -- Needs EIP-7702 otherContractsFromPreState
-  , ("tests/static/state_tests/stCreate2/create2collisionSelfdestructed2Filler.json::", "needs EIP-7702")
-  , ("tests/static/state_tests/stCreate2/create2collisionSelfdestructedFiller.json::", "needs EIP-7702")
-  , ("tests/static/state_tests/stCreate2/create2collisionSelfdestructedRevertFiller.json::", "needs EIP-7702")
-    -- EIP-7685: General Purpose EL Requests - requires multi-block context
-  , ("tests/prague/eip7685_general_purpose_el_requests/test_multi_type_requests.py::", "TODO")
-    -- EIP-7702: Set Code TX - not yet implemented
-  , ("tests/prague/eip7702_set_code_tx/test_calls.py::", "TODO")
-  , ("tests/prague/eip7702_set_code_tx/test_gas.py::", "TODO")
-  , ("tests/prague/eip7702_set_code_tx/test_set_code_txs_2.py::", "TODO")
-    -- EIP-2935: Historical block hashes - requires multi-block context
-  , ("tests/prague/eip2935_historical_block_hashes_from_state/test_block_hashes.py::", "TODO")
-  ]
-
+  (root, index) <- readIndex
+  pure [ loadCases (root </> path) names >>= mapM_ runCase
+       | (path, names) <- Map.toList index ]
 
 runVMTest :: App m => EVM.Fetch.Fetcher Concrete m -> Case -> m ()
 runVMTest fetcher x = do
-  -- traceVsGeth fname name x
   vm0 <- liftIO $ vmForCase x
   result <- EVM.Stepper.interpret fetcher vm0 EVM.Stepper.runFully
   writeTrace result
@@ -254,8 +566,7 @@ runVMTest fetcher x = do
     assertEqual "block header gasUsed" x.expectedGasUsed (max result.tx.txdataFloorGas (gross - refund))
   -- Apply EIP-4895 withdrawals after transaction execution
   let resultWithWithdrawals = applyWithdrawals x.caseWithdrawals result
-  let maybeReason = checkExpectation x resultWithWithdrawals
-  liftIO $ forM_ maybeReason (liftIO >=> assertFailure)
+  liftIO $ forM_ (checkExpectation x resultWithWithdrawals) assertFailure
 
 -- | Apply EIP-4895 withdrawals to VM state
 -- Withdrawals credit balance to addresses (amount is in Gwei, multiply by 10^9 for Wei)
@@ -279,66 +590,26 @@ applyWithdrawals ws vm = foldl applyWithdrawal vm ws
       Just $ c { balance = Lit (forceLit c.balance + weiAmount) }
     creditBalance _ (Just c) = Just c  -- shouldn't happen in concrete execution
 
-checkExpectation :: Case -> VM Concrete -> Maybe (IO String)
-checkExpectation x vm = let (okState, okBal, okNonce, okStor, okCode) = checkExpectedContracts vm x.testExpectation in
-  if okState then Nothing else Just $ checkStateFail x (okBal, okNonce, okStor, okCode)
+-- As before, treat a missing account as an empty account. Report the
+-- first mismatch rather than printing every deployed contract's bytecode.
+checkExpectation :: Case -> VM Concrete -> Maybe String
+checkExpectation x vm = listToMaybe
+  [ "Post-state mismatch at " <> show addr <> ": " <> unwords differences
+  | addr <- Map.keys (Map.union expected actual)
+  , let want = Map.findWithDefault emptyAccount addr expected
+        got = Map.findWithDefault emptyAccount addr actual
+        differences = concat
+          [ ["balance expected " <> show want.balance <> ", got " <> show got.balance | want.balance /= got.balance]
+          , ["nonce expected " <> show want.nonce <> ", got " <> show got.nonce | want.nonce /= got.nonce]
+          , ["code" | want.code /= got.code]
+          , ["storage" | want.storage /= got.storage]
+          ]
+  , not (null differences)
+  ]
   where
-    checkExpectedContracts :: VM Concrete -> BlockchainContracts -> (Bool, Bool, Bool, Bool, Bool)
-    checkExpectedContracts vm' expected =
-      let cs = fmap (asBCContract . clearZeroStorage) $ forceConcreteAddrs vm'.env.contracts
-      in ( (expected ~= cs)
-        , (clearBalance <$> expected) ~= (clearBalance <$> cs)
-        , (clearNonce   <$> expected) ~= (clearNonce   <$> cs)
-        , (clearStorage <$> expected) ~= (clearStorage <$> cs)
-        , (clearCode    <$> expected) ~= (clearCode    <$> cs)
-        )
-
-    -- quotient account state by nullness
-    (~=) :: BlockchainContracts -> BlockchainContracts -> Bool
-    (~=) cs1 cs2 =
-        let nullAccount = asBCContract $ EVM.initialContract (RuntimeCode (ConcreteRuntimeCode ""))
-            padNewAccounts cs ks = Map.union cs $ Map.fromList [(k, nullAccount) | k <- ks]
-            padded_cs1 = padNewAccounts cs1 (Map.keys cs2)
-            padded_cs2 = padNewAccounts cs2 (Map.keys cs1)
-        in and $ zipWith (==) (Map.elems padded_cs1) (Map.elems padded_cs2)
-    
-    checkStateFail :: Case -> (Bool, Bool, Bool, Bool) -> IO String
-    checkStateFail x' (okBal, okNonce, okData, okCode) = do
-      let
-        printContracts :: BlockchainContracts -> IO ()
-        printContracts cs = putStrLn $ Map.foldrWithKey (\k c acc ->
-          acc ++ "-->" <> show k ++ " : "
-                      ++ (show c.nonce) ++ " "
-                      ++ (show c.balance) ++ " "
-                      ++ (show c.storage)
-            ++ "\n") "" cs
-
-        reason = map fst (filter (not . snd)
-            [ ("bad-state",       okBal   || okNonce || okData  || okCode)
-            , ("bad-balance", not okBal   || okNonce || okData  || okCode)
-            , ("bad-nonce",   not okNonce || okBal   || okData  || okCode)
-            , ("bad-storage", not okData  || okBal   || okNonce || okCode)
-            , ("bad-code",    not okCode  || okBal   || okNonce || okData)
-            ])
-        check = x'.checkContracts
-        expected = x'.testExpectation
-        actual = fmap (asBCContract . clearZeroStorage) $ forceConcreteAddrs vm.env.contracts
-
-      putStrLn $ "-> Failing because of: " <> (unwords reason)
-      putStrLn "-> Pre balance/state: "
-      printContracts check
-      putStrLn "-> Expected balance/state: "
-      printContracts expected
-      putStrLn "-> Actual balance/state: "
-      printContracts actual
-      pure (unwords reason)
-
-
-splitEithers :: (Filterable f) => f (Either a b) -> (f a, f b)
-splitEithers =
-  (catMaybes *** catMaybes)
-  . (fmap fst &&& fmap snd)
-  . (fmap (preview _Left &&& preview _Right))
+    expected = x.testExpectation
+    actual = fmap (asBCContract . clearZeroStorage) $ forceConcreteAddrs vm.env.contracts
+    emptyAccount = asBCContract $ EVM.initialContract (RuntimeCode (ConcreteRuntimeCode ""))
 
 fromConcrete :: Expr Storage -> Map W256 W256
 fromConcrete (ConcreteStore s) = s
@@ -350,18 +621,6 @@ clearZeroStorage c = case c.storage of
                      in set #storage (ConcreteStore store) c
   _ -> internalError "Internal Error: unexpected abstract store"
 
-clearStorage :: BlockchainContract -> BlockchainContract
-clearStorage c = c { storage = mempty}
-
-clearBalance :: BlockchainContract -> BlockchainContract
-clearBalance c = c {balance = 0}
-
-clearNonce :: BlockchainContract -> BlockchainContract
-clearNonce c = c {nonce = 0}
-
-clearCode :: BlockchainContract -> BlockchainContract
-clearCode c = c {code = (ByteStringS "")}
-
 instance FromJSON BlockchainCase where
   parseJSON (JSON.Object v) = BlockchainCase
     <$> v .: "blocks"
@@ -369,7 +628,7 @@ instance FromJSON BlockchainCase where
     <*> parseContracts Post v
     <*> v .: "network"
   parseJSON invalid =
-    JSON.typeMismatch "GeneralState test case" invalid
+    JSON.typeMismatch "Blockchain test case" invalid
 
 instance FromJSON Withdrawal where
   parseJSON (JSON.Object v) = do
@@ -378,6 +637,12 @@ instance FromJSON Withdrawal where
     pure $ Withdrawal addr amount
   parseJSON invalid =
     JSON.typeMismatch "Withdrawal" invalid
+
+instance FromJSON FixtureBlock where
+  parseJSON value@(JSON.Object obj) = obj .:? "expectException" >>= \case
+    Just reason -> pure $ ExpectedInvalid reason
+    Nothing -> Valid <$> parseJSON value
+  parseJSON invalid = JSON.typeMismatch "Fixture block" invalid
 
 instance FromJSON Block where
   parseJSON (JSON.Object v) = do
@@ -408,60 +673,30 @@ parseContracts w v = v .: which >>= parseJSON
           Pre  -> "pre"
           Post -> "postState"
 
-parseBCSuite :: Lazy.ByteString -> Either String (Map String Case)
-parseBCSuite x = case (JSON.eitherDecode' x) :: Either String (Map String BlockchainCase) of
-  Left e        -> Left e
-  Right bcCases -> let allCases = fromBlockchainCase <$> bcCases
-                       keepError (Left e) = errorFatal e
-                       keepError _        = True
-                       filteredCases = Map.filter keepError allCases
-                       (erroredCases, parsedCases) = splitEithers filteredCases
-    in if Map.size erroredCases > 0
-       then Left ("errored case: " ++ (show erroredCases))
-       else if Map.size parsedCases == 0
-            then Left "No cases to check."
-            else Right parsedCases
-
-
-data BlockchainError
-  = TooManyBlocks
-  | TooManyTxs
-  | NoTxs
-  | SignatureUnverified
-  | InvalidTx
-  | OldNetwork
-  | FailedCreate
-  | UnsupportedTxType
-  deriving Show
-
-errorFatal :: BlockchainError -> Bool
-errorFatal FailedCreate = True
-errorFatal SignatureUnverified = True
-errorFatal InvalidTx = True
-errorFatal _ = False
-
-fromBlockchainCase :: BlockchainCase -> Either BlockchainError Case
-fromBlockchainCase (BlockchainCase blocks preState postState network) =
-  case (blocks, network) of
-    ([block], "Osaka") -> case block.txs of
-      [tx] | tx.txtype == EIP4844Transaction || tx.txtype == EIP7702Transaction -> Left UnsupportedTxType -- TODO EIP4844 / EIP7702
+fromBlockchainCase :: BlockchainCase -> Either String Case
+fromBlockchainCase (BlockchainCase blocks preState postState _) =
+  case blocks of
+    [Valid block] -> case block.txs of
+      [tx] | tx.txtype == EIP4844Transaction || tx.txtype == EIP7702Transaction ->
+        Left $ "Unsupported transaction: " <> show tx.txtype
       [tx] -> fromBlockchainCase' block tx preState postState
-      []        -> Left NoTxs
-      _         -> Left TooManyTxs
-    ([_], _) -> Left OldNetwork
-    (_, _)   -> Left TooManyBlocks
+      [] -> Left "Unsupported empty block"
+      _ -> Left "Unsupported multi-transaction block"
+    _ | reason : _ <- [r | ExpectedInvalid r <- blocks] ->
+          Left $ "Unsupported expected-invalid block: " <> reason
+      | otherwise -> Left "Unsupported multi-block fixture"
 
 maxCodeSize :: W256
 maxCodeSize = 24576
 
 fromBlockchainCase' :: Block -> Transaction
                        -> BlockchainContracts -> BlockchainContracts
-                       -> Either BlockchainError Case
+                       -> Either String Case
 fromBlockchainCase' block tx preState postState =
   let isCreate = isNothing tx.toAddr in
   case (sender tx, checkTx tx block preState) of
-    (Nothing, _) -> Left SignatureUnverified
-    (_, Nothing) -> Left (if isCreate then FailedCreate else InvalidTx)
+    (Nothing, _) -> Left "Unverified transaction signature"
+    (_, Nothing) -> Left "Transaction failed validation"
     (Just origin, Just checkState) -> Right $ Case
       (VMOpts
        { contract       = EVM.initialContract theCode
@@ -494,8 +729,8 @@ fromBlockchainCase' block tx preState postState =
        , txdataFloorGas = txdataFloorGas feeSchedule tx
        })
       checkState
-      postState
       block.gasUsed
+      postState
       block.withdrawals
         where
           toAddr = maybe (EVM.createAddress origin (fromJust senderNonce)) LitAddr (tx.toAddr)
@@ -551,7 +786,7 @@ validateTx tx block cs = do
   originNonce <- (.nonce) <$> Map.lookup origin cs
   let gasDeposit = (effectiveprice tx block.baseFee) * (into tx.gasLimit)
   -- EIP-7825: Reject transactions exceeding max gas limit
-  if tx.gasLimit > maxTxGasLimit then Nothing
+  if tx.gasLimit > maxTxGasLimit || tx.gasLimit < txGasCost feeSchedule tx then Nothing
   else if gasDeposit + tx.value <= originBalance
     && ((unsafeInto tx.nonce) == originNonce) && block.baseFee <= maxBaseFee tx
   then Just ()
