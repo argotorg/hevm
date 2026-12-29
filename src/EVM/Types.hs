@@ -1020,6 +1020,7 @@ data TxState = TxState
   , value       :: Expr EWord
   , subState    :: SubState
   , isCreate    :: Bool
+  , isSystem    :: Bool -- ^ No gas deposit or fee transfer for system calls
   , txBlobHashes :: Maybe [W256]
   , authorizationRefund :: Word64 -- ^ EIP-7702: survives message rollback
   , txReversion :: Map (Expr EAddr) Contract
@@ -1031,6 +1032,7 @@ data TxState = TxState
 data Env = Env
   { contracts      :: Map (Expr EAddr) Contract
   , chainId        :: W256
+  , blockHashes    :: Maybe (Map W256 W256) -- ^ Ancestors for concrete block execution
   , freshAddresses :: Int
   , freshGasVals :: Int
   , callWorld :: Expr EWord -- ^ token for the state calls to unknown code have left behind, see 'PCall'

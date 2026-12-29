@@ -113,6 +113,9 @@ library
     EVM.ABI,
     EVM.Assembler,
     EVM.Blob,
+    EVM.Block,
+    EVM.Block.Header,
+    EVM.Commitments,
     EVM.Concrete,
     EVM.Dapp,
     EVM.Debugger,
@@ -130,6 +133,7 @@ library
     EVM.Op,
     EVM.Precompiled,
     EVM.RLP,
+    EVM.Requests,
     EVM.Solidity,
     EVM.Stepper,
     EVM.Tracing,
@@ -148,6 +152,7 @@ library
     EVM.Merge,
     EVM.Progress,
     EVM.Transaction,
+    EVM.Transaction.Decode,
     EVM.Types,
     EVM.UnitTest,
     EVM.Sign,
@@ -317,6 +322,7 @@ library test-utils
   exposed-modules:
     EVM.Test.Utils
     EVM.Test.BlockchainTests
+    EVM.Test.BlockExpectations
 
 common test-common
   import: test-base
@@ -338,6 +344,8 @@ test-suite test
     test.hs
   other-modules:
     EVM.BlobTests
+    EVM.Block.HeaderTests
+    EVM.Test.BlockExpectationsTests
     EVM.Equivalence.EquivalenceTests
     EVM.Equivalence.EquivFuzz
     EVM.Fetch.MockNode
@@ -368,8 +376,11 @@ test-suite test
     EVM.Debugger.DebuggerFuzz
     EVM.Debugger.ProgressTests
     EVM.Test.Helpers
+    EVM.Encoding.CommitmentTests
     EVM.Encoding.EncodingTests
+    EVM.RequestsTests
     EVM.TransactionTests
+    EVM.Transaction.DecodeTests
     EVM.Solidity.SolidityTests
     EVM.SymExec.ArithTests
     EVM.SymExec.LoopTests

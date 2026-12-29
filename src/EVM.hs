@@ -176,6 +176,7 @@ makeVm o = do
       , value = o.value
       , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
       , isCreate = o.create
+      , isSystem = False
       , txBlobHashes = o.txBlobHashes
       , authorizationRefund = 0
       , txReversion = Map.fromList ((o.address,o.contract):o.otherContracts)
@@ -232,6 +233,7 @@ makeVm o = do
     env = Env
       { chainId = o.chainId
       , contracts = Map.fromList ((o.address,o.contract):o.otherContracts)
+      , blockHashes = Nothing
       , freshAddresses = o.freshAddresses
       , freshGasVals = 0
       , callWorld = Lit 0
@@ -801,10 +803,10 @@ exec1 conf = do
             -- blockhash is 0 unless i is one of the 256 blocks before the current one
             let num = vm.block.number
                 inRange = Expr.and (Expr.lt i num) (Expr.leq (Expr.sub num i) (Lit 256))
-                hash = case i of
-                  -- We adopt the fake block hash scheme of the VMTests,
-                  -- so that blockhash(i) is the hash of i as decimal ASCII.
-                  Lit l -> (into l :: Integer) & show & Char8.pack & keccak' & Lit
+                hash = case (i, vm.env.blockHashes) of
+                  (Lit l, Just ancestors) -> Lit (Map.findWithDefault 0 l ancestors)
+                  -- Retain the synthetic VMTests convention for standalone VMs.
+                  (Lit l, Nothing) -> (into l :: Integer) & show & Char8.pack & keccak' & Lit
                   _ -> BlockHash i
             in Expr.simplify $ ITE inRange hash (Lit 0)
 
@@ -1857,11 +1859,10 @@ finalize = do
 
   -- compute and pay the refund to the caller and the
   -- corresponding payment to the miner
-  block <- use #block
-
-  payRefunds
-
-  touchAccount block.coinbase
+  system <- use (#tx % #isSystem)
+  unless system $ do
+    payRefunds
+    use (#block % #coinbase) >>= touchAccount
 
   -- perform state trie clearing (EIP 161), of selfdestructs
   -- and touched accounts. addresses are cleared if they have
