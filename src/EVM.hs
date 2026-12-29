@@ -20,7 +20,7 @@ import EVM.Keccak (concreteKeccakValues)
 import EVM.Keccak.Preimages qualified as Preimages
 import EVM.HashCons qualified as HashCons
 import EVM.FeeSchedule (FeeSchedule (..))
-import EVM.FeeSchedule qualified as Fees (feeSchedule)
+import EVM.FeeSchedule qualified as Fees (blsG1MsmDiscountTable, blsG2MsmDiscountTable, blsMsmCost, feeSchedule)
 import EVM.Merge qualified as Merge
 import EVM.Op
 import EVM.Requests (systemAddress)
@@ -77,6 +77,9 @@ import Witch (into, tryFrom, unsafeInto, tryInto)
 import Crypto.Hash (Digest, SHA256, RIPEMD160)
 import Crypto.Hash qualified as Crypto
 import Crypto.Number.ModArithmetic (expFast)
+import Crypto.PubKey.ECC.ECDSA qualified as ECDSA
+import Crypto.PubKey.ECC.Prim (isPointValid)
+import Crypto.PubKey.ECC.Types (CurveName(SEC_p256r1), Point(Point), getCurveByName)
 
 -- EIP-7954. A standalone VM may override this for testing. The initcode
 -- limit follows the runtime limit, without wrapping very large overrides.
@@ -505,6 +508,8 @@ exec1 conf = do
     executePrecompile (fromJust litSelf) vm.state.gas (Lit 0) calldatasize (Lit 0) (Lit 0) []
     vmx <- get
     case vmx.state.stack of
+      -- A symbolic precompile may have stopped without pushing a status.
+      _ | isJust vmx.result -> pure ()
       Args1 x _ -> case x of
         Lit 0 -> vmError PrecompileFailure
         Lit _ -> use (#state % #returndata) >>= finishFrame . FrameReturned
@@ -1475,7 +1480,20 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
                          assign (#state % #returndata) mempty
                          pushTrace $ ErrorTrace PrecompileFailure
                          next
-  if preCompileAddr > 0x9 then notImplemented
+      nativePrecompile name outputLength = case input of
+        ConcreteBuf bytes ->
+          case EVM.Precompiled.execute (fromIntegral preCompileAddr) bytes outputLength of
+            Nothing -> precompileFail
+            Just output -> do
+              let result = ConcreteBuf output
+              assign' (#state % #stack) (literalWord 1 : xs)
+              assign (#state % #returndata) result
+              copyCallBytesToMemory result outSize outOffset
+              next
+        -- A direct precompile call has no bytecode to look up an opcode in.
+        _ -> partial $ UnexpectedSymbolicArg vm.state.pc vm.state.callEnv.contract name
+               "symbolic precompile input" (wrap [input])
+  if not (isPrecompileAddr' preCompileAddr) then notImplemented
   else if not (enoughGas cost gasCap) then
     burn' gasCap $ do
       assign' (#state % #stack) (literalWord 0 : xs)
@@ -1613,7 +1631,43 @@ executePrecompile preCompileAddr gasCap inOffset inSize outOffset outSize xs  = 
               Nothing -> precompileFail
             _ -> precompileFail
 
+      0x0a -> nativePrecompile "POINT_EVALUATION" 64
+      0x0b -> nativePrecompile "BLS_G1ADD" 128
+      0x0c -> nativePrecompile "BLS_G1MSM" 128
+      0x0d -> nativePrecompile "BLS_G2ADD" 256
+      0x0e -> nativePrecompile "BLS_G2MSM" 256
+      0x0f -> nativePrecompile "BLS_PAIRING" 32
+      0x10 -> nativePrecompile "BLS_MAP_FP_TO_G1" 128
+      0x11 -> nativePrecompile "BLS_MAP_FP2_TO_G2" 256
+      -- P256VERIFY (EIP-7951): invalid input is an empty success.
+      0x100 ->
+        let finish valid = do
+              let output = if valid then ConcreteBuf (word256Bytes 1) else mempty
+              assign' (#state % #stack) (literalWord 1 : xs)
+              assign (#state % #returndata) output
+              copyCallBytesToMemory output outSize outOffset
+              next
+        in case input of
+          ConcreteBuf bytes -> finish (p256Verify bytes)
+          _ | Lit n <- inSize, n /= 160 -> finish False
+          _ -> partial $ UnexpectedSymbolicArg vm.state.pc vm.state.callEnv.contract
+                 "P256VERIFY" "cannot verify symbolic input" [SomeExpr input]
+
       _ -> notImplemented
+
+-- EIP-7951 supplies the digest itself, not a message to hash. isPointValid
+-- checks canonical coordinates and the curve equation (excluding (0,0));
+-- verifyDigest checks the scalar bounds, infinity and x modulo the order.
+p256Verify :: ByteString -> Bool
+p256Verify input =
+  BS.length input == 160 && isPointValid curve point &&
+    maybe False (ECDSA.verifyDigest (ECDSA.PublicKey curve point) sig) digest
+  where
+    curve = getCurveByName SEC_p256r1
+    digest = Crypto.digestFromByteString (BS.take 32 input) :: Maybe (Digest SHA256)
+    wordAt offset = into @Integer $ word $ BS.take 32 $ BS.drop offset input
+    sig = ECDSA.Signature (wordAt 32) (wordAt 64)
+    point = Point (wordAt 96) (wordAt 128)
 
 truncpadlit :: Int -> ByteString -> ByteString
 truncpadlit n xs = if m > n then BS.take n xs
@@ -4145,6 +4199,16 @@ costOfPrecompile (FeeSchedule {..}) precompileAddr input =
     0x9 -> case input of
              ConcreteBuf i -> g_fround * (unsafeInto $ asInteger $ lazySlice 0 4 i)
              _ -> internalError "Unsupported symbolic blake2 gas calc"
+    0x0a -> g_point_evaluation
+    0x0b -> g_bls_g1add
+    0x0c -> Fees.blsMsmCost Fees.blsG1MsmDiscountTable g_bls_g1msm_base (inputLen `div` 160)
+    0x0d -> g_bls_g2add
+    0x0e -> Fees.blsMsmCost Fees.blsG2MsmDiscountTable g_bls_g2msm_base (inputLen `div` 288)
+    0x0f -> g_bls_pairing_base + g_bls_pairing_point * (inputLen `div` 384)
+    0x10 -> g_bls_map_fp_to_g1
+    0x11 -> g_bls_map_fp2_to_g2
+    -- P256VERIFY
+    0x100 -> g_p256_verify
     _ -> internalError $ "unimplemented precompiled contract " ++ show precompileAddr
 
 -- Gas cost of memory expansion

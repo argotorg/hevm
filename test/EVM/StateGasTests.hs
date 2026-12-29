@@ -100,8 +100,8 @@ callTests = testGroup "CALL state gas"
       end.state.stack @?= [1]
       end.state.gas @?= 2300
   , testCase "a failing precompile returns the leaf charge" $ do
-      -- ECPAIRING costs more than the grant and burns it.
-      end <- runVM =<< callVM 0xf1 8 1 17800 183600
+      -- Point evaluation rejects an empty input and burns the grant.
+      end <- runVM =<< callVM 0xf1 10 1 17800 183600
       end.state.stack @?= [0]
       end.state.gas @?= 100
       end.state.reservoir @?= open 183600

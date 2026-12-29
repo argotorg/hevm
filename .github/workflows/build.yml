@@ -171,6 +171,9 @@ jobs:
           echo "::group::Installing libff"
           ./.github/scripts/install-libff.sh
           echo "::endgroup::"
+          echo "::group::Installing blst and c-kzg"
+          CC=clang AR=llvm-ar python3 tools/build-kzg.py "$HOME/.local"
+          echo "::endgroup::"
       - name: Configure the build
         run: |
           export PATH="$HASKELL_PATHS:$PATH"

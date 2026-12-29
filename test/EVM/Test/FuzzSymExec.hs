@@ -70,11 +70,12 @@ tests = testGroup "contract-quickcheck-run"
         Map.lookup contractAddr g.storage @?= Just (Map.singleton 0 Geth.slotNumberVal)
         g.gasUsed @?= execution + state
         map (.gas) g.trace @?= [179000, 178998, 178996, 200000 - execution - state]
-    , test "amsterdam-modexp-clz" $ do
-        -- Empty input costs the MODEXP minimum. CLZ(0) supplies a warm
-        -- precompile address (0x100) for EXTCODESIZE.
+    , test "amsterdam-modexp-clz-p256verify" $ do
+        -- Empty inputs cost the MODEXP minimum and the full P256VERIFY
+        -- charge. CLZ(0) supplies P256VERIFY's warm address (0x100).
         let items = pushOps [0, 0, 0, 0, 5, 500] <> [IOp OpStaticcall]
-              <> pushOps [0] <> [IOp OpClz, IOp OpExtcodesize, IOp OpSlotnum, IOp OpStop]
+              <> pushOps [0, 0, 0, 0, 0] <> [IOp OpClz] <> pushOps [6900] <> [IOp OpStaticcall]
+              <> pushOps [0x100] <> [IOp OpExtcodesize, IOp OpSlotnum, IOp OpStop]
         void $ checkCase 0 (fixedCase items mempty)
     , withResource (newIORef mempty) printCoverage $ \cov ->
       testProperty "random-contract-concrete-call" $ \(c :: TestCase, hashCons :: Bool) ->
