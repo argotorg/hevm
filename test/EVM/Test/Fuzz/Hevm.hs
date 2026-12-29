@@ -28,7 +28,7 @@ import Data.Text (Text)
 import Optics.Core hiding (pre, elements)
 import System.Timeout (timeout)
 import Witch (into, unsafeInto)
-import EVM (makeVm, initialContract, defaultVMOpts, exec1)
+import EVM (recordTransfer, makeVm, initialContract, defaultVMOpts, exec1)
 import EVM.Expr qualified as Expr
 import EVM.Exec (ethrunAddress)
 import EVM.Fetch qualified as Fetch
@@ -102,6 +102,7 @@ mkVm fetching gas c i = do
     , origin = LitAddr fromAddress
     , coinbase = LitAddr coinbaseAddr
     , number = Lit c.number
+    , slotNumber = Lit slotNumberVal
     , timestamp = i.timestamp
     , gasprice = 1
     , gas = gas
@@ -114,11 +115,14 @@ mkVm fetching gas c i = do
     , schedule = feeSchedule
     , chainId = 1
     -- only the concrete run tracks gas
-    , txdataFloorGas = case i.calldata of
-        ConcreteBuf cd -> EVM.Transaction.txdataFloorGas feeSchedule (mkTx c (Inputs cd mempty 0 0))
+    , txdataFloorGas = case (i.calldata, i.callvalue) of
+        (ConcreteBuf cd, Lit amount) ->
+          EVM.Transaction.txdataFloorGas feeSchedule fromAddress (mkTx c (Inputs cd mempty amount 0))
         _ -> 0
     }
-  pure $ vm & set (#state % #callEnv % #calldata) i.calldata
+  -- The fixture's preloaded balances include the top-level transfer.
+  pure $ recordTransfer vm.tx.origin vm.tx.toAddr i.callvalue vm
+       & set (#state % #callEnv % #calldata) i.calldata
 
 data HevmRun = HevmRun
   { trace :: [VMTraceStep]
@@ -132,7 +136,7 @@ data HevmRun = HevmRun
 runHevm :: App m => SolverGroup -> Maybe Text -> TestCase -> Inputs -> m HevmRun
 runHevm solvers url c i = do
   let txn = mkTx c i
-      gas = unsafeInto c.gasLimit - EVM.Transaction.txGasCost feeSchedule txn
+      gas = unsafeInto c.gasLimit - EVM.Transaction.txGasCost feeSchedule fromAddress txn
   fetcher <- case url of
     Nothing -> pure $ Fetch.oracle solvers Nothing Fetch.noRpc
     Just u -> do
@@ -165,7 +169,7 @@ hevmRun viaRpc c i res vm trace =
 -- | The VMs 'checkCase' starts from, for other fuzzers to run
 concreteTestVm :: TestCase -> ST RealWorld (VM Concrete)
 concreteTestVm c = mkVm False gas c (concreteVMInputs c.inputs)
-  where gas = unsafeInto c.gasLimit - EVM.Transaction.txGasCost feeSchedule (mkTx c c.inputs)
+  where gas = unsafeInto c.gasLimit - EVM.Transaction.txGasCost feeSchedule fromAddress (mkTx c c.inputs)
 
 symbolicTestVm :: TestCase -> ST RealWorld (VM Symbolic)
 symbolicTestVm c = set #constraints symProps <$> mkVm False () c symbolicVMInputs

@@ -101,6 +101,7 @@ mapChildrenM g expr = case expr of
   CodeSize a -> CodeSize <$> g a
   CodeHash a -> CodeHash <$> g a
 
+  TransferLog a b c -> TransferLog <$> g a <*> g b <*> g c
   LogEntry a b c -> LogEntry <$> g a <*> g b <*> traverse g c
 
   ConcreteStore _ -> pure expr

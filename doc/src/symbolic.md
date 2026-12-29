@@ -24,6 +24,19 @@ Each counterexample is replayed on a concrete EVM, and marked `[validated]` if t
 replay violates the assertion too, or `[not reproducible]` if it does not. Runs
 that fetch state over RPC, and contract creation, are not replayed.
 
+## Amsterdam gas and transfers
+
+Symbolic execution uses the same instruction set and code limits as
+concrete execution. It does not compute exact gas costs. Within a frame,
+consecutive symbolic `GAS` readings decrease unless a state-gas credit
+is possible. A storage restoration in a successful child can also
+increase the caller's execution gas. A concrete replay uses the actual
+gas schedule.
+
+A symbolic ETH transfer with unknown value or endpoints stays conditional
+in the VM log. After substituting a model, `EVM.resolveLog` yields no
+entry for zero or self transfers and an EIP-7708 entry otherwise.
+
 ## Arithmetic overflow
 
 By default hevm ignores assertion violations that result from arithmetic

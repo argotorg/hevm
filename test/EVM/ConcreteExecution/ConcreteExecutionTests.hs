@@ -119,24 +119,24 @@ tests = testGroup "Concrete execution tests"
       | depth <- [1..16]
       ]
   , test "value calls must afford the full fee before returning the stipend" $ do
-      -- A cold value call costs 2,600 + 9,000 up front, even if the
+      -- A cold value call costs 3,000 + 11,300 up front, even if the
       -- caller's empty balance prevents the callee from running.
       forM_ [OpCall, OpCallcode] $ \op -> forM_ [0, maxBound] $ \requested -> do
-        short <- runValueCall op requested 11_599 noPrank
+        short <- runValueCall op requested 14_299 noPrank
         case short.result of
           Just (VMFailure (OutOfGas _ _)) -> pure ()
           other -> liftIO $ assertFailure $ "expected out of gas, got " <> show other
-        assertEqualM "burned on exceptional halt" 11_599 short.burned
-        exact <- runValueCall op requested 11_600 noPrank
+        assertEqualM "burned on exceptional halt" 14_299 short.burned
+        exact <- runValueCall op requested 14_300 noPrank
         assertEqualM "insufficient balance" [0] exact.state.stack
         assertEqualM "unused stipend" 2_300 exact.state.gas
-        assertEqualM "net call cost" 9_300 exact.burned
+        assertEqualM "net call cost" 12_000 exact.burned
   , test "value calls from a new prank address pay the cold access fee" $
       forM_ [OpCall, OpCallcode] $ \op -> do
         let prank = PrankState (Just (LitAddr 0xcafe)) True
-        result <- runValueCall op 0 11_600 prank
+        result <- runValueCall op 0 14_300 prank
         assertEqualM "insufficient balance" [0] result.state.stack
-        assertEqualM "cold access plus value fee minus stipend" 9_300 result.burned
+        assertEqualM "cold access plus value fee minus stipend" 12_000 result.burned
         assertEqualM "unused stipend" 2_300 result.state.gas
   , test "pranked creation checks the prank caller's balance" $
       forM_ [OpCreate, OpCreate2] $ \op -> do
@@ -148,7 +148,7 @@ tests = testGroup "Concrete execution tests"
                 { contract = (runtimeContract [op, OpStop]) { balance = Lit executingBalance }
                 , otherContracts = [(prankAddr, (runtimeContract [])
                     { balance = Lit prankBalance, nonce = prankNonce })]
-                , gas = 100_000, gaslimit = 100_000 }
+                , gas = 300_000, gaslimit = 300_000 }
               let caller = set (#state % #prank) prank $ set (#state % #stack) args vm
               EVM.Stepper.interpret Fetch.noRpcConcreteFetcher caller EVM.Stepper.runFully
         funded <- run 0 1 (Just 0)
@@ -166,13 +166,14 @@ tests = testGroup "Concrete execution tests"
           nonceOverflow.state.stack
         freshVm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
           { contract = runtimeContract [op, OpStop]
-          , gas = 100_000, gaslimit = 100_000 }
+          , gas = 300_000, gaslimit = 300_000 }
         let freshCaller = set (#state % #prank) prank $
               set (#state % #stack) (0 : drop 1 args) freshVm
         fresh <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher freshCaller EVM.Stepper.runFully
         assertBoolM "fresh prank caller can create without value" (case fresh.state.stack of
           [addr] -> addr /= 0
           _ -> False)
+        assertEqualM "creation plus new account spill" 195_600 fresh.burned
         assertEqualM "fresh prank caller nonce increments" (Just (Just 1))
           ((.nonce) <$> Map.lookup prankAddr fresh.env.contracts)
   , test "expectRevert keeps the gas charge for an exceptional DELEGATECALL" $ do
@@ -185,13 +186,28 @@ tests = testGroup "Concrete execution tests"
             { state = vm.state { stack = [200, 0xbeef, 0, 0, 0, 0] }
             , cheats = vm.cheats { expectedRevert = Just expected } }
       child <- liftIO $ stToIO $ execStateT (EVM.exec1 Effects.defaultConfig) caller
-      assertEqualM "only the cold access is spent on entry" 2_600 child.burned
+      assertEqualM "only the cold access is spent on entry" 3_000 child.burned
       assertEqualM "forwarded gas" 200 child.state.gas
-      assertEqualM "saved caller gas" [3_600] (map (.state.gas) child.frames)
+      assertEqualM "saved caller gas" [3_200] (map (.state.gas) child.frames)
       result <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher child EVM.Stepper.runFully
       assertEqualM "matched the caller's execution address" [1] result.state.stack
-      assertEqualM "no gas returned" 3_600 result.state.gas
-      assertEqualM "call cost plus the entire allowance" 2_800 result.burned
+      assertEqualM "no gas returned" 3_200 result.state.gas
+      assertEqualM "call cost plus the entire allowance" 3_200 result.burned
+  , test "expectRevert returns child spill only for REVERT, not an exceptional halt" $
+      forM_ [([OpPush0, OpPush0, OpRevert], 12_109), ([OpInvalid], 120_000)] $ \(halt, spent) -> do
+        let code = [OpPush (Lit 1), OpPush0, OpSstore] <> halt
+        vm <- liftIO $ stToIO $ makeVm (defaultVMOpts :: VMOpts Concrete)
+          { contract = runtimeContract [OpDelegatecall, OpStop]
+          , otherContracts = [(LitAddr 0xbeef, runtimeContract code)]
+          , gas = 130_000, gaslimit = 130_000 }
+        let expected = ExpectedRevert Nothing 1 False (Just vm.state.callEnv.contract) Nothing
+            caller = vm
+              { state = vm.state { stack = [120_000, 0xbeef, 0, 0, 0, 0] }
+              , cheats = vm.cheats { expectedRevert = Just expected } }
+        result <- EVM.Stepper.interpret Fetch.noRpcConcreteFetcher caller EVM.Stepper.runFully
+        assertEqualM "matched revert" [1] result.state.stack
+        assertEqualM "caller gas" (127_000 - spent) result.state.gas
+        assertEqualM "cold access plus child charge" (3_000 + spent) result.burned
   , testCase "cheatcode returns unused gas to its caller" $ do
       let runWarp allowance = do
             vm <- executeSingleCallVM cheatGasExample "C" "warp" [AbiUInt 256 allowance]
@@ -406,7 +422,7 @@ delegationTests = testGroup "EIP-7702 delegated calls"
       result.state.stack @?= [0]
       (result.env.contracts Map.! authority).storage @?= ConcreteStore mempty
   , testCase "uncached DELEGATECALL charges both accesses before the 63/64 cap" $ do
-      vm <- message 0xf4 [] [] 11600
+      vm <- message 0xf4 [] [] 12400
       request <- stToIO $ execStateT (EVM.exec1 Effects.defaultConfig) vm
       next <- supply request 0xd0 (runtime indicator)
       child <- supply next implementation (runtime (hex "00"))
@@ -416,7 +432,7 @@ delegationTests = testGroup "EIP-7702 delegated calls"
       result.state.gas @?= 6400
       result.state.stack @?= [1]
   , testCase "insufficient gas halts the caller before fetching delegated code" $ do
-      forM_ [2599,5199] $ \gas -> do
+      forM_ [2999,5999] $ \gas -> do
         vm <- message 0xf1 [0] [(authority, runtime indicator)] gas
         result <- stToIO $ execStateT (EVM.exec1 Effects.defaultConfig) vm
         case result.result of
@@ -426,7 +442,7 @@ delegationTests = testGroup "EIP-7702 delegated calls"
       vm <- message 0xf1 [1] (accounts mempty) 20000
       result <- finish vm { state = vm.state { prank = noPrank { overrideCaller = Just (LitAddr 0xff) } } }
       result.state.stack @?= [0]
-      result.state.gas @?= 20000 - 5200 - 9000 + 2300
+      result.state.gas @?= 20000 - 6000 - 11300 + 2300
   , testCase "revert rolls back value and writes but retains both warm accesses" $ do
       result <- finish =<< message 0xf1 [3] (accounts (hex "60015f555f5ffd")) 100000
       result.state.stack @?= [0]
@@ -441,7 +457,7 @@ delegationTests = testGroup "EIP-7702 delegated calls"
       assertBool "second target must stay cold" (LitAddr 0x1234 `notElem` result.tx.subState.accessedAddresses)
   , testCase "delegation to a warm precompile executes empty code" $ do
       forM_ [2, 0x100] $ \precompile -> do
-        result <- finish =<< message 0xfa [] [(authority, runtime (designation precompile))] 2700
+        result <- finish =<< message 0xfa [] [(authority, runtime (designation precompile))] 3100
         result.state.stack @?= [1]
         result.state.returndata @?= mempty
         result.state.gas @?= 0
@@ -458,7 +474,8 @@ delegationTests = testGroup "EIP-7702 delegated calls"
     message op args others gas = do
       vm <- stToIO $ makeVm (defaultVMOpts @Concrete)
         { contract = (runtime (BS.singleton op)) { balance = Lit 10 }
-        , address = self, caller = LitAddr 0xbb, value = Lit 7, gas, otherContracts = others }
+        , address = self, caller = LitAddr 0xbb, value = Lit 7, gas, stateGas = 3 * 97920
+        , gaslimit = gas + 3 * 97920, otherContracts = others }
       pure (vm { state = vm.state { stack = [100000, 0xd0] <> args <> [0,0,0,0] } } :: VM Concrete)
     supply :: VM Concrete -> Addr -> Contract -> IO (VM Concrete)
     supply vm expected account = case vm.result of

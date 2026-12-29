@@ -2,12 +2,12 @@
 Module      : EVM.Test.Fuzz.Geth
 Description : Running a fuzzed case in geth's evm
 
-Writes the pre-state and transaction as JSON, runs @evm transition@ with
+Writes the pre-state and transaction as JSON, runs @evm t8n@ with
 tracing, and reads back the outcome, storage, logs and step trace.
 -}
 module EVM.Test.Fuzz.Geth
   ( EVMToolTrace(..), GethLog(..), GethRun(..), addrKey, blockHash, fromAddress
-  , headMay, mkTx, nonZero, originBalance, preState, prevRandaoVal, requestQueues, runGeth
+  , headMay, mkTx, nonZero, originBalance, preState, prevRandaoVal, requestQueues, runGeth, slotNumberVal
   ) where
 
 import Control.Monad (when)
@@ -131,13 +131,19 @@ blockHash n = keccak' (Char8.pack (show (into n :: Integer)))
 prevRandaoVal :: W256
 prevRandaoVal = 42
 
--- The fuzz world has no beacon-chain requests. Geth requires code at the
--- EIP-7002 and EIP-7251 queues for post-transaction calls, so model empty queues
--- with STOP contracts in both engines. These calls return no request data.
+-- Consensus input independent of the fuzzed timestamp and block number.
+slotNumberVal :: W256
+slotNumberVal = 12345
+
+-- The fuzz world has no beacon-chain requests. Model the EIP-7002, EIP-7251
+-- and both EIP-8282 queues with STOP contracts in both engines: the checked
+-- post-transaction calls require code but return no request data.
 requestQueues :: [(Addr, ByteString)]
 requestQueues =
   [ (0x00000961ef480eb55e80d19ad83579a64c007002, BS.singleton 0)
   , (0x0000bbddc7ce488642fb579f8b00f3a590007251, BS.singleton 0)
+  , (0x0000bff46984e3725691fa540a8c7589300d8282, BS.singleton 0)
+  , (0x000064d678505ad48f8ccb093bc65613800e8282, BS.singleton 0)
   ]
 
 -- | The state before the transaction, as geth gets it and as the mock node serves it
@@ -164,6 +170,7 @@ runGeth dir c i = do
         , ("currentGasLimit", JSON.toJSON ("0x" <> showHex c.gasLimit ""))
         , ("currentNumber", JSON.toJSON (hexW c.number))
         , ("currentTimestamp", JSON.toJSON (hexW i.timestamp))
+        , ("slotNumber", JSON.toJSON (hexW slotNumberVal))
         , ("currentBaseFee", JSON.toJSON (hexW 0))
         , ("blockHashes", JSON.toJSON hashes)
         , ("withdrawals", JSON.toJSON ([] :: [Int]))
@@ -173,14 +180,14 @@ runGeth dir c i = do
   JSON.encodeFile (dir </> "txs.json") [EVM.Transaction.sign secretKey (mkTx c i)]
   JSON.encodeFile (dir </> "alloc.json") alloc
   JSON.encodeFile (dir </> "env.json") env
-  let cmd = (proc "evm" [ "transition"
-                        , "--state.fork", "Osaka"
+  let cmd = (proc "evm" [ "t8n"
+                        , "--state.fork", "Amsterdam"
                         , "--input.alloc", "alloc.json"
                         , "--input.env", "env.json"
                         , "--input.txs", "txs.json"
                         , "--output.alloc", "alloc-out.json"
                         , "--trace.returndata=true"
-                        , "--trace", "trace.json"
+                        , "--trace"
                         , "--output.result", "result.json"
                         ]) { cwd = Just dir }
   (exitCode, out, err) <- readCreateProcessWithExitCode cmd ""
@@ -189,9 +196,14 @@ runGeth dir c i = do
   let receipt :: Maybe (String, [GethLog], W256)
       receipt = flip JSON.parseMaybe result $ JSON.withObject "result" $ \v -> do
         rs <- v .: "receipts"
-        gasUsed <- v .: "gasUsed"
+        -- EIP-7778/8037: top-level gasUsed measures block capacity, not
+        -- what the sender paid. The single receipt measures the latter.
         case rs of
-          [r] -> (,,) <$> r .: "transactionHash" <*> (fromMaybe [] <$> r .:? "logs") <*> pure gasUsed
+          [r] -> do
+            gasUsed <- r .: "gasUsed"
+            cumulative <- r .: "cumulativeGasUsed"
+            when (gasUsed /= cumulative) $ fail "inconsistent single receipt gas"
+            (,,) <$> r .: "transactionHash" <*> (fromMaybe [] <$> r .: "logs") <*> pure gasUsed
           _ -> fail "expected one receipt"
   (txHash, logs, gasUsed) <- maybe (assertFailure $ "cannot parse evm result: " <> show result) pure receipt
   -- as a String, a trace with deep stacks on every line takes tens of GB

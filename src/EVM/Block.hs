@@ -19,7 +19,7 @@ import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
 import Optics.Core
 
-import EVM (accountEmpty, chargedGas, codeEmpty, defaultVMOpts, makeVm)
+import EVM (accountEmpty, gasSettlement, codeEmpty, defaultVMOpts, makeVm)
 import EVM.Blob qualified as Blob
 import EVM.Block.Header
 import EVM.Commitments
@@ -27,6 +27,7 @@ import EVM.Effects (App)
 import EVM.Fetch (noRpcConcreteFetcher)
 import EVM.Requests
 import EVM.RLP
+import EVM.StateGas qualified as StateGas
 import EVM.Stepper qualified as Stepper
 import EVM.Transaction
 import EVM.Transaction.Decode
@@ -150,6 +151,7 @@ blockContext schedule parent header = do
         , baseFee = header.baseFeePerGas
         , blobPrice
         , gasAvailable = header.gasLimit
+        , stateGasAvailable = header.gasLimit
         , blobGasAvailable = Blob.gasPerBlob * schedule.maxBlobs
         }
   pure BlockContext{ancestors = parent.ancestors, ..}
@@ -187,16 +189,14 @@ systemCall context mode address input accounts = do
         , origin = LitAddr systemAddress
         , calldata = (ConcreteBuf input, [])
         , gas = systemTransactionGas
+        , stateGas = 16 * StateGas.storageCost
         , gaslimit = systemTransactionGas
         , gasprice = context.admission.baseFee
         }
   when (mode == Checked && codeEmpty contract) $ throwError (MissingSystemCode address)
   vm <- newVM context accounts options
-  result <- runMessage $ loadDestination $
-    vm & #tx % #isSystem .~ True
-       & #tx % #subState % #accessedAddresses .~ mempty
-       & #tx % #subState % #touchedAccounts .~ []
-       & #env % #contracts %~ touchAccount target
+  prepared <- liftIO $ stToIO $ initSystemCall vm
+  result <- runMessage prepared
   case result.result of
     Just (VMSuccess (ConcreteBuf output)) -> pure (result.env.contracts, output)
     Just (VMFailure err)
@@ -208,7 +208,9 @@ systemCall context mode address input accounts = do
 -- must still be encoded in emission order.
 data Body = Body
   { accounts :: !World
-  , gasUsed :: !Word64
+  , cumulativeGas :: !Word64
+  , executionGas :: !Word64
+  , stateGas :: !Word64
   , blobGasUsed :: !Word64
   , receipts :: [ByteString]
   , logs :: [[ConcreteLog]]
@@ -217,27 +219,32 @@ data Body = Body
 processTx :: App m => BlockContext -> Body -> (Int, Transaction) -> Transition m Body
 processTx context body (index, tx) = do
   let limits = context.admission
-        { gasAvailable = context.admission.gasAvailable - body.gasUsed
+        { gasAvailable = context.admission.gasAvailable - body.executionGas
+        , stateGasAvailable = context.admission.stateGasAvailable - body.stateGas
         , blobGasAvailable = context.admission.blobGasAvailable - body.blobGasUsed
         }
   checked <- liftEither $ first (BadTransaction index) $ validateTransaction limits body.accounts tx
   vm <- newVM context body.accounts $ transactionOptions checked body.accounts context.options
-  result <- runMessage $ initCheckedTx checked vm
+  prepared <- liftIO $ stToIO $ initCheckedTx checked vm
+  result <- runMessage prepared
   success <- case result.result of
     Just VMSuccess{} -> pure True
     Just VMFailure{} -> pure False
     _ -> throwError (ExecutionFailure "Incomplete transaction")
-  -- Compare the execution counter before refunds and settlement.
+  -- Include preparation and state spill, before refunds and settlement.
   let consumed = toInteger vm.state.gas - toInteger result.state.gas
       burned = toInteger result.burned - toInteger vm.burned
   unless (consumed == burned) $ throwError $ ExecutionFailure $
     "Transaction " <> show index <> " consumed " <> show consumed <> " execution gas but burned " <> show burned
   logs <- liftEither $ first ExecutionFailure $ traverse concreteLog (reverse result.logs)
-  let used = body.gasUsed + chargedGas result.tx result.state.gas
+  let settlement = gasSettlement result
+      used = body.cumulativeGas + settlement.userGas
       receipt = encodeReceipt (txTypeByte tx.txtype) success used logs
   pure Body
     { accounts = result.env.contracts
-    , gasUsed = used
+    , cumulativeGas = used
+    , executionGas = body.executionGas + settlement.executionGas
+    , stateGas = body.stateGas + settlement.stateGas
     , blobGasUsed = body.blobGasUsed + checked.blobGas
     , receipts = receipt : body.receipts
     , logs = logs : body.logs
@@ -251,7 +258,7 @@ applyBlock schedule parent block = runExceptT $ do
     (word256Bytes header.parentBeaconBlockRoot) parent.accounts
   (start, _) <- systemCall context Unchecked historyStorageAddress
     (word256Bytes header.parentHash) beacons
-  body <- foldM (processTx context) (Body start 0 0 [] []) (zip [0..] block.transactions)
+  body <- foldM (processTx context) (Body start 0 0 0 0 [] []) (zip [0..] block.transactions)
   let withdrawn = foldl' creditWithdrawal body.accounts block.withdrawals
       receipts = reverse body.receipts
       logs = concat (reverse body.logs)
@@ -260,7 +267,8 @@ applyBlock schedule parent block = runExceptT $ do
   (accounts, consolidations) <- systemCall context Checked consolidationRequestAddress mempty interim
   let requests = executionRequests deposits exits consolidations
       receiptRoot = orderedTrieRoot receipts
-  unless (header.gasUsed == body.gasUsed) $ throwError (BadGasUsed header.gasUsed body.gasUsed)
+  let gasUsed = max body.executionGas body.stateGas
+  unless (header.gasUsed == gasUsed) $ throwError (BadGasUsed header.gasUsed gasUsed)
   liftEither $ first BadHeader $ validateDeclaredBlobGas schedule header
   unless (header.blobGasUsed == body.blobGasUsed) $
     throwError (BadBlobGasUsed header.blobGasUsed body.blobGasUsed)

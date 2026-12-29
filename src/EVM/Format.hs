@@ -782,6 +782,8 @@ formatExpr = go
         , thirtyone
         ]
 
+      TransferLog src dst amount -> T.unwords
+        [ "(TransferIfNonzeroAndDistinct", formatExpr src, formatExpr dst, formatExpr amount, ")" ]
       LogEntry addr dat topics -> T.unlines
         [ "(LogEntry"
         , indent 2 $ T.unlines

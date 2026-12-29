@@ -64,6 +64,7 @@ import Options.Generic
 import Optics.TH
 import EVM.Keccak.Digest qualified as Digest
 import EVM.FeeSchedule (FeeSchedule (..))
+import EVM.StateGas qualified as StateGas
 import EVM.Types.TH (shortcutEq, shortcutCompare)
 import Data.Kind (Type)
 
@@ -320,6 +321,9 @@ data Expr (a :: EType) where
 
   -- logs
 
+  -- A conditional ETH log, pending substitution of symbolic inputs.
+  -- Concrete execution produces only ordinary LogEntry values.
+  TransferLog    :: Expr EAddr -> Expr EAddr -> Expr EWord -> Expr Log
   LogEntry       :: Expr EWord         -- address
                  -> Expr Buf           -- data
                  -> [Expr EWord]       -- topics
@@ -475,6 +479,7 @@ exprType = \case
   Gas {} -> WordRep
   CodeSize {} -> WordRep
   CodeHash {} -> WordRep
+  TransferLog {} -> LogRep
   LogEntry {} -> LogRep
   C {} -> ContractRep
   SymAddr {} -> AddrRep
@@ -807,7 +812,8 @@ data VM (t :: VMType) = VM
   , logs           :: [Expr Log]
   , traces         :: Zipper.TreePos Zipper.Empty Trace
   , burned         :: !(Gas t)
-  -- ^ Gas consumed across all frames, before transaction refunds.
+  -- ^ Execution gas consumed across all frames, including outstanding
+  -- state spill, before transaction refunds.
   , exploration    :: ExplorationState
   , constraints    :: [Prop]
   , config         :: RuntimeConfig
@@ -916,6 +922,7 @@ data RuntimeConfig = RuntimeConfig
 -- | An entry in the VM's "call/create stack"
 data Frame (t :: VMType) = Frame
   { context :: FrameContext
+  , accountCharge :: !Word64 -- ^ Parent's state charge, returned if the child fails
   , state   :: FrameState t
   , logs    :: [Expr Log] -- ^ the logs when the frame was entered, restored if it fails
   , iterations :: Map CodeLocation BranchVisit
@@ -969,9 +976,11 @@ data FrameState (t :: VMType) = FrameState
   , memorySize   :: Word64
   , symMemorySize :: Maybe (Expr EWord) -- ^ the memory size, once an access had a symbolic offset or size
   , gas          :: !(Gas t)
+  , reservoir    :: !StateGas.Meter
   , returndata   :: Expr Buf
   , prank        :: PrankState
   , lastGasReading :: Maybe (Expr EWord) -- ^ previous symbolic GAS reading in this frame
+  , mayRefill :: !Bool -- ^ A symbolic state credit could repay an ancestor's spill
   }
   deriving (Generic)
 
@@ -1023,8 +1032,8 @@ data TxState = TxState
   , subState    :: SubState
   , isCreate    :: Bool
   , isSystem    :: Bool -- ^ No gas deposit or fee transfer for system calls
+  , preparationReads :: Set (Expr EAddr) -- ^ Actual setup reads survive rollback, unlike warmth
   , txBlobHashes :: Maybe [W256]
-  , authorizationRefund :: Word64 -- ^ EIP-7702: survives message rollback
   , txReversion :: Map (Expr EAddr) Contract
   , txdataFloorGas :: Word64
   }
@@ -1112,7 +1121,6 @@ class StackWord w where
 
 class StackWord (Operand t) => VMOps (t :: VMType) where
   burn' :: Gas t -> EVM t () -> EVM t ()
-  capCallGas :: Gas t -> Gas t -> Gas t
   burnExp :: Operand t -> EVM t () -> EVM t ()
   burnSha3 :: Expr EWord -> EVM t () -> EVM t ()
   burnCalldatacopy :: Expr EWord -> EVM t () -> EVM t ()
@@ -1134,14 +1142,16 @@ class StackWord (Operand t) => VMOps (t :: VMType) where
   -- TODO: change to EvmWord t
   gasTryFrom :: Expr EWord -> Either () (Gas t)
 
-  -- Gas cost of create, including hash cost if needed
-  costOfCreate :: FeeSchedule Word64 -> Gas t -> Expr EWord -> Bool -> (Gas t, Gas t)
+  -- Charge the call, then pass the refundable account cost and child grant.
+  chargeCall
+    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> (Expr EAddr, Maybe Addr)
+    -> (Word64 -> Gas t -> EVM t ()) -> EVM t ()
 
-  costOfCall
-    :: FeeSchedule Word64 -> Bool -> Expr EWord -> Gas t -> Gas t -> (Expr EAddr, Maybe Addr)
-    -> (Word64 -> Word64 -> EVM t ()) -> EVM t ()
-
-  reclaimRemainingGasAllowance :: VM t -> EVM t ()
+  capCallGas :: Gas t -> Gas t -> Gas t
+  -- Forwarding and reclaiming unused allowances do not change burned.
+  forwardGas :: Gas t -> EVM t () -> EVM t ()
+  reclaimGas :: Gas t -> EVM t ()
+  creditGas :: Word64 -> EVM t ()
   payRefunds :: EVM t ()
   pushGas :: EVM t ()
   enoughGas :: Word64 -> Gas t -> Bool
@@ -1244,6 +1254,7 @@ data VMOpts (t :: VMType) = VMOpts
   , caller :: Expr EAddr
   , origin :: Expr EAddr
   , gas :: Gas t
+  , stateGas :: Word64 -- ^ Additional reservoir, never visible to GAS
   , gaslimit :: Word64
   , number :: Expr EWord
   , slotNumber :: Expr EWord -- ^ uint64 consensus slot

@@ -150,6 +150,7 @@ checkNoSideEffects vm0 vmAfter =
                              && vm0.env.callWorld == vmAfter.env.callWorld
                              && vm0.env.callCounts == vmAfter.env.callCounts
                              && vm0.state.lastGasReading == vmAfter.state.lastGasReading
+                             && vm0.state.mayRefill == vmAfter.state.mayRefill
   in memoryUnchanged && memorySizeUnchanged && returndataUnchanged
      && storageUnchanged && logsUnchanged && constraintsUnchanged
      && vm0.cheats.randomCalls == vmAfter.cheats.randomCalls && vm0.cheats.arbitraryAccounts == vmAfter.cheats.arbitraryAccounts

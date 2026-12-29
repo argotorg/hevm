@@ -23,10 +23,12 @@ import EVM.FeeSchedule (FeeSchedule (..))
 import EVM.FeeSchedule qualified as Fees (feeSchedule)
 import EVM.Merge qualified as Merge
 import EVM.Op
+import EVM.Requests (systemAddress)
 import EVM.Precompiled qualified
 import EVM.Types
 import EVM.Types qualified as Expr (Expr(Gas))
 import EVM.Sign qualified
+import EVM.StateGas qualified as StateGas
 import EVM.Concrete qualified as Concrete
 import EVM.Concrete.Memory qualified as Memory
 import EVM.CheatsTH
@@ -94,6 +96,7 @@ defaultVMOpts = VMOpts
   , caller         = LitAddr 0
   , origin         = LitAddr 0
   , gas            = toGas maxBound
+  , stateGas       = 0
   , gaslimit       = maxBound
   , baseFee        = Lit 0
   , blobBaseFee    = Lit 1
@@ -138,9 +141,11 @@ blankState = do
     , memorySize   = 0
     , symMemorySize = Nothing
     , gas          = initialGas
+    , reservoir    = StateGas.open 0
     , returndata   = mempty
     , prank = noPrank
     , lastGasReading = Nothing
+    , mayRefill = False
     }
 
 -- | An "external" view of a contract's bytecode, appropriate for
@@ -193,8 +198,8 @@ makeVm o = do
       , subState = SubState mempty touched initialAccessedAddrs initialAccessedStorageKeys mempty mempty
       , isCreate = o.create
       , isSystem = False
+      , preparationReads = mempty
       , txBlobHashes = o.txBlobHashes
-      , authorizationRefund = 0
       , txReversion = Map.fromList ((o.address,o.contract):o.otherContracts)
       , txdataFloorGas = o.txdataFloorGas
       }
@@ -217,9 +222,11 @@ makeVm o = do
       , symMemorySize = Nothing
       , code = o.contract.code
       , gas = o.gas
+      , reservoir = StateGas.open o.stateGas
       , returndata = mempty
       , prank = noPrank
       , lastGasReading = Nothing
+      , mayRefill = False
       }
     , env = env
     , burned = initialGas
@@ -596,7 +603,7 @@ exec1 conf = do
                     logs'         = (LogEntry (WAddr self) bytes (map asExprWord topics)) : vm.logs
                 burnLog xSize n $
                   accessMemoryRange xOffset xSize $ do
-                    traceTopLog logs'
+                    traceLog (WAddr self) bytes (map asExprWord topics)
                     next
                     assign' (#state % #stack) xs'
                     assign #logs logs'
@@ -678,7 +685,7 @@ exec1 conf = do
         OpBalance -> {-# SCC "OpBalance" #-}
           case stk of
             Args1 x xs -> forceAddr x (freshVarFallback xs) $ \a ->
-              accessAndBurn a $
+              accessAndBurn a 0 $
                 fetchAccountWithFallback a (freshVarFallback xs) $ \c -> do
                   next
                   assign' (#state % #stack) xs
@@ -747,24 +754,17 @@ exec1 conf = do
 
         OpExtcodesize -> {-# SCC "OpExtcodesize" #-}
           case stk of
-            Args1 x' xs -> forceAddr x' (freshVarFallback xs) $ \x -> do
-              let impl = accessAndBurn x $
-                           fetchAccountWithFallback x (freshVarFallback xs) $ \c -> do
-                             next
-                             assign' (#state % #stack) xs
-                             case view bytecode c of
-                               Just b -> pushSym (bufLength b)
-                               Nothing -> pushSym $ CodeSize x
-              case x of
-                a@(LitAddr _) -> if a == cheatCode || a == consoleAddr
-                  then do
-                    next
-                    assign' (#state % #stack) xs
-                    pushSym (Lit 1)
-                  else impl
-                _ -> impl
-            [] ->
-              underrun
+            Args1 x' xs -> forceAddr x' (freshVarFallback xs) $ \x ->
+              accessAndBurn x g_extcode $
+                let finish size = do
+                      next
+                      assign' (#state % #stack) xs
+                      pushSym size
+                in if x == cheatCode || x == consoleAddr
+                   then finish (Lit 1)
+                   else fetchAccountWithFallback x (freshVarFallback xs) $ \c ->
+                     finish (maybe (CodeSize x) bufLength (view bytecode c))
+            [] -> underrun
 
         OpExtcodecopy -> {-# SCC "OpExtcodecopy" #-}
           case stk of
@@ -807,7 +807,7 @@ exec1 conf = do
         OpExtcodehash -> {-# SCC "OpExtcodehash" #-}
           case stk of
             Args1 x' xs -> forceAddr x' (freshVarFallback xs) $ \x ->
-              accessAndBurn x $ do
+              accessAndBurn x 0 $ do
                 fetchAccountWithFallback x (freshVarFallback xs) $ \c -> do
                    next
                    assign' (#state % #stack) xs
@@ -957,10 +957,8 @@ exec1 conf = do
                            preMap = Preimages.fromRecorded vm.keccakPreImgs
                        in finalizeLoad $ HashCons.hashConsExpr (Expr.readStorageWithin' (pathSlotLimits vm.constraints) slot (Expr.filterStoreByReadSlot preMap slot this.storage))
 
-                concreteRead :: EVM t () = do
-                  acc <- accessStorageForGas self (forceLit x)
-                  let cost = if acc then g_warm_storage_read else g_cold_sload
-                  burn cost $ if this.external
+                concreteRead :: EVM t () = burnStorageAccess self (forceLit x) $
+                  if this.external
                     then accessStorage self x finalizeLoad
                     else finalizeLoad $ Lit $ accessConcreteStorage this.storage (forceLit x)
               in whenSymbolicElse symbolicRead concreteRead
@@ -975,6 +973,10 @@ exec1 conf = do
                   next
                   assign' (#state % #stack) xs
                   modifying (#env % #contracts % ix self % #storage) (writeStorage x new)
+
+                symbolicSstore :: EVM t () = do
+                  when (vm.env.freshGasVals > 0 && mayRefundStorageGas this x new) possibleStateCredit
+                  updateVMState
 
                 -- the gas depends on the slot's value before the transaction, which a contract
                 -- fetched via RPC may not have yet
@@ -997,27 +999,23 @@ exec1 conf = do
                     currentVal = accessConcreteStorage c0.storage slot
                     newVal = forceLit new
                     originalVal = accessConcreteStorage c0.origStorage slot
-                  ensureGas g_callstipend $ do
-                    let storage_cost
-                          | (currentVal == newVal) = g_sload
-                          | (currentVal == originalVal) && (originalVal == 0) = g_sset
-                          | (currentVal == originalVal) = g_sreset
-                          | otherwise = g_sload
-
-                    acc <- accessStorageForGas self slot
-                    let cold_storage_cost = if acc then 0 else g_cold_sload
-                    burn (storage_cost + cold_storage_cost) $ do
-                      updateVMState
-                      case (originalVal, currentVal, newVal) of
-                        (o, c, n)
-                          | c == n -> pure ()
-                          | o /= 0 && n == 0 -> refund (g_sreset + g_access_list_storage_key)
-                          | o /= 0 && c == 0 -> do unRefund (g_sreset + g_access_list_storage_key); when (o == n) $ refund (g_sreset - g_sload)
-                          | o /= 0 && o == n -> refund (g_sreset - g_sload)
-                          | o == 0 && o == n -> refund (g_sset - g_sload)
-                          | otherwise -> pure ()
+                    changed = currentVal /= newVal
+                    write = changed && currentVal == originalVal
+                    restore = changed && newVal == originalVal
+                  -- EIP-8037 refills are immediate, unlike execution refunds.
+                  when (restore && originalVal == 0) $ refundStateGas StateGas.storageCost
+                  when (changed && originalVal /= 0) $ do
+                    when (newVal == 0) $ refund r_sclear
+                    when (currentVal == 0) $ unRefund r_sclear
+                  when restore $ refund g_storage_write
+                  burn (if write then g_storage_write else 0) $
+                    if write && originalVal == 0
+                    then chargeStateGas StateGas.storageCost updateVMState
+                    else updateVMState
               in
-                whenSymbolicElse updateVMState concreteSstore
+                -- Both pre-state gas gates precede even a lazy RPC slot read.
+                whenSymbolicElse symbolicSstore $
+                  ensureGas g_callstipend $ burnStorageAccess self (forceLit x) concreteSstore
             _ -> underrun
 
         OpTload -> {-# SCC "OpTload" #-}
@@ -1144,10 +1142,7 @@ exec1 conf = do
           notStatic $
           case stk of
             Args3 xValue xOffset size xs -> withInitCodeSize vm.block.maxCodeSize size $ \xSize ->
-              accessMemoryRange xOffset xSize $ do
-                availableGas <- use (#state % #gas)
-                let (cost, gas') = costOfCreate fees availableGas xSize False
-
+              accessMemoryRange xOffset xSize $ burn (createCost fees xSize False) $ do
                 -- handle `prank`
                 let from' = fromMaybe self vm.state.prank.overrideCaller
                 resetCaller <- use (#state % #prank % #resetCaller)
@@ -1159,9 +1154,8 @@ exec1 conf = do
                   pure $ (\c -> c.nonce) =<< contr
 
                 newAddr <- createAddress from' nonce
-                burn' cost $ do
-                  initCode <- readMemory xOffset xSize
-                  create from' gas' xValue xs newAddr initCode
+                initCode <- readMemory xOffset xSize
+                create from' xValue xs newAddr initCode
             _ -> underrun
 
         OpCall -> {-# SCC "OpCall" #-}
@@ -1227,8 +1221,10 @@ exec1 conf = do
                     finishFrame (FrameErrored (MaxCodeSizeExceeded maxsize codesize))
                   else do
                     code <- readMemory xOffset (Lit codesize)
-                    let frameReturned = burn (g_codedeposit * unsafeInto codesize) $
-                                          finishFrame (FrameReturned code)
+                    let size = unsafeInto codesize
+                        frameReturned = burn (g_sha3word * ceilDiv size 32) $
+                          chargeStateGas (StateGas.perByte * size) $
+                            finishFrame (FrameReturned code)
                         frameErrored = finishFrame $ FrameErrored InvalidFormat
                     case readByte (Lit 0) code of
                       LitByte 0xef -> frameErrored
@@ -1257,8 +1253,7 @@ exec1 conf = do
           case stk of
             Args4 xValue xOffset size xSalt' xs -> withInitCodeSize vm.block.maxCodeSize size $ \xSize ->
               forceConcrete xSalt' "CREATE2" $ \(xSalt) ->
-                accessMemoryRange xOffset xSize $ do
-                  availableGas <- use (#state % #gas)
+                accessMemoryRange xOffset xSize $ burn (createCost fees xSize True) $ do
                   buf <- readMemory xOffset xSize
                   forceConcreteBuf buf "CREATE2" $
                     \initCode -> do
@@ -1269,10 +1264,8 @@ exec1 conf = do
 
                       touchAddress from'
 
-                      let (cost, gas') = costOfCreate fees availableGas xSize True
                       newAddr <- create2Address from' xSalt initCode
-                      burn' cost $
-                        create from' gas' xValue xs newAddr (ConcreteBuf initCode)
+                      create from' xValue xs newAddr (ConcreteBuf initCode)
             _ -> underrun
 
         OpStaticcall -> {-# SCC "OpStaticcall" #-}
@@ -1302,31 +1295,26 @@ exec1 conf = do
           case stk of
             [] -> underrun
             (Args1 xTo' _) -> forceAddr xTo' (unexpectedSymArgW "SELFDESTRUCT") $ \case
-              -- whether the beneficiary exists may only be known on chain
-              xTo@(LitAddr _) -> fetchAccount xTo $ \_ -> do
-                cc <- gets (.tx.subState.createdContracts)
-                let createdThisTr = self `member` cc
-                acc <- accessAccountForGas xTo
-                recipientExists <- gets (accountExists xTo)
-                let cost = if acc then 0 else g_cold_account_access
-                    funds = this.balance
-                branch conf.maxDepth (Expr.iszero $ Expr.eq funds (Lit 0)) $ \hasFunds -> do
-                  let c_new = if (not recipientExists) && hasFunds
-                              then g_selfdestruct_newaccount
-                              else 0
-                  burn (g_selfdestruct + c_new + cost) $ do
-                    when (createdThisTr || isCreation this.code) $ do
-                      selfdestruct self
-                    touchAccount xTo
-
-                    if hasFunds
-                    then fetchAccount xTo $ \_ -> do
-                      when (createdThisTr || xTo /= self) $ do
-                        #env % #contracts % ix xTo % #balance %= (Expr.add funds)
-                        assign (#env % #contracts % ix self % #balance) (Lit 0)
-                      doStop
-                    else
-                      doStop
+              beneficiary@(LitAddr _) -> do
+                warm <- accessAccountForGas beneficiary
+                -- The base charge precedes any beneficiary read. A new
+                -- leaf also pays for a write before drawing state gas.
+                let cost = g_selfdestruct + if warm then 0 else g_cold_account_access
+                burn cost $ fetchAccount beneficiary $ \recipient -> do
+                  let created = member self vm.tx.subState.createdContracts || isCreation this.code
+                      sweep = do
+                        when created (selfdestruct self)
+                        touchAccount beneficiary
+                        when (self /= beneficiary) $ do
+                          modify' (recordTransfer self beneficiary this.balance)
+                          #env % #contracts % ix beneficiary % #balance %= Expr.add this.balance
+                          assign (#env % #contracts % ix self % #balance) (Lit 0)
+                        doStop
+                  if accountEmpty recipient
+                  then branch conf.maxDepth (Expr.iszero this.balance) $ \zero ->
+                    if zero then sweep else burn g_account_write $
+                      chargeStateGas StateGas.newAccountCost sweep
+                  else sweep
               a -> unexpectedSymArg "trying to self destruct to a symbolic address" [a]
 
         OpRevert -> {-# SCC "OpRevert" #-}
@@ -1344,6 +1332,27 @@ exec1 conf = do
         OpInvalid -> {-# SCC "OpInvalid" #-} vmError $ UnrecognizedOpcode 0xfe
         OpUnknown xxx -> {-# SCC "OpUnknown" #-} vmError $ UnrecognizedOpcode xxx
 
+-- | EIP-7708. Keep unresolved transfers conditional without forking
+-- every symbolic call on zero value and address equality. Once inputs
+-- are concrete, produce either no entry or a standard three-topic log.
+resolveLog :: Expr Log -> [Expr Log]
+resolveLog event@(TransferLog src dst amount)
+  | src == dst = []
+  | otherwise = case (src, dst, maybeLitWordSimp amount) of
+      (_, _, Just 0) -> []
+      (LitAddr a, LitAddr b, Just n) ->
+        [LogEntry (WAddr (LitAddr systemAddress)) (ConcreteBuf (word256Bytes n))
+          [Lit transferTopic, Lit (into a), Lit (into b)]]
+      _ -> [event]
+  where
+    transferTopic = keccak' "Transfer(address,address,uint256)"
+resolveLog event = [event]
+
+-- The transfer itself pays for the log. It is not a LOG3 instruction.
+recordTransfer :: Expr EAddr -> Expr EAddr -> Expr EWord -> VM t -> VM t
+recordTransfer src dst amount =
+  over #logs (resolveLog (TransferLog src dst amount) <>)
+
 transfer :: (VMOps t, ?conf::Config) => Expr EAddr -> Expr EAddr -> Expr EWord -> EVM t ()
 transfer _ _ (Lit 0) = pure ()
 transfer src dst val = do
@@ -1355,6 +1364,7 @@ transfer src dst val = do
       branch (?conf).maxDepth (Expr.gt val srcBal) $ \case
         True -> vmError $ BalanceTooLow val srcBal
         False -> do
+          modify' (recordTransfer src dst val)
           (#env % #contracts % ix src % #balance) %= (`Expr.sub` val)
           (#env % #contracts % ix dst % #balance) %= (`Expr.add` val)
     -- sender not in state
@@ -1387,8 +1397,8 @@ callChecks
   -> Expr EWord
   -> Expr EWord
   -> [Operand t]
-  -- continuation with gas available for call
-  -> (Gas t -> EVM t ())
+  -- continuation with account charge and gas available for call
+  -> (Word64 -> Gas t -> EVM t ())
   -> EVM t ()
 callChecks this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs continue =
   -- the new account cost depends on whether the recipient exists, which may only be known on chain
@@ -1400,37 +1410,32 @@ callChecks this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize x
 callChecks'
   :: forall (t :: VMType). (?op :: Word8, ?conf :: Config, VMOps t)
   => Contract -> Gas t -> Expr EAddr -> (Expr EAddr, Maybe Addr) -> Expr EWord -> Expr EWord -> Expr EWord
-  -> Expr EWord -> Expr EWord -> [Operand t] -> (Gas t -> EVM t ()) -> EVM t ()
+  -> Expr EWord -> Expr EWord -> [Operand t] -> (Word64 -> Gas t -> EVM t ()) -> EVM t ()
 callChecks' this xGas xContext xTo xValue xInOffset xInSize xOutOffset xOutSize xs continue = do
   vm <- get
   let fees = vm.block.schedule
   accessMemoryRange xInOffset xInSize $
     accessMemoryRange xOutOffset xOutSize $ do
-      availableGas <- use (#state % #gas)
-      let recipientExists = accountExists xContext vm
-      let from = fromMaybe vm.state.callEnv.contract vm.state.prank.overrideCaller
-      costOfCall fees recipientExists xValue availableGas xGas xTo $ \cost gas' -> do
-        let checkCallDepth =
-              if length vm.frames >= 1024
-              then do
-                assign' (#state % #stack) (literalWord 0 : xs)
-                assign (#state % #returndata) mempty
-                pushTrace $ ErrorTrace CallDepthLimitReached
-                next
-              else continue (toGas gas')
+      let mayCreate = ?op == 0xf1 && not (accountExists xContext vm)
+          from = fromMaybe vm.state.callEnv.contract vm.state.prank.overrideCaller
+      chargeCall fees mayCreate xValue xGas xTo $ \accountCharge grant -> do
+        let abort err = do
+              refundStateGas accountCharge
+              assign' (#state % #stack) (literalWord 0 : xs)
+              assign (#state % #returndata) mempty
+              pushTrace $ ErrorTrace err
+              next
+            checkCallDepth
+              | length vm.frames >= 1024 = abort CallDepthLimitReached
+              | otherwise = continue accountCharge grant
         -- Fetch a missing sender without restarting the call: both account
         -- accesses have already been priced and marked warm.
         case xValue of
-          Lit 0 -> burn (cost - gas') checkCallDepth
+          Lit 0 -> checkCallDepth
           _ -> fetchAccount from $ \sender ->
-            burn (cost - gas') $
-              branch (?conf).maxDepth (Expr.gt xValue sender.balance) $ \case
-                True -> do
-                  assign' (#state % #stack) (literalWord 0 : xs)
-                  assign (#state % #returndata) mempty
-                  pushTrace $ ErrorTrace (BalanceTooLow xValue this.balance)
-                  next
-                False -> checkCallDepth
+            branch (?conf).maxDepth (Expr.gt xValue sender.balance) $ \case
+              True -> abort (BalanceTooLow xValue this.balance)
+              False -> checkCallDepth
 
 precompiledContract
   :: (?conf :: Config, ?op :: Word8, VMOps t)
@@ -1443,8 +1448,7 @@ precompiledContract
   -> [Operand t]
   -> EVM t ()
 precompiledContract this xGas precompileAddr recipient xValue inOffset inSize outOffset outSize xs
-  = callChecks this xGas (LitAddr recipient) (LitAddr precompileAddr, Nothing) xValue inOffset inSize outOffset outSize xs $ \gas' ->
-    do
+  = callChecks this xGas (LitAddr recipient) (LitAddr precompileAddr, Nothing) xValue inOffset inSize outOffset outSize xs $ \accountCharge gas' -> do
       -- a precompile call is the "next call" for a pending prank or expectRevert
       resetCaller <- use $ #state % #prank % #resetCaller
       when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
@@ -1462,9 +1466,9 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
       case vm.result of
         Nothing -> case stk of
           Args1 x _ -> case (maybeLitWordSimp x, expected) of
-            (Just 0, Nothing) ->
-              pure ()
+            (Just 0, Nothing) -> refundStateGas accountCharge
             (Just 0, Just e) -> do
+              refundStateGas accountCharge
               assign (#cheats % #expectedRevert) Nothing
               case matchExpectedRevert e mempty (LitAddr precompileAddr) of
                 Match -> setResult True dummySuccessReturn
@@ -1476,6 +1480,7 @@ precompiledContract this xGas precompileAddr recipient xValue inOffset inSize ou
                 touchAccount (LitAddr recipient)
                 transfer self (LitAddr recipient) xValue
             (Just 1, Just _) -> do
+              refundStateGas accountCharge
               assign (#cheats % #expectedRevert) Nothing
               setResult False (assertionFailedBuf "expected call did not revert")
             _ -> unexpectedSymArg "unexpected return value from precompile" [x]
@@ -1849,10 +1854,11 @@ finalize = do
   addAliasConstraints
   use #result >>= \case
     Just (VMFailure (Revert _)) -> do
+      updateReservoir StateGas.restore
       revertContracts
       revertSubstate
     Just (VMFailure _) -> do
-      burnRemainingGas
+      -- finishFrame already charged the exceptional halt.
       revertContracts
       revertSubstate
     Just (VMSuccess output) -> do
@@ -1894,17 +1900,16 @@ finalize = do
     payRefunds
     use (#block % #coinbase) >>= touchAccount
 
-  -- perform state trie clearing (EIP 161), of selfdestructs
-  -- and touched accounts. addresses are cleared if they have
-  --    a) selfdestructed, or
-  --    b) been touched and
-  --    c) are empty.
-  -- (see Yellow Paper "Accrued Substate")
-  --
-  -- remove any destructed addresses
-  destroyedAddresses <- use (#tx % #subState % #selfdestructs)
-  modifying (#env % #contracts)
-    (Map.filterWithKey (\k _ -> (k `notElem` destroyedAddresses)))
+  -- EIP-8246: only contracts marked for deletion lose their code,
+  -- nonce and storage. Funds still present after the fee payment (a
+  -- self-beneficiary, later transfers or a coinbase tip) survive.
+  destroyed <- use (#tx % #subState % #selfdestructs)
+  let clear :: Contract -> Maybe Contract
+      clear c
+        | maybeLitWordSimp c.balance == Just 0 = Nothing
+        | otherwise = Just (emptyContract & #balance .~ c.balance)
+  modifying (#env % #contracts) $ \world ->
+    foldl' (\acc addr -> Map.update clear addr acc) world destroyed
   -- then, clear any remaining empty and touched addresses
   touchedAddresses <- use (#tx % #subState % #touchedAccounts)
   modifying (#env % #contracts)
@@ -2004,6 +2009,7 @@ unknownCode n = unexpectedSymArg "call target has unknown code" [n]
 freshBufFallback :: (?conf :: Config, VMOps t, ?op :: Word8)
   => Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Expr EWord -> Bool -> [Operand t] -> EVM t ()
 freshBufFallback target value inOffset inSize outOffset outSize changesState xs = do
+  when changesState possibleStateCredit
   self <- use (#state % #callEnv % #contract)
   caller <- fromMaybe self <$> use (#state % #prank % #overrideCaller)
   callee <- use (#env % #contracts % at self)
@@ -2201,12 +2207,13 @@ touchAccount = pushTo ((#tx % #subState) % #touchedAccounts)
 selfdestruct :: Expr EAddr -> EVM t ()
 selfdestruct = pushTo ((#tx % #subState) % #selfdestructs)
 
-accessAndBurn :: VMOps t => Expr EAddr -> EVM t () -> EVM t ()
-accessAndBurn x cont = do
+-- | EIP-8038: only EXTCODESIZE and EXTCODECOPY pay for a second read.
+accessAndBurn :: VMOps t => Expr EAddr -> Word64 -> EVM t () -> EVM t ()
+accessAndBurn x extra cont = do
   FeeSchedule {..} <- use (#block % #schedule)
   acc <- accessAccountForGas x
   let cost = if acc then g_warm_storage_read else g_cold_account_access
-  burn cost cont
+  burn (cost + extra) cont
 
 -- | returns a wrapped boolean- if true, this address has been touched before in the txn (warm gas cost as in EIP 2929)
 -- otherwise cold
@@ -2217,14 +2224,25 @@ accessAccountForGas addr = do
   assign (#tx % #subState % #accessedAddresses) (insert addr accessedAddrs)
   pure accessed
 
--- | returns a wrapped boolean- if true, this slot has been touched before in the txn (warm gas cost as in EIP 2929)
--- otherwise cold
-accessStorageForGas :: Expr EAddr -> W256 -> EVM t Bool
-accessStorageForGas addr key = do
-  accessedStrkeys <- use (#tx % #subState % #accessedStorageKeys)
-  let accessed = member (addr, key) accessedStrkeys
-  unless accessed $ assign (#tx % #subState % #accessedStorageKeys) (insert (addr, key) accessedStrkeys)
-  pure accessed
+-- | SLOAD and SSTORE both pay exactly one access, even on no-op writes.
+burnStorageAccess :: VMOps t => Expr EAddr -> W256 -> EVM t () -> EVM t ()
+burnStorageAccess addr key continue = do
+  FeeSchedule {..} <- gets (.block.schedule)
+  keys <- use (#tx % #subState % #accessedStorageKeys)
+  let warm = member (addr, key) keys
+  burn (if warm then g_warm_storage_read else g_cold_sload) $ do
+    unless warm $ assign (#tx % #subState % #accessedStorageKeys) (insert (addr, key) keys)
+    continue
+
+-- | Only a possible nonzero-to-zero write to an originally zero slot
+-- can replenish GAS. Unknown values need not be concretized or fetched.
+mayRefundStorageGas :: Contract -> Expr EWord -> Expr EWord -> Bool
+mayRefundStorageGas c slot new =
+  let current = Expr.readStorage' slot c.storage
+      original = Expr.readStorage' slot c.origStorage
+      mayBeZero = maybe True (== 0) . maybeLitWordSimp
+  in mayBeZero new && current /= Lit 0 && current /= new
+     && current /= original && mayBeZero original
 
 -- * Cheat codes
 
@@ -2244,7 +2262,7 @@ cheat
   :: forall t . (?conf :: Config, ?op :: Word8, VMOps t, Typeable t)
   => Gas t -> (Expr EWord, Expr EWord) -> (Expr EWord, Expr EWord) -> [Operand t]
   -> EVM t ()
-cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
+cheat requested (inOffset, inSize) (outOffset, outSize) xs = do
   vm <- get
   input <- readMemory (Expr.add inOffset (Lit 4)) (Expr.sub inSize (Lit 4))
   calldata <- readMemory inOffset inSize
@@ -2254,16 +2272,18 @@ cheat gas (inOffset, inSize) (outOffset, outSize) xs = do
   pushTrace $ FrameTrace newContext
   next
   available <- use (#state % #gas)
-  let allowance = capCallGas available gas
+  let allowance = capCallGas available requested
   forwardGas allowance $ do
-    caller <- get
+    vm1 <- get
     pushTo #frames $ Frame
-      { state = caller.state { stack = xs }
+      { state = vm1.state { stack = xs }
+      , accountCharge = 0
       , context = newContext
-      , logs = caller.logs
-      , iterations = caller.exploration.iterations
+      , logs = vm1.logs
+      , iterations = vm1.exploration.iterations
       }
     assign (#state % #gas) allowance
+    assign (#state % #reservoir) (StateGas.child vm1.state.reservoir)
     assign (#exploration % #iterations) mempty
     case maybeLitWordSimp abi of
       -- 4-byte function selector
@@ -3070,26 +3090,26 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
   | otherwise = fetchAccountWithFallback xTo betterFallback (dispatch xTo)
   where
     checks addr delegated k =
-      callChecks this gasGiven xContext (addr, delegated) xValue xInOffset xInSize xOutOffset xOutSize xs $ \xGas -> do
+      callChecks this gasGiven xContext (addr, delegated) xValue xInOffset xInSize xOutOffset xOutSize xs $ \accountCharge xGas -> do
         resetCaller <- use $ #state % #prank % #resetCaller
         when resetCaller $ assign (#state % #prank % #overrideCaller) Nothing
-        k xGas
+        k accountCharge xGas
     betterFallback addr = onlyDeployed (forceEAddrToEWord addr)
-      (\_ -> checks addr Nothing (const (fallback addr))) $ \a -> fetchAccount a (dispatch a)
+      (\_ -> checks addr Nothing (\_ _ -> fallback addr)) $ \a -> fetchAccount a (dispatch a)
     dispatch addr target = case target.code of
       UnknownCode _ -> betterFallback addr
       _ -> case delegationTarget target of
         Nothing -> checks addr Nothing (actualCall target addr addr)
-        Just delegateAddr -> checks addr (Just delegateAddr) $ \xGas ->
+        Just delegateAddr -> checks addr (Just delegateAddr) $ \accountCharge xGas ->
           -- EIP-7702: follow exactly one pointer. Keep the authority as
           -- the call target, but use the implementation for code and jumps.
           fetchAccount (LitAddr delegateAddr) $ \implementation ->
             if isPrecompileAddr' delegateAddr
-              then actualCall emptyContract addr (LitAddr delegateAddr) xGas
+              then actualCall emptyContract addr (LitAddr delegateAddr) accountCharge xGas
               else case implementation.code of
                 UnknownCode _ -> fallback (LitAddr delegateAddr)
-                _ -> actualCall implementation addr (LitAddr delegateAddr) xGas
-    actualCall target addr codeAddr xGas = do
+                _ -> actualCall implementation addr (LitAddr delegateAddr) accountCharge xGas
+    actualCall target addr codeAddr accountCharge xGas = do
         vm0 <- get
         forwardGas xGas $ do
           calldata <- readMemory xInOffset xInSize
@@ -3110,6 +3130,7 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
           vm1 <- get
           pushTo #frames $ Frame
             { state = vm1.state { stack = xs }
+            , accountCharge
             , context = newContext
             , logs = vm1.logs
             , iterations = vm1.exploration.iterations
@@ -3123,6 +3144,9 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
           newMemory <- ConcreteMemory <$> VS.Mutable.new 0
           zoom #state $ do
             assign #gas xGas
+            assign #reservoir (StateGas.child vm1.state.reservoir)
+            assign #lastGasReading Nothing
+            assign #mayRefill False
             assign #pc 0
             assign #code (clearInitCode target.code)
             assign #stack mempty
@@ -3136,21 +3160,16 @@ delegateCall this gasGiven xTo xContext xValue xInOffset xInSize xOutOffset xOut
 
 -- -- * Contract creation
 
--- EIP-684 and EIP-7610: collision if nonce != 0, code is non-empty, or storage is non-empty
+-- Amsterdam's account_deployable checks nonce and code. A successful
+-- creation discards any previous storage at the destination.
 collision :: Maybe Contract -> Bool
-collision c' = case c' of
-  Just c -> c.nonce /= Just 0 || c.chainStorage || not (isStorageEmpty c.storage) || case c.code of
-    RuntimeCode (ConcreteRuntimeCode "") -> False
-    RuntimeCode (SymbolicRuntimeCode b) -> not $ null b
-    _ -> True
-  Nothing -> False
-  where
-    isStorageEmpty :: Expr Storage -> Bool
-    isStorageEmpty = \case
-      ConcreteStore m -> Map.null m
-      AbstractStore _ _ -> True -- empty symbolic store
-      SStore _ _ _ -> False     -- has writes, so non-empty
-      GVar _ -> internalError "unexpected global variable"
+collision = maybe False (\c -> c.nonce /= Just 0 || not (codeEmpty c))
+
+-- Both opcodes pay for initcode words. CREATE2 also hashes the input.
+createCost :: FeeSchedule Word64 -> Expr EWord -> Bool -> Word64
+createCost FeeSchedule{..} size hashNeeded =
+  g_create + (g_initcodeword + if hashNeeded then g_sha3word else 0)
+    * ceilDiv (unsafeInto (forceLit size)) 32
 
 -- Check the limit before copying, hashing or fetching the new address.
 -- An oversized input faults the *parent*, unlike a code deposit failure.
@@ -3167,58 +3186,46 @@ withInitCodeSize runtime size k =
       False -> forceConcrete size "symbolic initcode size" (k . Lit)
 
 create :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
-  => Expr EAddr
-  -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
-create self xGas xValue xs newAddr initCode = do
-  known <- use (#env % #contracts % at newAddr)
-  case (known, newAddr) of
-    -- the address may hold an account on chain, which the collision check and the balance need;
-    -- with no chain to ask, the oracle answers with an empty account, which is left out
-    (Nothing, LitAddr a) -> query $ PleaseFetchContract a EmptyBase $ \c -> do
-      unless (accountEmpty c && not c.chainStorage) $
-        assign (#env % #contracts % at newAddr) (Just c)
-      assign #result Nothing
-      create' self xGas xValue xs newAddr initCode
-    _ -> create' self xGas xValue xs newAddr initCode
-
-create' :: forall t. (?op :: Word8, ?conf::Config, VMOps t)
-  => Expr EAddr
-  -> Gas t -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
-create' self xGas xValue xs newAddr initCode = do
-  vm0 <- get
-  let creator = fromMaybe (internalError "missing CREATE caller")
-        (Map.lookup self vm0.env.contracts)
-  if creator.nonce == Just maxBound
-  then do
-    assign' (#state % #stack) (literalWord 0 : xs)
-    assign (#state % #returndata) mempty
-    pushTrace $ ErrorTrace NonceOverflow
-    next
-  -- are we overflowing the stack
-  else if length vm0.frames >= 1024
-  then do
-    assign' (#state % #stack) (literalWord 0 : xs)
-    assign (#state % #returndata) mempty
-    pushTrace $ ErrorTrace CallDepthLimitReached
-    next
-  -- Insufficient balance preserves the creator's nonce and the gas for init code.
-  else branch (?conf).maxDepth (Expr.gt xValue creator.balance) $ \case
-      True -> do
+  => Expr EAddr -> Expr EWord -> [Operand t] -> Expr EAddr -> Expr Buf -> EVM t ()
+create self xValue xs newAddr initCode = do
+  vm <- get
+  assign (#state % #returndata) mempty
+  let creator = fromMaybe (internalError "missing CREATE caller") (Map.lookup self vm.env.contracts)
+      abort err = do
         assign' (#state % #stack) (literalWord 0 : xs)
-        assign (#state % #returndata) mempty
-        pushTrace $ ErrorTrace $ BalanceTooLow xValue creator.balance
+        pushTrace $ ErrorTrace err
         next
-        touchAccount self
-        touchAccount newAddr
-      False -> do
-        _ <- accessAccountForGas newAddr
-        -- A collision consumes the init code allowance without entering a frame.
-        if collision (Map.lookup newAddr vm0.env.contracts) then burn' xGas $ do
-          assign' (#state % #stack) (literalWord 0 : xs)
-          assign (#state % #returndata) mempty
-          modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
-          next
-        else case parseInitCode initCode of
+  -- Preflight failures never access or warm the destination, buy an
+  -- account or advance the creator nonce.
+  if creator.nonce == Just maxBound then abort NonceOverflow
+  else if length vm.frames >= 1024 then abort CallDepthLimitReached
+  else branch (?conf).maxDepth (Expr.gt xValue creator.balance) $ \case
+    True -> abort (BalanceTooLow xValue creator.balance)
+    False -> case (Map.lookup newAddr vm.env.contracts, newAddr) of
+      (Nothing, LitAddr a) -> query $ PleaseFetchContract a EmptyBase $ \c -> do
+        unless (accountEmpty c && not c.chainStorage) $
+          assign (#env % #contracts % at newAddr) (Just c)
+        assign #result Nothing
+        dispatch
+      _ -> dispatch
+  where
+    dispatch = do
+      vm0 <- get
+      _ <- accessAccountForGas newAddr
+      let accountCharge = if accountExists newAddr vm0 then 0 else StateGas.newAccountCost
+      chargeStateGas accountCharge $ do
+        available <- use (#state % #gas)
+        let xGas = toGas (maybe 0 allButOne64th (gasWord available))
+        spawn vm0 accountCharge xGas
+
+    spawn :: VM t -> Word64 -> Gas t -> EVM t ()
+    spawn vm0 accountCharge xGas =
+      -- A collision consumes the init code allowance without entering a frame.
+      if collision (Map.lookup newAddr vm0.env.contracts) then burn' xGas $ do
+        assign' (#state % #stack) (literalWord 0 : xs)
+        modifying (#env % #contracts % ix self % #nonce) (fmap ((+) 1))
+        next
+      else case parseInitCode initCode of
           Nothing -> unexpectedSymArg "initcode must have a concrete prefix" ([] :: [Expr EWord])
           Just c -> forwardGas xGas $ do
             -- The destination stays warm if the init code reverts.
@@ -3259,8 +3266,9 @@ create' self xGas xValue xs newAddr initCode = do
             vm1 <- get
             pushTo #frames $ Frame
               { context = newContext
+              , accountCharge
               , state   = vm1.state { stack = xs }
-              , logs    = vm1.logs
+              , logs    = vm0.logs
               , iterations = vm1.exploration.iterations
               }
             assign (#exploration % #iterations) mempty
@@ -3271,6 +3279,7 @@ create' self xGas xValue xs newAddr initCode = do
                   { contract = newAddr, codeContract = newAddr, callvalue = xValue, caller = self }
               , code = c
               , gas          = xGas
+              , reservoir    = StateGas.child vm1.state.reservoir
               }
 
 -- | Parses a raw Buf into an InitCode
@@ -3458,6 +3467,7 @@ finishFrame how = do
             FrameReturned _ ->
               finishFrameNoExpectation
                 (FrameReverted (assertionFailedBuf "expected call did not revert"))
+            -- Foundry treats an exceptional halt as a revert with empty data.
             FrameErrored _ ->
               matchRevert mempty (fromMaybe oldVm.state.callEnv.contract e.actualReverter)
 
@@ -3475,6 +3485,29 @@ finishFrame how = do
     -- not checked by `expectRevert`
     poppingCheatFrame (Frame { context = CallContext { target } } : _) = target == cheatCode
     poppingCheatFrame _ = False
+
+-- | No ordering of symbolic GAS readings is sound across a possible
+-- state refund. A successful child can repay spill in its caller too.
+possibleStateCredit :: EVM t ()
+possibleStateCredit = do
+  assign (#state % #lastGasReading) Nothing
+  assign (#state % #mayRefill) True
+
+-- | The caller is already restored, including its saved reservoir.
+-- Success replaces the snapshot with the child's remainder. On failure
+-- keep the snapshot and undo any charge made to create the recipient.
+settleFrameGas :: VMOps t => FrameResult -> Word64 -> FrameState t -> EVM t ()
+settleFrameGas how accountCharge child =
+  case how of
+    FrameReturned _ -> do
+      reclaimGas child.gas
+      updateReservoir (\m -> StateGas.merge m child.reservoir)
+      when child.mayRefill possibleStateCredit
+    FrameReverted _ -> do
+      reclaimGas child.gas
+      creditGas child.reservoir.spill
+      refundStateGas accountCharge
+    FrameErrored _ -> refundStateGas accountCharge
 
 -- | The non-interception body of finishFrame
 finishFrameNoExpectation :: VMOps t => FrameResult -> EVM t ()
@@ -3509,6 +3542,7 @@ finishFrameNoExpectation how = do
       assign #frames remainingFrames
       -- Install the state of the frame to which we shall return.
       assign #state nextFrame.state
+      settleFrameGas how nextFrame.accountCharge oldVm.state
       assign (#exploration % #iterations) nextFrame.iterations
 
       -- Now dispatch on whether we were creating or calling,
@@ -3537,7 +3571,6 @@ finishFrameNoExpectation how = do
             FrameReturned output -> do
               assign (#state % #returndata) output
               copyCallBytesToMemory output outSize outOffset
-              reclaimRemainingGasAllowance oldVm
               push 1
 
             -- Case 2: Reverting during a call?
@@ -3546,7 +3579,6 @@ finishFrameNoExpectation how = do
               revertSubstate
               assign (#state % #returndata) output
               copyCallBytesToMemory output outSize outOffset
-              reclaimRemainingGasAllowance oldVm
               push 0
 
             -- Case 3: Error during a call?
@@ -3572,7 +3604,6 @@ finishFrameNoExpectation how = do
               let onContractCode contractCode = do
                     replaceCode createe contractCode
                     assign (#state % #returndata) mempty
-                    reclaimRemainingGasAllowance oldVm
                     pushAddr createe
               case output of
                 ConcreteBuf bs ->
@@ -3594,7 +3625,6 @@ finishFrameNoExpectation how = do
               revertContracts
               revertSubstate
               assign (#state % #returndata) output
-              reclaimRemainingGasAllowance oldVm
               push 0
 
             -- Case 6: Error during a creation?
@@ -3791,13 +3821,11 @@ traceContext (Partial _ c _) = c
 traceContext (Failure _ c _) = c
 traceContext (GVar {}) = internalError"Internal Error: Unexpected GVar"
 
-traceTopLog :: [Expr Log] -> EVM t ()
-traceTopLog [] = noop
-traceTopLog ((LogEntry addr bytes topics) : _) = do
+traceLog :: Expr EWord -> Expr Buf -> [Expr EWord] -> EVM t ()
+traceLog addr bytes topics = do
   trace <- withTraceLocation (EventTrace addr bytes topics)
   modifying #traces $
     \t -> Zipper.nextSpace (Zipper.insert (Node trace []) t)
-traceTopLog ((GVar _) : _) = internalError "unexpected global variable"
 
 -- * Stack manipulation
 
@@ -4266,6 +4294,8 @@ instance VMOps Symbolic where
 
   burn' _ continue = continue
   capCallGas _ _ = ()
+  forwardGas _ continue = continue
+  reclaimGas _ = pure ()
   burnExp _ continue = continue
   burnSha3 _ continue = continue
   burnCalldatacopy _ continue = continue
@@ -4278,15 +4308,14 @@ instance VMOps Symbolic where
   initialGas = ()
   ensureGas _ continue = continue
   gasTryFrom _ = Right ()
-  costOfCreate _ _ _ _ = ((), ())
-  costOfCall _ _ _ _ _ _ continue = continue 0 0
-  reclaimRemainingGasAllowance _ = pure ()
+  chargeCall _ _ _ _ _ continue = continue 0 ()
+  creditGas _ = pure ()
   payRefunds = pure ()
   pushGas = do
     modifying' (#env % #freshGasVals) (+ 1)
     n <- use (#env % #freshGasVals)
     let g = Expr.Gas "" n
-    -- GAS costs gas, so the readings within one call frame strictly decrease
+    -- GAS readings decrease between possible state credits.
     prev <- use (#state % #lastGasReading)
     mapM_ (\p -> pushTo #constraints (PGT p g)) prev
     assign (#state % #lastGasReading) (Just g)
@@ -4362,14 +4391,13 @@ concreteFrameMemory :: EVM Concrete MutableMemory
 concreteFrameMemory = gets $ \vm -> case vm.state.memory of
   ConcreteMemory mem -> mem
 
--- | The Osaka receipt and user charge include the calldata floor. Apply
--- the refund cap before the floor, and subtract the final charge from
--- the deposit rather than representing a negative refund as a Word64.
-chargedGas :: TxState -> Word64 -> Word64
-chargedGas tx gasRemaining =
-  let spent = tx.gaslimit - gasRemaining
-      refunds = tx.authorizationRefund + sum (snd <$> tx.subState.refunds)
-  in max tx.txdataFloorGas (spent - min (spent `quot` 5) refunds)
+-- | Sender fees and receipts share a charge. Block execution capacity
+-- instead counts pre-refund work, independently of state creation.
+gasSettlement :: VM Concrete -> StateGas.Settlement
+gasSettlement vm =
+  let tx = vm.tx
+      refunds = sum (snd <$> tx.subState.refunds)
+  in StateGas.settle tx.gaslimit tx.txdataFloorGas refunds vm.state.gas vm.state.reservoir
 
 instance VMOps Concrete where
   accessStackMemory offset size = accessLiteralMemoryRange offset (into size)
@@ -4395,17 +4423,22 @@ instance VMOps Concrete where
     mem <- lift $ VS.thaw (byteStringToVector bytes)
     assign (#state % #memory) (ConcreteMemory mem)
 
-  burn' n continue = do
+  burn' n continue = forwardGas n $ do
+    #burned %= (+ n)
+    continue
+
+  capCallGas available requested = min requested (allButOne64th available)
+
+  forwardGas n continue = do
     available <- use (#state % #gas)
     if n <= available
       then do
-        #state % #gas %= (subtract n)
-        #burned %= (+ n)
+        #state % #gas %= subtract n
         continue
       else
         vmError (OutOfGas available n)
 
-  capCallGas available requested = min requested (allButOne64th available)
+  reclaimGas amount = modifying' (#state % #gas) (+ amount)
 
   burnExp exponent continue = do
     FeeSchedule {..} <- gets (.block.schedule)
@@ -4433,9 +4466,7 @@ instance VMOps Concrete where
 
   burnExtcodecopy extAccount (forceLit -> codeSize) continue = do
     FeeSchedule {..} <- gets (.block.schedule)
-    acc <- accessAccountForGas extAccount
-    let cost = if acc then g_warm_storage_read else g_cold_account_access
-    burn (cost + g_copy * ceilDiv (unsafeInto codeSize) 32) continue
+    accessAndBurn extAccount (g_extcode + g_copy * ceilDiv (unsafeInto codeSize) 32) continue
 
   burnReturndatacopy (forceLit -> xSize) continue = do
     FeeSchedule {..} <- gets (.block.schedule)
@@ -4466,47 +4497,38 @@ instance VMOps Concrete where
     then Right maxBound  -- Cap at Word64 max for overflow
     else Right (unsafeInto w256)
 
-  -- Gas cost of create, including hash cost if needed
-  costOfCreate (FeeSchedule {..}) availableGas size hashNeeded = (createCost, initGas)
-    where
-      byteCost   = if hashNeeded then g_sha3word + g_initcodeword else g_initcodeword
-      createCost = g_create + codeCost
-      codeCost   = byteCost * (ceilDiv (unsafeInto (forceLit size)) 32)
-      initGas    = allButOne64th (availableGas - createCost)
-
-  -- Gas cost function for CALL, transliterated from the Yellow Paper.
-  costOfCall (FeeSchedule {..}) recipientExists (forceLit -> xValue) availableGas xGas (target, delegated) continue = do
+  chargeCall FeeSchedule{..} mayCreate (forceLit -> value) requested (target, delegated) continue = do
     let accessCost a = do
           warm <- accessAccountForGas a
           pure (if warm then g_warm_storage_read else g_cold_account_access)
-    call_base_gas <- accessCost target
-    delegation_gas <- maybe (pure 0) (accessCost . LitAddr) delegated
-    let c_new = if not recipientExists && xValue /= 0
-              then g_newaccount
-              else 0
-        c_xfer = if xValue /= 0  then g_callvalue else 0
-        c_extra = call_base_gas + delegation_gas + c_xfer + c_new
-    -- The caller must afford the full fee before a failed balance or depth
-    -- check can return the stipend without ever entering a child frame.
-    if availableGas < c_extra
-      then vmError (OutOfGas availableGas c_extra)
-      else do
-        let c_gascap = capCallGas (availableGas - c_extra) xGas
-            c_callgas = if xValue /= 0 then c_gascap + g_callstipend else c_gascap
-        continue (c_gascap + c_extra) c_callgas
+        accountCharge = if mayCreate && value /= 0 then StateGas.newAccountCost else 0
+        stipend = if value == 0 then 0 else g_callstipend
+    base <- accessCost target
+    extra <- maybe (pure 0) (accessCost . LitAddr) delegated
+    -- A new leaf can spill into execution gas. Pay that cost before
+    -- calculating the 63/64 cap, and never use the stipend to afford it.
+    burn (base + extra + if value == 0 then 0 else g_callvalue) $
+      chargeStateGas accountCharge $ do
+        available <- use (#state % #gas)
+        let grant = capCallGas available requested + stipend
+        -- The caller will withhold the full grant on entering the
+        -- frame. An aborted call keeps the stipend as unused child gas.
+        creditGas stipend
+        continue accountCharge grant
 
-  reclaimRemainingGasAllowance oldVm =
-    modifying' (#state % #gas) (+ oldVm.state.gas)
+  creditGas amount = do
+    modifying #burned (subtract amount)
+    reclaimGas amount
 
   payRefunds = do
     -- compute and pay the refund to the caller and the
     -- corresponding payment to the miner
     block        <- use #block
     tx           <- use #tx
-    gasRemaining <- use (#state % #gas)
+    settlement   <- gets gasSettlement
 
     let
-      gasUsed      = chargedGas tx gasRemaining
+      gasUsed      = settlement.userGas
       originPay    = into (tx.gaslimit - gasUsed) * tx.gasprice
       minerPay     = tx.priorityFee * (into gasUsed)
 
@@ -4555,13 +4577,34 @@ symbolifyResult result =
 burn :: VMOps t => Word64 -> EVM t () -> EVM t ()
 burn = burn' . toGas
 
-forwardGas :: VMOps t => Gas t -> EVM t () -> EVM t ()
-forwardGas allowance continue = do
-  -- The child accounts for this gas as it spends it.
-  burnedBefore <- use #burned
-  burn' allowance $ assign #burned burnedBefore >> continue
-
+-- | Roll back state costs before forfeiting the entire execution remainder,
+-- including any spill just repaid. An intercepted halt must not return it.
 burnRemainingGas :: VMOps t => EVM t ()
 burnRemainingGas = do
+  updateReservoir StateGas.restore
   remaining <- use (#state % #gas)
   burn' remaining (pure ())
+
+-- | State costs may spill into execution gas. Like burn, do not run
+-- the continuation on failure, or concretize symbolic gas.
+chargeStateGas :: VMOps t => Word64 -> EVM t () -> EVM t ()
+chargeStateGas amount continue = do
+  state <- use #state
+  case gasWord state.gas of
+    Nothing -> continue
+    Just gas -> case StateGas.charge amount gas state.reservoir of
+      Nothing -> vmError (OutOfGas (gas + state.reservoir.left) amount)
+      Just (remaining, meter) -> burn (gas - remaining) $ do
+        assign (#state % #reservoir) meter
+        continue
+
+refundStateGas :: VMOps t => Word64 -> EVM t ()
+refundStateGas amount = updateReservoir (StateGas.credit amount)
+
+-- | Return execution gas repaid from a state charge.
+updateReservoir :: VMOps t => (StateGas.Meter -> (Word64, StateGas.Meter)) -> EVM t ()
+updateReservoir f = do
+  meter <- use (#state % #reservoir)
+  let (paid, updated) = f meter
+  assign (#state % #reservoir) updated
+  creditGas paid

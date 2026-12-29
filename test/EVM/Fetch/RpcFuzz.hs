@@ -391,7 +391,7 @@ genWorld = do
     , (2, (\b -> [(a, Account mempty 0 b mempty)]) <$> genBalance)
     , (1, (\n b -> [(a, Account mempty n b mempty)]) <$> (fromIntegral <$> choose (1 :: Int, 5)) <*> genBalance)
     , (1, (\b -> [(a, Account targetCode 1 b mempty)]) <$> genBalance)
-    -- storage alone makes a collision (EIP-7610)
+    -- storage alone is discarded on successful deployment
     , (1, (\b v -> [(a, Account mempty 0 b (Map.singleton 0 v))]) <$> genBalance <*> (genWord `suchThat` (/= 0)))
     ]
   st <- genStorage remote

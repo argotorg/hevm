@@ -1,12 +1,14 @@
 module EVM.Transaction where
 
-import EVM (accountEmpty, initialContract, ceilDiv, codeEmpty, collision, initCodeLimit)
+import EVM (accountEmpty, ceilDiv, codeEmpty, collision, initialContract, initCodeLimit,
+            isCreation, isPrecompileAddr', recordTransfer, vmError)
 import EVM.Blob (gasPerBlob, maxBlobsPerTx)
 import EVM.Concrete qualified as Concrete
 import EVM.Expr qualified as Expr
 import EVM.FeeSchedule
 import EVM.RLP
 import EVM.Sign
+import EVM.StateGas qualified as StateGas
 import EVM.Types
 
 import Optics.Core hiding (cons)
@@ -14,7 +16,7 @@ import Optics.Core hiding (cons)
 import Data.Aeson (FromJSON (..), (.:), (.:?), (.=))
 import Data.Aeson qualified as JSON
 import Data.Aeson.Types qualified as JSON
-import Data.Bits (shiftR)
+import Data.Bits (bit, shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Map (Map)
@@ -22,7 +24,10 @@ import Data.Map qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set qualified as Set
 import Data.Text qualified as Text
-import Control.Monad (guard, mfilter, unless)
+import Control.Monad (foldM_, guard, mfilter, unless, when)
+import Control.Monad.Except (ExceptT, runExceptT, throwError)
+import Control.Monad.ST (RealWorld, ST)
+import Control.Monad.State.Strict (State, execStateT, get, gets, modify', runState)
 import Data.Word (Word8, Word64)
 import GHC.Generics (Generic)
 import Text.Read (readMaybe)
@@ -188,51 +193,52 @@ encodeTransaction :: Transaction -> ByteString
 encodeTransaction tx = envelope tx.txtype $
   payload tx <> map rlpWord256 [tx.v, tx.r, tx.s]
 
-accessListPrice :: FeeSchedule Word64 -> [AccessListEntry] -> Word64
-accessListPrice fs al =
-    sum (map
-      (\ale ->
-        fs.g_access_list_address  +
-        (fs.g_access_list_storage_key  * (unsafeInto . length) ale.storageKeys))
-        al)
+-- | The execution charge and calldata floor share the sender/recipient
+-- base (EIP-2780) and the data cost of every access list entry (EIP-7981).
+-- Only the execution charge is deducted before dispatch.
+intrinsicCosts :: FeeSchedule Word64 -> Addr -> Transaction -> (Word64, Word64)
+intrinsicCosts fs origin tx = (execution, dataFloor)
+  where
+    recipient = case tx.toAddr of
+      Nothing -> fs.g_txcreate
+      Just addr | addr == origin -> 0
+                | tx.value == 0 -> fs.g_cold_account_access
+                | otherwise -> fs.g_cold_account_access + fs.g_txvalue
+    addresses = fromIntegral (length tx.accessList)
+    keys = sum [fromIntegral (length entry.storageKeys) | entry <- tx.accessList]
+    accessData = fs.g_txdatafloor * (20 * addresses + 32 * keys)
+    base = fs.g_transaction + recipient + accessData
+    bytes = fromIntegral (BS.length tx.txdata)
+    zeros = fromIntegral (BS.count 0 tx.txdata)
+    initcode = if isNothing tx.toAddr then fs.g_initcodeword * ceilDiv bytes 32 else 0
+    execution = base + initcode
+      + fs.g_txdatazero * zeros + fs.g_txdatanonzero * (bytes - zeros)
+      + fs.g_access_list_address * addresses + fs.g_access_list_storage_key * keys
+      + fs.g_txauth * fromIntegral (length (authorizations tx.txtype))
+    dataFloor = base + fs.g_txdatafloor * bytes
 
-txGasCost :: FeeSchedule Word64 -> Transaction -> Word64
-txGasCost fs tx =
-  let calldata     = tx.txdata
-      zeroBytes    = BS.count 0 calldata
-      nonZeroBytes = BS.length calldata - zeroBytes
-      baseCost     = fs.g_transaction
-        + (if isNothing tx.toAddr then fs.g_txcreate + initcodeCost else 0)
-        + accessListPrice fs tx.accessList
-        + fs.g_txauth * fromIntegral (length (authorizations tx.txtype))
-      zeroCost     = fs.g_txdatazero
-      nonZeroCost  = fs.g_txdatanonzero
-      initcodeCost = fs.g_initcodeword * unsafeInto (ceilDiv (BS.length calldata) 32)
-  in baseCost + zeroCost * (unsafeInto zeroBytes) + nonZeroCost * (unsafeInto nonZeroBytes)
+txGasCost :: FeeSchedule Word64 -> Addr -> Transaction -> Word64
+txGasCost fs origin = fst . intrinsicCosts fs origin
 
--- | EIP-7623: Calculate floor gas cost based on calldata tokens
--- tokens = zero_bytes + (nonzero_bytes * 4)
--- floor_gas = 21000 + 10 * tokens
--- then gas_used = max(txGasCost, floor_gas)
-txdataFloorGas :: FeeSchedule Word64 -> Transaction -> Word64
-txdataFloorGas fs tx =
-  let calldata     = tx.txdata
-      zeroBytes    = BS.count 0 calldata
-      nonZeroBytes = BS.length calldata - zeroBytes
-      baseCost     = fs.g_transaction
-      floorCost    = fs.g_txdatafloor
-      tokens       = unsafeInto zeroBytes + unsafeInto nonZeroBytes * 4
-  in baseCost + floorCost * tokens
+txdataFloorGas :: FeeSchedule Word64 -> Addr -> Transaction -> Word64
+txdataFloorGas fs origin = snd . intrinsicCosts fs origin
+
+txMaxGasLimit :: Word64
+txMaxGasLimit = bit 24
+
+txMaxTotalGasLimit :: Word64
+txMaxTotalGasLimit = bit 32 - 1
 
 -- | Budgets and prices for the next transaction in a block.
 data TxContext = TxContext
-  { chainId          :: W256
-  , schedule         :: FeeSchedule Word64
-  , maxCodeSize      :: W256
-  , baseFee          :: W256
-  , blobPrice        :: W256
-  , gasAvailable     :: Word64
-  , blobGasAvailable :: Word64
+  { chainId           :: W256
+  , schedule          :: FeeSchedule Word64
+  , maxCodeSize       :: W256
+  , baseFee           :: W256
+  , blobPrice         :: W256
+  , gasAvailable      :: Word64
+  , stateGasAvailable :: Word64
+  , blobGasAvailable  :: Word64
   } deriving Show
 
 -- | Invalid inclusion is distinct from failure after the transaction
@@ -266,6 +272,7 @@ data CheckedTx = CheckedTx
   , origin       :: Addr
   , intrinsicGas :: Word64
   , dataFloor    :: Word64
+  , reservoir    :: Word64
   , price        :: W256
   , tip          :: W256
   , blobGas      :: Word64
@@ -277,31 +284,25 @@ data CheckedTx = CheckedTx
 -- at the effective prices. Use unbounded products for the former.
 validateTransaction :: TxContext -> Map (Expr EAddr) Contract -> Transaction -> Either TxError CheckedTx
 validateTransaction ctx accounts tx = do
-  let intrinsicGas = txGasCost ctx.schedule tx
-      dataFloor = txdataFloorGas ctx.schedule tx
+  let check condition err = unless condition (Left err)
       caps = feeCaps tx.txtype
-      blobGas = gasPerBlob * fromIntegral (length (blobHashes tx.txtype))
-      check condition err = unless condition (Left err)
-  check (intrinsicGas <= tx.gasLimit) IntrinsicGasTooLow
-  check (dataFloor <= tx.gasLimit) BelowDataFloor
-  check (isJust tx.toAddr || fromIntegral (BS.length tx.txdata) <= initCodeLimit ctx.maxCodeSize) InitCodeTooLarge
-  check (tx.gasLimit <= 2 ^ (24 :: Int)) GasLimitTooHigh
-  check (tx.nonce < into (maxBound :: Word64)) NonceTooHigh
-  check (caps.priority <= caps.maximumFee) PriorityAboveMax
-  check (tx.gasLimit <= ctx.gasAvailable) BlockGasExceeded
-  check (blobGas <= ctx.blobGasAvailable) BlockBlobGasExceeded
+  -- Chain and signature precede all static checks: the signed sender
+  -- determines whether this transaction pays for a recipient.
   case tx.txtype of
-    LegacyTransaction{} | tx.v == 27 || tx.v == 28 -> pure ()
-                        | tx.v < 35 -> Left InvalidSignature
+    LegacyTransaction{}
+      | tx.v == 27 || tx.v == 28 -> pure ()
+      | tx.v < 35 || (tx.v - 35) `div` 2 > into (maxBound :: Word64) -> Left InvalidSignature
     _ -> check (tx.chainId == ctx.chainId) WrongChain
   origin <- maybe (Left InvalidSignature) Right (sender tx)
-  check (caps.maximumFee >= ctx.baseFee) FeeBelowBase
+  check (tx.nonce < into (maxBound :: Word64)) NonceTooHigh
+  check (isJust tx.toAddr || fromIntegral (BS.length tx.txdata) <= initCodeLimit ctx.maxCodeSize) InitCodeTooLarge
+  check (tx.gasLimit <= txMaxTotalGasLimit) GasLimitTooHigh
+  check (caps.priority <= caps.maximumFee) PriorityAboveMax
   blobCap <- case tx.txtype of
     EIP4844Transaction _ cap hashes -> do
       check (not (null hashes)) MissingBlobs
       check (length hashes <= maxBlobsPerTx) TooManyBlobs
       check (all (\h -> shiftR h 248 == 1) hashes) WrongBlobVersion
-      check (cap >= ctx.blobPrice) BlobFeeBelowBase
       check (isJust tx.toAddr) BlobCreation
       pure cap
     EIP7702Transaction _ auths -> do
@@ -309,6 +310,20 @@ validateTransaction ctx accounts tx = do
       check (not (null auths)) EmptyAuthorizations
       pure 0
     _ -> pure 0
+  let (intrinsicGas, dataFloor) = intrinsicCosts ctx.schedule origin tx
+  check (intrinsicGas <= tx.gasLimit) IntrinsicGasTooLow
+  check (dataFloor <= tx.gasLimit) BelowDataFloor
+  check (max intrinsicGas dataFloor <= txMaxGasLimit) IntrinsicGasTooLow
+
+  -- EIP-8037 caps execution, but all of the gas can fund state charges.
+  let executionLimit = min txMaxGasLimit tx.gasLimit
+      reservoir = tx.gasLimit - executionLimit
+      blobGas = gasPerBlob * fromIntegral (length (blobHashes tx.txtype))
+  check (executionLimit <= ctx.gasAvailable) BlockGasExceeded
+  check (tx.gasLimit <= ctx.stateGasAvailable) BlockGasExceeded
+  check (blobGas <= ctx.blobGasAvailable) BlockBlobGasExceeded
+  check (caps.maximumFee >= ctx.baseFee) FeeBelowBase
+  check (blobGas == 0 || blobCap >= ctx.blobPrice) BlobFeeBelowBase
   let account = Map.findWithDefault newAccount (LitAddr origin) accounts
       maxPayment = toInteger tx.value + toInteger tx.gasLimit * toInteger caps.maximumFee
                      + toInteger blobGas * toInteger blobCap
@@ -333,7 +348,8 @@ transactionOptions checked accounts opts =
     , origin = LitAddr checked.origin
     , value = Lit tx.value
     , calldata = (input, [])
-    , gas = tx.gasLimit - checked.intrinsicGas
+    , gas = tx.gasLimit - checked.reservoir - checked.intrinsicGas
+    , stateGas = checked.reservoir
     , gaslimit = tx.gasLimit
     , gasprice = checked.price
     , priorityFee = checked.tip
@@ -463,62 +479,154 @@ touchAccount a = Map.insertWith (flip const) a newAccount
 newAccount :: Contract
 newAccount = initialContract (RuntimeCode (ConcreteRuntimeCode ""))
 
--- | EIP-7702 tuples are evaluated in order, after incrementing the
--- sender's nonce. Failed tuples do not invalidate the transaction. Once
--- recovered, an authority stays warm even if a later check fails.
-applyAuthorization :: VM t -> Authorization -> VM t
-applyAuthorization vm auth
-  | auth.chainId /= 0 && auth.chainId /= vm.env.chainId = vm
-  | auth.nonce == maxBound = vm
-  | Just signer <- authority auth =
-      let addr = LitAddr signer
-          old = Map.findWithDefault newAccount addr vm.env.contracts
-          warmed = vm & #tx % #subState % #accessedAddresses %~ Set.insert addr
-          refund = if accountEmpty old then 0 else vm.block.schedule.r_txauth
-          bytes = if auth.address == 0 then "" else "\xef\x01\x00" <> word160Bytes auth.address
-          updated = (initialContract (RuntimeCode (ConcreteRuntimeCode bytes)))
-            { nonce = Just (fromIntegral auth.nonce + 1)
-            , balance = old.balance
-            , storage = old.storage
-            , origStorage = old.origStorage
-            , tStorage = old.tStorage
-            , external = old.external
-            , chainStorage = old.chainStorage
-            } :: Contract
-      in if old.nonce /= Just (fromIntegral auth.nonce) || not (codeEmpty old || isJust (delegationTarget old))
-         then warmed
-         else warmed
-              & #env % #contracts %~ Map.insert addr updated
-              & #tx % #authorizationRefund %~ (+ refund)
-  | otherwise = vm
+-- Keep the partial state on failure: the reads, unlike the writes and
+-- gas meter, must survive preparation rollback (EIP-7928).
+type Preparation = ExceptT EvmError (State (VM Concrete))
 
--- | Resolve the destination *after* processing all authorizations. The
--- authority provides ADDRESS, storage and balance; only code comes from
--- the implementation. A second designation is executed, not followed.
-loadDestination :: VM Concrete -> VM Concrete
-loadDestination vm
-  | vm.tx.isCreate = vm
-  | otherwise = case delegationTarget destination of
-      Nothing -> vm & #state % #code .~ destination.code
-      Just addr ->
-        let target = LitAddr addr
-            implementation = Map.findWithDefault newAccount target vm.env.contracts
-        in vm & #state % #code .~ implementation.code
-              & #state % #callEnv % #codeContract .~ target
-              & #tx % #subState % #accessedAddresses %~ Set.insert target
+chargeExecution :: Word64 -> Preparation ()
+chargeExecution amount = do
+  gas <- gets (.state.gas)
+  when (gas < amount) $ throwError (OutOfGas gas amount)
+  modify' $ \vm -> vm & #state % #gas .~ gas - amount
+                      & #burned %~ (+ amount)
+
+chargeState :: Word64 -> Preparation ()
+chargeState amount = do
+  frame <- gets (.state)
+  case StateGas.charge amount frame.gas frame.reservoir of
+    Nothing -> throwError (OutOfGas (frame.gas + frame.reservoir.left) amount)
+    Just (remaining, meter) -> do
+      chargeExecution (frame.gas - remaining)
+      modify' $ #state % #reservoir .~ meter
+
+readPreparationAccount :: Expr EAddr -> Preparation Contract
+readPreparationAccount addr = do
+  modify' $ \vm -> vm & #tx % #preparationReads %~ Set.insert addr
+                      & #tx % #subState % #accessedAddresses %~ Set.insert addr
+  gets (view (#env % #contracts % accountAt addr))
+
+-- Neither set can be inferred from warmth: skipped tuples warm accounts,
+-- and an already paid-for designation may have been cleared.
+data AuthorityCharges = AuthorityCharges
+  { paidWrites :: !(Set.Set (Expr EAddr))
+  , paidIndicators :: !(Set.Set (Expr EAddr))
+  }
+
+-- EIP-7702 warms the recovered authority before checking its code
+-- and current nonce. A skipped tuple never pays a runtime charge.
+validateAuthorization :: Authorization -> Preparation (Maybe (Expr EAddr, Contract))
+validateAuthorization auth = do
+  chain <- gets (.env.chainId)
+  let signer = do
+        guard (auth.chainId == 0 || auth.chainId == chain)
+        guard (auth.nonce < maxBound)
+        LitAddr <$> authority auth
+  case signer of
+    Nothing -> pure Nothing
+    Just addr -> do
+      old <- readPreparationAccount addr
+      pure $ do
+        guard (codeEmpty old || isJust (delegationTarget old))
+        guard (old.nonce == Just (fromIntegral auth.nonce))
+        pure (addr, old)
+
+applyAuthorization :: AuthorityCharges -> Authorization -> Preparation AuthorityCharges
+applyAuthorization paid auth = validateAuthorization auth >>= \case
+  Nothing -> pure paid
+  Just (addr, old) -> do
+    when (accountEmpty old) $ chargeState StateGas.newAccountCost
+    unless (Set.member addr paid.paidWrites) $
+      gets (.block.schedule.g_account_write) >>= chargeExecution
+    -- Remember a pre-existing indicator even when the first successful
+    -- tuple clears it. A later set is then free.
+    let indicators = if codeEmpty old then paid.paidIndicators else Set.insert addr paid.paidIndicators
+        clearing = auth.address == 0
+    unless (clearing || Set.member addr indicators) $ chargeState StateGas.delegationCost
+    let bytes = if clearing then "" else "\xef\x01\x00" <> word160Bytes auth.address
+        designation = initialContract (RuntimeCode (ConcreteRuntimeCode bytes))
+        updated = (old :: Contract)
+          { nonce = Just (fromIntegral auth.nonce + 1)
+          , code = designation.code
+          , codehash = designation.codehash
+          , opIxMap = designation.opIxMap
+          }
+    modify' $ #env % #contracts %~ Map.insert addr updated
+    pure AuthorityCharges
+      { paidWrites = Set.insert addr paid.paidWrites
+      , paidIndicators = if clearing then indicators else Set.insert addr indicators
+      }
+
+-- | Resolve exactly one hop after all authorizations. ADDRESS, storage
+-- and balance belong to the recipient; code and jumps use the target.
+loadDestination :: Preparation ()
+loadDestination = do
+  vm <- get
+  let recipient = vm.tx.toAddr
+      fees = vm.block.schedule
+  destination <- readPreparationAccount recipient
+  if vm.tx.isCreate
+    then do
+      when (collision (Just destination)) $ throwError AddressCollision
+      when (accountEmpty destination) $ chargeState StateGas.newAccountCost
+      modify' $ #tx % #subState % #createdContracts %~ Set.insert recipient
+    else do
+      when (vm.tx.value /= Lit 0 && accountEmpty destination) $ chargeState StateGas.newAccountCost
+      case delegationTarget destination of
+        Nothing -> modify' $ #state % #code .~ destination.code
+        Just addr -> do
+          let target = LitAddr addr
+              warm = Set.member target vm.tx.subState.accessedAddresses
+          chargeExecution $ if warm then fees.g_warm_storage_read else fees.g_cold_account_access
+          implementation <- readPreparationAccount target
+          let code = if isPrecompileAddr' addr then newAccount.code else implementation.code
+          modify' $ \v -> v & #state % #code .~ code
+                            & #state % #callEnv % #codeContract .~ target
+
+-- | On preparation failure the transaction is included, but none of its
+-- authorizations or state charges survive. Finalize from the original
+-- meter and the snapshot *after* sender payment and nonce increment.
+prepareFrame :: [Authorization] -> VM Concrete -> ST RealWorld (VM Concrete)
+prepareFrame auths charged =
+  case runState (runExceptT prepare) charged of
+    (Left err, failed) -> execStateT (vmError err) $
+      charged & #tx % #txReversion .~ charged.env.contracts
+              & #tx % #preparationReads .~ failed.tx.preparationReads
+    (Right (), ready) -> pure $ startExecution ready
   where
-    destination = Map.findWithDefault newAccount vm.tx.toAddr vm.env.contracts
+    prepare = do
+      unless (null auths) $ do
+        let tx = charged.tx
+            writes = if tx.value == Lit 0 then Set.singleton tx.origin else Set.fromList [tx.origin, tx.toAddr]
+        foldM_ applyAuthorization (AuthorityCharges writes mempty) auths
+        -- Only the following frame's state charges are refillable.
+        modify' $ #state % #reservoir %~ StateGas.commit
+      loadDestination
 
--- | The blob payment and authorizations are not part of EVM rollback.
-initCheckedTx :: CheckedTx -> VM Concrete -> VM Concrete
+initCheckedTx :: CheckedTx -> VM Concrete -> ST RealWorld (VM Concrete)
 initCheckedTx checked vm =
-  let charged = chargeTx checked.blobCharge vm
-      authorized = foldl' applyAuthorization charged (authorizations checked.transaction.txtype)
-  in startExecution (loadDestination authorized)
+  prepareFrame (authorizations checked.transaction.txtype) $
+    chargeTx checked.blobCharge vm
+      & #tx % #preparationReads .~ Set.fromList [vm.tx.origin, vm.block.coinbase]
+
+-- System calls share top-level warmth and delegation costs, but have
+-- neither a sender deposit nor an implicit read of the system address.
+initSystemCall :: VM Concrete -> ST RealWorld (VM Concrete)
+initSystemCall vm = prepareFrame [] $
+  vm & #tx % #isSystem .~ True
+     & #tx % #subState % #touchedAccounts .~ []
 
 -- | An already configured VM without a signed transaction envelope.
+-- makeVm may have installed the initcode itself at the deployment address.
 initTx :: VM t -> VM t
-initTx = startExecution . chargeTx 0
+initTx vm
+  | vm.tx.isCreate && collision (mfilter (not . isCreation . (.code)) existing) =
+      -- Let the normal standalone finalizer report the collision.
+      charged & #tx % #txReversion .~ charged.env.contracts
+              & #state % #code .~ newAccount.code
+  | otherwise = startExecution charged
+  where
+    charged = chargeTx 0 vm
+    existing = Map.lookup vm.state.callEnv.contract charged.env.contracts
 
 chargeTx :: W256 -> VM t -> VM t
 chargeTx blobCharge vm =
@@ -527,37 +635,20 @@ chargeTx blobCharge vm =
   in vm & #env % #contracts %~
        (Map.adjust pay vm.tx.origin . touchAccount vm.tx.origin . touchAccount vm.block.coinbase)
 
--- | Take the rollback snapshot before transferring value or creating
--- the recipient, but after paying the deposit and advancing the nonce.
+-- | The frame's rollback preserves authorizations, but not deployment
+-- or value transfer.
 startExecution :: VM t -> VM t
 startExecution vm =
-  let
-    toAddr   = vm.state.callEnv.contract
-    origin   = vm.tx.origin
-    value    = vm.state.callEnv.callvalue
-    toContract = initialContract vm.state.code
-    preState = vm.env.contracts
-    oldBalance = view (accountAt toAddr % #balance) preState
-    creation = vm.tx.isCreate
-    -- Check for collision at target address for CREATE transactions
-    -- makeVm already put the contract being created at toAddr, with its init code
-    hasCollision = creation && collision (mfilter (not . isInitCode . (.code)) $ Map.lookup toAddr preState)
-    isInitCode = \case
-      InitCode _ _ -> True
-      _ -> False
-    -- For collision: don't transfer value, don't create contract
-    initState = if hasCollision
-      then touchAccount toAddr preState
-      else ((Map.adjust (over #balance (`Expr.sub` value))) origin)
-         . (Map.adjust (over #balance (Expr.add value))) toAddr
-         . (if creation
-            then Map.insert toAddr (toContract & (set #balance oldBalance))
-            else touchAccount toAddr)
-         $ preState
-    applyWhen p f x = if p then f x else x
-  in
-    vm & #env % #contracts .~ initState
-       & #tx % #txReversion .~ preState
-       -- For collision: set code to empty so exec1 immediately stops and calls finalize
-       -- (don't set #result directly, as that bypasses finalize which handles gas payment)
-       & applyWhen hasCollision (#state % #code .~ RuntimeCode (ConcreteRuntimeCode ""))
+  let toAddr = vm.state.callEnv.contract
+      value = vm.state.callEnv.callvalue
+      preState = vm.env.contracts
+      oldBalance = view (accountAt toAddr % #balance) preState
+      initState = if vm.tx.isCreate
+        then Map.insert toAddr (initialContract vm.state.code & #balance .~ oldBalance) preState
+        else touchAccount toAddr preState
+      transfer = if value == Lit 0 then id else
+          Map.adjust (over #balance (`Expr.sub` value)) vm.tx.origin
+        . Map.adjust (over #balance (Expr.add value)) toAddr
+  in recordTransfer vm.tx.origin toAddr value vm
+        & #env % #contracts .~ transfer initState
+        & #tx % #txReversion .~ preState

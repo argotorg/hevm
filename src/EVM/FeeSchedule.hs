@@ -8,25 +8,22 @@ data FeeSchedule n = FeeSchedule
   , g_mid :: n
   , g_high :: n
   , g_extcode :: n
-  , g_balance :: n
   , g_sload :: n
   , g_jumpdest :: n
-  , g_sset :: n
-  , g_sreset :: n
+  , g_storage_write :: n
   , r_sclear :: n
   , g_selfdestruct :: n
-  , g_selfdestruct_newaccount :: n
   , r_selfdestruct :: n
   , g_create :: n
-  , g_codedeposit :: n
+  , g_account_write :: n
   , g_call :: n
   , g_callvalue :: n
   , g_callstipend :: n
-  , g_newaccount :: n
   , g_exp :: n
   , g_expbyte :: n
   , g_memory :: n
   , g_txcreate :: n
+  , g_txvalue :: n
   , g_txdatazero :: n
   , g_txdatanonzero :: n
   , g_transaction :: n
@@ -38,7 +35,6 @@ data FeeSchedule n = FeeSchedule
   , g_initcodeword :: n
   , g_copy :: n
   , g_blockhash :: n
-  , g_extcodehash :: n
   , g_quaddivisor :: n
   , g_ecadd :: n
   , g_ecmul :: n
@@ -53,7 +49,6 @@ data FeeSchedule n = FeeSchedule
   , g_access_list_storage_key :: n
   , g_txdatafloor :: n
   , g_txauth :: n
-  , r_txauth :: n
   } deriving Show
 
 feeSchedule :: Num n => FeeSchedule n
@@ -64,29 +59,26 @@ feeSchedule = FeeSchedule
   , g_low = 5
   , g_mid = 8
   , g_high = 10
-  , g_extcode = 2600
-  , g_balance = 2600
+  , g_extcode = 100
   , g_sload = 100
   , g_jumpdest = 1
-  , g_sset = 20000
-  , g_sreset = 2900
-  , r_sclear = 15000
+  , g_storage_write = 10000
+  , r_sclear = 11616
   , g_selfdestruct = 5000
-  , g_selfdestruct_newaccount = 25000
   , r_selfdestruct = 24000
-  , g_create = 32000
-  , g_codedeposit = 200
-  , g_call = 2600
-  , g_callvalue = 9000
+  , g_create = 12000
+  , g_account_write = 9000
+  , g_call = 3000
+  , g_callvalue = 11300
   , g_callstipend = 2300
-  , g_newaccount = 25000
   , g_exp = 10
   , g_expbyte = 50
   , g_memory = 3
-  , g_txcreate = 32000
+  , g_txcreate = 12000
+  , g_txvalue = 6000
   , g_txdatazero = 4
   , g_txdatanonzero = 16
-  , g_transaction = 21000
+  , g_transaction = 12000
   , g_log = 375
   , g_logdata = 8
   , g_logtopic = 375
@@ -95,7 +87,6 @@ feeSchedule = FeeSchedule
   , g_initcodeword = 2
   , g_copy = 3
   , g_blockhash = 20
-  , g_extcodehash = 2600
   , g_quaddivisor = 20
   , g_ecadd = 150
   , g_ecmul = 6000
@@ -104,11 +95,10 @@ feeSchedule = FeeSchedule
   , g_fround = 1
   , r_block = 2000000000000000000
   , g_cold_sload = 2100
-  , g_cold_account_access = 2600
+  , g_cold_account_access = 3000
   , g_warm_storage_read = 100
-  , g_access_list_address = 2400
-  , g_access_list_storage_key = 1900
-  , g_txdatafloor = 10
-  , g_txauth = 25000
-  , r_txauth = 12500
+  , g_access_list_address = 2900
+  , g_access_list_storage_key = 2000
+  , g_txdatafloor = 64  -- per calldata or access list byte
+  , g_txauth = 7816
   }

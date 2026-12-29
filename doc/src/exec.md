@@ -39,7 +39,8 @@ $ hevm exec --code 0x647175696e6550383480393834f3 --gas 0xff
 Which says that given the EVM bytecode `0x647175696e6550383480393834f3`, the Ethereum
 Virtual Machine will put `0x647175696e6550383480393834f3` in the RETURNDATA.
 
-To execute a mainnet transaction:
+To run a call using a mainnet transaction's inputs and the previous
+block's state:
 
 ```shell
 $ export ETH_RPC_URL=https://mainnet.infura.io/v3/YOUR_API_KEY_HERE
@@ -48,6 +49,24 @@ hevm exec --caller $(cast tx $TXHASH from) --address $(cast tx $TXHASH to) \
     --calldata $(cast tx $TXHASH input) --rpc $ETH_RPC_URL \
     --block $(($(cast tx $TXHASH blockNumber)-1)) --gas $(cast tx $TXHASH gas)
 ```
+
+## Execution rules and gas
+
+hevm always uses Amsterdam rules, even when an RPC block predates the
+upgrade. The block selects the state and supplies context; it does not
+select an older opcode set, gas schedule or code limit.
+
+`exec` runs a message, not a signed transaction or a whole block. The
+`--gas` argument is the starting execution gas for this frame. There is
+no separate state-gas grant in this mode, so storage allocation, account
+creation and code deposit draw on execution gas. A state refund (for
+example, undoing a new slot) can increase the next `GAS` reading.
+
+For signed transactions, the library checks intrinsic gas and the
+calldata floor, caps execution at 2²⁴ gas before intrinsic charges,
+and assigns the remainder of the transaction gas limit to state gas.
+`GAS` never includes the state reservoir. Receipt gas reflects what
+the sender pays, not the block's pre-refund gas accounting.
 
 ## Contract creation
 

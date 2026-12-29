@@ -130,6 +130,7 @@ library
     EVM.Invariant,
     EVM.Invariant.Driver,
     EVM.FeeSchedule,
+    EVM.StateGas,
     EVM.Op,
     EVM.Precompiled,
     EVM.RLP,
@@ -382,6 +383,9 @@ test-suite test
     EVM.Encoding.CommitmentTests
     EVM.Encoding.EncodingTests
     EVM.RequestsTests
+    EVM.StateGasTests
+    EVM.StorageGasTests
+    EVM.TransferTests
     EVM.TransactionTests
     EVM.Transaction.DecodeTests
     EVM.Solidity.SolidityTests

@@ -194,7 +194,7 @@ shape = \case
   SStore{} -> Keyed storeT P0
   GVar (BufVar n) -> Keyed bufT (PInt n); GVar (StoreVar n) -> Keyed storeT (PInt n)
   Partial{} -> Untabled; Failure{} -> Untabled; Success{} -> Untabled
-  LogEntry{} -> Untabled; C{} -> Untabled
+  TransferLog{} -> Untabled; LogEntry{} -> Untabled; C{} -> Untabled
   where
     ew = Keyed wordT
 
